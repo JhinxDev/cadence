@@ -63,6 +63,21 @@ source_dir="$work/source/ios"
 
 tf_inject_server_origin "$source_dir/Cadence/Info.plist" "$server_origin"
 
+if [[ "${ENABLE_CARPLAY_ENTITLEMENT:-false}" == "true" ]]; then
+    python3 - "$source_dir/project.yml" <<'PY'
+import sys
+from pathlib import Path
+
+yml_path = Path(sys.argv[1])
+text = yml_path.read_text(encoding="utf-8")
+target = "        GENERATE_INFOPLIST_FILE: NO"
+replacement = "        GENERATE_INFOPLIST_FILE: NO\n        CODE_SIGN_ENTITLEMENTS: Cadence/Cadence.CarPlay.entitlements"
+if "CODE_SIGN_ENTITLEMENTS" not in text:
+    assert target in text, "Unable to locate Cadence iOS target settings in project.yml"
+    yml_path.write_text(text.replace(target, replacement, 1), encoding="utf-8")
+PY
+fi
+
 xcrun swift test --package-path "$source_dir/CadenceCore" --scratch-path "$work/swift-test"
 
 (cd "$source_dir" && xcodegen generate)

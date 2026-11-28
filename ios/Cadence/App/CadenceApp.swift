@@ -3,7 +3,7 @@ import CadenceCore
 
 @main
 struct CadenceApp: App {
-    @State private var appState = AppState()
+    @State private var appState = AppState.shared
 
     init() {
         URLCache.shared = URLCache(

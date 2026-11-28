@@ -6,6 +6,8 @@ import CadenceCore
 @MainActor
 @Observable
 public final class AppState {
+    public static let shared = AppState()
+
     public let apiClient = CadenceAPIClient()
     public let subsonicClient = OpenSubsonicClient()
     public let keychain = KeychainStore()

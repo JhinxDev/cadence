@@ -20,6 +20,11 @@ on:
         type: string
         required: false
         default: ""
+      enable_carplay_entitlement:
+        description: Enable CarPlay Audio entitlement (requires Apple CarPlay approval on App ID)
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -70,6 +75,7 @@ jobs:
           TESTFLIGHT_MODE: ${{ inputs.mode }}
           TESTFLIGHT_PRUNE_STALE: ${{ inputs.prune_stale_certs }}
           TESTFLIGHT_BUILD_NUMBER: ${{ inputs.build_number }}
+          ENABLE_CARPLAY_ENTITLEMENT: ${{ inputs.enable_carplay_entitlement }}
         run: |
           args=(--output "$RUNNER_TEMP/cadence-ios-testflight")
           if [ "${TESTFLIGHT_MODE}" = "export-only" ]; then
