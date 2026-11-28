@@ -3,17 +3,14 @@ import CadenceCore
 
 struct ExploreRadioView: View {
     @Environment(AppState.self) private var appState
-    @State private var selectedMode: RadioMode = .discover
-    @State private var seedMood: String = "Discover"
-
-    private let moods = ["Discover", "Energize", "Chill", "Focus", "Workout", "Late Night"]
 
     var body: some View {
+        let tint = CadencePalette.moodTint(for: appState.selectedMood)
         ZStack {
-            AmbientObsidianBackdrop(tint: CadencePalette.accentDiscovery)
+            AmbientObsidianBackdrop(tint: tint)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 22) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("INFINITE DISCOVERY")
                             .font(.system(size: 11, weight: .bold))
@@ -26,70 +23,64 @@ struct ExploreRadioView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
 
-                    // Interactive Mix Tuner Card
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text("Tune your radio")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(CadencePalette.inkPrimary)
-
+                    // Synced live vibe bar (shared with HomeView)
+                    ScrollView(.horizontal) {
                         HStack(spacing: 8) {
-                            ForEach(RadioMode.allCases, id: \.self) { mode in
-                                let active = selectedMode == mode
+                            ForEach(appState.visibleMoods, id: \.self) { mood in
+                                let active = appState.selectedMood == mood
                                 Button {
-                                    selectedMode = mode
+                                    Task { await appState.loadHome(mood: mood) }
                                 } label: {
-                                    Text(mode.displayTitle)
-                                        .font(.system(size: 13, weight: .bold))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
+                                    Text(mood)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
                                         .background(
-                                            active ? CadencePalette.accentDiscovery : CadencePalette.surfaceBaseFallback,
-                                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            active ? CadencePalette.moodTint(for: mood) : CadencePalette.surfaceElevated,
+                                            in: Capsule()
                                         )
-                                        .foregroundStyle(active ? .white : CadencePalette.inkSecondary)
+                                        .foregroundStyle(active ? .white : CadencePalette.inkPrimary)
+                                        .overlay(
+                                            Capsule().stroke(CadencePalette.surfaceStroke, lineWidth: active ? 0 : 1)
+                                        )
                                 }
                                 .buttonStyle(.plain)
                             }
+                            if appState.isLoadingHome {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(tint)
+                                    .padding(.leading, 4)
+                            }
                         }
+                        .padding(.horizontal, 16)
+                    }
+                    .scrollIndicators(.hidden)
 
-                        Text(selectedMode.subtitle)
+                    // Streamlined instant Radio Hero card (zero option clutter)
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(radioTitle)
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(CadencePalette.inkPrimary)
+
+                        Text(radioSubtitle)
                             .font(.system(size: 13))
                             .foregroundStyle(CadencePalette.inkSecondary)
 
-                        ScrollView(.horizontal) {
-                            HStack(spacing: 8) {
-                                ForEach(moods, id: \.self) { mood in
-                                    let active = seedMood == mood
-                                    Button {
-                                        seedMood = mood
-                                    } label: {
-                                        Text(mood)
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 7)
-                                            .background(
-                                                active ? CadencePalette.moodTint(for: mood) : CadencePalette.surfaceGlass,
-                                                in: Capsule()
-                                            )
-                                            .foregroundStyle(.white)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                        .scrollIndicators(.hidden)
-
                         Button {
                             Task {
-                                await appState.startMoodRadio(mood: seedMood, mode: selectedMode)
+                                let mode: RadioMode = appState.selectedMood == "Discover"
+                                    ? .discover
+                                    : appState.preferredRadioMode
+                                await appState.startMoodRadio(mood: appState.selectedMood, mode: mode)
                                 appState.isNowPlayingPresented = true
                             }
                         } label: {
-                            Label("Launch \(seedMood) Radio", systemImage: "dot.radiowaves.left.and.right")
+                            Label("Play \(radioTitle)", systemImage: "dot.radiowaves.left.and.right")
                                 .font(.system(size: 15, weight: .bold))
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 48)
-                                .background(CadencePalette.accentPrimary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .background(tint, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .foregroundStyle(.white)
                         }
                     }
@@ -100,35 +91,49 @@ struct ExploreRadioView: View {
 
                     if let mixes = appState.homeFeed?.madeForYou {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("All Personalized Mixes")
+                            Text(appState.selectedMood == "All" ? "Personalized Mixes" : "\(appState.selectedMood) Mixes")
                                 .font(.system(size: 20, weight: .bold))
                                 .foregroundStyle(CadencePalette.inkPrimary)
                                 .padding(.horizontal, 16)
 
                             ForEach(mixes) { mix in
-                                NavigationLink {
-                                    MixDetailView(mix: mix)
-                                } label: {
-                                    HStack(spacing: 14) {
-                                        MixCollageArtwork(mix: mix, size: 72)
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(mix.title)
-                                                .font(.system(size: 16, weight: .bold))
-                                                .foregroundStyle(CadencePalette.inkPrimary)
-                                            Text(mix.subtitle)
-                                                .font(.system(size: 13))
-                                                .foregroundStyle(CadencePalette.inkSecondary)
-                                                .lineLimit(2)
+                                HStack(spacing: 12) {
+                                    NavigationLink {
+                                        MixDetailView(mix: mix)
+                                    } label: {
+                                        HStack(spacing: 14) {
+                                            MixCollageArtwork(mix: mix, size: 72)
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(mix.title)
+                                                    .font(.system(size: 16, weight: .bold))
+                                                    .foregroundStyle(CadencePalette.inkPrimary)
+                                                    .lineLimit(1)
+                                                Text(mix.subtitle)
+                                                    .font(.system(size: 13))
+                                                    .foregroundStyle(CadencePalette.inkSecondary)
+                                                    .lineLimit(2)
+                                            }
+                                            Spacer(minLength: 4)
                                         }
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .foregroundStyle(CadencePalette.inkMuted)
+                                        .contentShape(Rectangle())
                                     }
-                                    .padding(12)
-                                    .background(CadencePalette.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(CadencePalette.surfaceStroke, lineWidth: 1))
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        Task { await appState.playMixImmediately(mix) }
+                                    } label: {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 38, height: 38)
+                                            .background(Color(hex: mix.accentHex), in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Play \(mix.title)")
                                 }
-                                .buttonStyle(.plain)
+                                .padding(12)
+                                .background(CadencePalette.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(CadencePalette.surfaceStroke, lineWidth: 1))
                                 .padding(.horizontal, 16)
                             }
                         }
@@ -140,8 +145,23 @@ struct ExploreRadioView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
     }
-}
 
-private extension CadencePalette {
-    static let surfaceBaseFallback = Color(hex: "#181824")
+    private var radioTitle: String {
+        switch appState.selectedMood {
+        case "All": return "Personal Radio"
+        case "Discover": return "Discover Radio"
+        default: return "\(appState.selectedMood) Radio"
+        }
+    }
+
+    private var radioSubtitle: String {
+        switch appState.selectedMood {
+        case "All":
+            return "Endless rotation mixing your favorites and fresh artists"
+        case "Discover":
+            return "Mostly new artists & tracks outside your Navidrome library"
+        default:
+            return "Instant \(appState.selectedMood.lowercased()) mix from your playlists & similar artists"
+        }
+    }
 }

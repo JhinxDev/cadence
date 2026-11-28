@@ -9,6 +9,35 @@ from cadence.clients.catalog import normalize_key
 from cadence.clients.navidrome import NavidromeClient
 from cadence.models import AlbumCardDTO, SpeedDialItemDTO, TrackDTO
 
+VIBE_PLAYLIST_RULES: dict[str, tuple[str, ...]] = {
+    "Chill": ("chill", "soft", "late night", "jazz", "emotional", "acoustic"),
+    "Energize": ("energize", "club", "pop", "heavy", "fast", "workout", "gym", "good mood"),
+    "Focus": ("focus", "cinematic", "lofi", "ambient", "study", "instrumental"),
+    "Late Night": ("late night", "chill", "soft", "r&b", "night", "jazz"),
+    "Workout": ("energize", "heavy", "fast", "club", "rap", "workout", "gym"),
+    "Rap & Street": ("rap", "street", "hip hop", "hip-hop", "trap", "drill"),
+}
+
+_EXCLUDED_VIBE_PLAYLIST_PARTS = (
+    "liked",
+    "saved",
+    "on repeat",
+    "unplayed",
+    "rediscover",
+    "new in navidrome",
+    "episodes",
+)
+
+_SPEED_DIAL_PREFERRED_PLAYLISTS = (
+    "on repeat",
+    "chill",
+    "energize",
+    "rap & street",
+    "liked music",
+)
+
+_SPEED_DIAL_NOISE_PARTS = ("1 hour", "gaming music")
+
 
 @dataclass
 class TasteProfile:
@@ -24,6 +53,19 @@ class TasteProfile:
     playlists: list[dict[str, Any]] = field(default_factory=list)
     speed_dial: list[SpeedDialItemDTO] = field(default_factory=list)
     random_pool: list[TrackDTO] = field(default_factory=list)
+    vibe_tracks: dict[str, list[TrackDTO]] = field(default_factory=dict)
+    vibe_track_ids: dict[str, set[str]] = field(default_factory=dict)
+    vibe_artists: dict[str, list[str]] = field(default_factory=dict)
+    vibe_playlists: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+
+
+def _playlist_vibes(name: str) -> list[str]:
+    low = name.strip().lower()
+    if any(ex in low for ex in _EXCLUDED_VIBE_PLAYLIST_PARTS):
+        return []
+    return [
+        vibe for vibe, keywords in VIBE_PLAYLIST_RULES.items() if any(kw in low for kw in keywords)
+    ]
 
 
 async def build_taste_profile(
@@ -90,6 +132,62 @@ async def build_taste_profile(
             if dto.genre:
                 genre_scores[dto.genre] += 2
 
+    # Populate playlist-backed vibes cleanly without sequential latency
+    vibe_candidates: list[tuple[dict[str, Any], list[str]]] = []
+    vibe_playlists: dict[str, list[dict[str, Any]]] = {}
+    for pl in playlists:
+        pid = str(pl.get("id", ""))
+        song_count = int(pl.get("songCount") or 0)
+        name = str(pl.get("name") or "")
+        matched_vibes = _playlist_vibes(name)
+        if not pid or song_count <= 0 or not matched_vibes:
+            continue
+        for v in matched_vibes:
+            vibe_playlists.setdefault(v, []).append(pl)
+        if len(vibe_candidates) < 6:
+            vibe_candidates.append((pl, matched_vibes))
+
+    vibe_tracks_raw: dict[str, list[TrackDTO]] = {}
+    vibe_track_ids: dict[str, set[str]] = {}
+    vibe_artist_counts: dict[str, Counter[str]] = {}
+
+    if vibe_candidates:
+        pl_details = await asyncio.gather(
+            *[
+                navidrome.get_playlist(username, password, str(pl["id"]))
+                for pl, _ in vibe_candidates
+            ],
+            return_exceptions=True,
+        )
+        for (pl, matched_vibes), detail in zip(vibe_candidates, pl_details, strict=False):
+            if isinstance(detail, BaseException):
+                continue
+            pl_name = str(pl.get("name") or "Playlist")
+            for song in detail.get("entry", []):
+                dto = navidrome.song_to_dto(song, reason=f"From {pl_name}")
+                library_keys.add(normalize_key(dto.artist, dto.title))
+                library_artists_lower.add(dto.artist.strip().lower())
+                for vibe in matched_vibes:
+                    vibe_tracks_raw.setdefault(vibe, []).append(dto)
+                    vibe_track_ids.setdefault(vibe, set()).add(dto.id)
+                    vibe_artist_counts.setdefault(vibe, Counter())[dto.artist] += 1
+
+    vibe_tracks: dict[str, list[TrackDTO]] = {}
+    for vibe, rows in vibe_tracks_raw.items():
+        seen_ids: set[str] = set()
+        deduped_rows: list[TrackDTO] = []
+        for row in rows:
+            if row.id in seen_ids:
+                continue
+            seen_ids.add(row.id)
+            deduped_rows.append(row)
+        vibe_tracks[vibe] = deduped_rows
+
+    vibe_artists: dict[str, list[str]] = {
+        vibe: [name for name, _ in counts.most_common(10)]
+        for vibe, counts in vibe_artist_counts.items()
+    }
+
     recent_cards = [navidrome.album_to_dto(a) for a in recent_albs]
     newest_cards = [navidrome.album_to_dto(a) for a in newest_albs]
     freq_cards = [navidrome.album_to_dto(a) for a in freq_albs]
@@ -101,26 +199,67 @@ async def build_taste_profile(
 
     speed_dial: list[SpeedDialItemDTO] = []
     seen_dial: set[str] = set()
-    for card in (recent_cards + freq_cards + newest_cards)[:12]:
-        key = f"album:{card.id}"
-        if key in seen_dial:
+
+    # Include up to 3 top curated/smart playlists in Speed Dial for accuracy
+    def _pl_rank(pl: dict[str, Any]) -> tuple[int, int]:
+        low = str(pl.get("name") or "").strip().lower()
+        for idx, pref in enumerate(_SPEED_DIAL_PREFERRED_PLAYLISTS):
+            if pref in low:
+                return (idx, -int(pl.get("songCount") or 0))
+        return (len(_SPEED_DIAL_PREFERRED_PLAYLISTS), -int(pl.get("songCount") or 0))
+
+    sorted_pls = [p for p in sorted(playlists, key=_pl_rank) if int(p.get("songCount") or 0) > 0]
+    for pl in sorted_pls[:3]:
+        pid = str(pl.get("id", ""))
+        key = f"playlist:{pid}"
+        if not pid or key in seen_dial:
             continue
         seen_dial.add(key)
+        cover = pl.get("coverArt") or pid
         speed_dial.append(
             SpeedDialItemDTO(
                 id=key,
-                kind="album",
-                title=card.title,
-                subtitle=card.artist,
-                artwork_url=card.artwork_url,
-                target_id=card.id,
+                kind="playlist",
+                title=str(pl.get("name") or "Playlist"),
+                subtitle=f"{int(pl.get('songCount') or 0)} tracks",
+                artwork_url=f"/api/v1/artwork/{cover}",
+                target_id=pid,
             )
         )
+
+    # Prefer frequent & clean recent albums with max 1 album per artist for diversity
+    seen_artists: set[str] = set()
+    candidate_albums = freq_cards + recent_cards + newest_cards
+    for allow_noise in (False, True):
+        for card in candidate_albums:
+            if len(speed_dial) >= 9:
+                break
+            key = f"album:{card.id}"
+            if key in seen_dial:
+                continue
+            if not allow_noise and any(np in card.title.lower() for np in _SPEED_DIAL_NOISE_PARTS):
+                continue
+            art_key = card.artist.strip().lower()
+            if not allow_noise and art_key in seen_artists:
+                continue
+            seen_dial.add(key)
+            if art_key:
+                seen_artists.add(art_key)
+            speed_dial.append(
+                SpeedDialItemDTO(
+                    id=key,
+                    kind="album",
+                    title=card.title,
+                    subtitle=card.artist,
+                    artwork_url=card.artwork_url,
+                    target_id=card.id,
+                )
+            )
         if len(speed_dial) >= 9:
             break
 
     if len(speed_dial) < 9:
-        for pl in playlists:
+        for pl in sorted_pls[3:]:
             pid = str(pl.get("id", ""))
             key = f"playlist:{pid}"
             if not pid or key in seen_dial:
@@ -131,8 +270,8 @@ async def build_taste_profile(
                 SpeedDialItemDTO(
                     id=key,
                     kind="playlist",
-                    title=pl.get("name") or "Playlist",
-                    subtitle=f"{int(pl.get('songCount') or 0)} songs",
+                    title=str(pl.get("name") or "Playlist"),
+                    subtitle=f"{int(pl.get('songCount') or 0)} tracks",
                     artwork_url=f"/api/v1/artwork/{cover}",
                     target_id=pid,
                 )
@@ -153,4 +292,8 @@ async def build_taste_profile(
         playlists=playlists,
         speed_dial=speed_dial,
         random_pool=random_pool,
+        vibe_tracks=vibe_tracks,
+        vibe_track_ids=vibe_track_ids,
+        vibe_artists=vibe_artists,
+        vibe_playlists=vibe_playlists,
     )

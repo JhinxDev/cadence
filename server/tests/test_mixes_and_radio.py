@@ -29,6 +29,16 @@ def test_home_feed_dedupes_library_tracks_and_builds_mixes(test_client: TestClie
     assert mix.status_code == 200
     assert len(mix.json()["tracks"]) >= 2
 
+    # Moods must visibly reshape Speed Dial, Quick Picks, and Mixes
+    chill = test_client.get("/api/v1/home?mood=Chill", headers=headers).json()
+    energize = test_client.get("/api/v1/home?mood=Energize", headers=headers).json()
+    discover = test_client.get("/api/v1/home?mood=Discover", headers=headers).json()
+    assert chill["speed_dial"][0]["title"] != energize["speed_dial"][0]["title"]
+    assert chill["made_for_you"][0]["title"].startswith("Chill")
+    assert energize["made_for_you"][0]["title"].startswith("Energize")
+    assert discover["made_for_you"][0]["id"] == "discover-mix"
+    assert all(not t["in_library"] for t in discover["quick_picks"][:2])
+
 
 def test_infinite_radio_modes_and_no_repeats(test_client: TestClient) -> None:
     headers = _auth_headers(test_client)
@@ -65,6 +75,16 @@ def test_infinite_radio_modes_and_no_repeats(test_client: TestClient) -> None:
     assert nxt.status_code == 200
     next_ids = {t["id"] for t in nxt.json()["tracks"]}
     assert first_ids.isdisjoint(next_ids)
+
+    mood_radio = test_client.post(
+        "/api/v1/radio/start",
+        headers=headers,
+        json={"mood": "Chill", "mode": "balanced", "count": 5},
+    )
+    assert mood_radio.status_code == 200
+    mdata = mood_radio.json()
+    assert mdata["seed_label"] == "Chill Radio"
+    assert len(mdata["tracks"]) >= 3
 
 
 def test_lrc_parser() -> None:

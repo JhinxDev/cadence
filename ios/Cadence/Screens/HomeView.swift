@@ -15,7 +15,7 @@ struct HomeView: View {
                     headerBar
 
                     if let feed = appState.homeFeed {
-                        moodChipRow(feed.moods, activeTint: tint)
+                        moodChipRow(appState.visibleMoods, activeTint: tint)
 
                         if !feed.speedDial.isEmpty {
                             speedDialSection(feed.speedDial)
@@ -33,12 +33,14 @@ struct HomeView: View {
                             recommendedArtistsSection(feed.recommendedArtists)
                         }
 
-                        if !feed.listenAgain.isEmpty {
-                            albumShelfSection(title: "Listen again", kicker: "RECENTLY PLAYED", albums: feed.listenAgain)
-                        }
+                        if appState.selectedMood != "Discover" {
+                            if !feed.listenAgain.isEmpty {
+                                albumShelfSection(title: "Listen again", kicker: "RECENTLY PLAYED", albums: feed.listenAgain)
+                            }
 
-                        if !feed.newInLibrary.isEmpty {
-                            albumShelfSection(title: "New in Navidrome", kicker: "FRESHLY ADDED", albums: feed.newInLibrary)
+                            if !feed.newInLibrary.isEmpty {
+                                albumShelfSection(title: "New in Navidrome", kicker: "FRESHLY ADDED", albums: feed.newInLibrary)
+                            }
                         }
                     } else if appState.isLoadingHome {
                         ProgressView("Building your personalized mixes...")
@@ -127,6 +129,13 @@ struct HomeView: View {
                     }
                     .buttonStyle(.plain)
                 }
+
+                if appState.isLoadingHome && appState.homeFeed != nil {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(activeTint)
+                        .padding(.leading, 4)
+                }
             }
             .padding(.horizontal, 16)
         }
@@ -134,8 +143,14 @@ struct HomeView: View {
     }
 
     private func speedDialSection(_ items: [SpeedDialItem]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            sectionHeader(kicker: "JUMP BACK IN", title: "Speed dial")
+        let kicker = appState.selectedMood == "All"
+            ? "JUMP BACK IN"
+            : (appState.selectedMood == "Discover" ? "FRESH FINDS" : "\(appState.selectedMood.uppercased()) VIBE")
+        let title = appState.selectedMood == "All"
+            ? "Speed dial"
+            : (appState.selectedMood == "Discover" ? "Discovery Dial" : "\(appState.selectedMood) Speed Dial")
+        return VStack(alignment: .leading, spacing: 12) {
+            sectionHeader(kicker: kicker, title: title)
             LazyVGrid(
                 columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
                 spacing: 10
@@ -177,9 +192,15 @@ struct HomeView: View {
         let pages = stride(from: 0, to: tracks.count, by: 4).map {
             Array(tracks[$0..<min($0 + 4, tracks.count)])
         }
+        let kicker = appState.selectedMood == "All"
+            ? "START RADIO FROM A SONG"
+            : (appState.selectedMood == "Discover" ? "OUTSIDE YOUR LIBRARY" : "IN THIS VIBE")
+        let title = appState.selectedMood == "All"
+            ? "Quick picks"
+            : (appState.selectedMood == "Discover" ? "Discover Quick Picks" : "\(appState.selectedMood) Quick Picks")
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                sectionHeader(kicker: "START RADIO FROM A SONG", title: "Quick picks")
+                sectionHeader(kicker: kicker, title: title)
                 Spacer()
                 Button("Play all") {
                     appState.player.play(tracks: tracks, startAt: 0)
@@ -215,8 +236,14 @@ struct HomeView: View {
     }
 
     private func madeForYouSection(_ mixes: [MixCard]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            sectionHeader(kicker: "PERSONALIZED MIXES", title: "Mixed for you")
+        let kicker = appState.selectedMood == "All"
+            ? "PERSONALIZED MIXES"
+            : (appState.selectedMood == "Discover" ? "BUILT FOR DISCOVERY" : "TAILORED FOR \(appState.selectedMood.uppercased())")
+        let title = appState.selectedMood == "All"
+            ? "Mixed for you"
+            : (appState.selectedMood == "Discover" ? "Discovery Mixes" : "\(appState.selectedMood) Mixes")
+        return VStack(alignment: .leading, spacing: 12) {
+            sectionHeader(kicker: kicker, title: title)
             ScrollView(.horizontal) {
                 HStack(spacing: 14) {
                     ForEach(mixes) { mix in
@@ -340,6 +367,11 @@ struct HomeView: View {
     }
 
     private func openSpeedDial(_ item: SpeedDialItem) async {
+        if item.kind == "track", let first = item.tracks.first {
+            let mode: RadioMode? = appState.selectedMood == "Discover" ? .discover : nil
+            await appState.playTrackAndStartRadio(first, mode: mode)
+            return
+        }
         if !item.tracks.isEmpty {
             appState.player.play(tracks: item.tracks, startAt: 0)
             return

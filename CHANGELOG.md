@@ -2,6 +2,14 @@
 
 All notable changes to Cadence will be documented in this file.
 
+## [0.1.2] - 2026-11-28
+
+### Changed & Improved
+- Made Home vibe chips (`All`, `Chill`, `Energize`, `Discover`) dynamically driven by real Navidrome playlists (`Chill & Late Night`, `Energize`, `Focus & Cinematic`, `Rap & Street`) instead of empty genre tags, reshaping Speed Dial, Quick Picks, Personalized Mixes, and Infinite Radio (`seed_mood`).
+- Improved `All` Speed Dial accuracy by blending top active playlists (`On Repeat`, `Chill & Late Night`, `Energize`, `Rap & Street`, `Liked Music`) with diverse frequent/recent albums (filtering ambient 1-hour noise and limiting one album per artist).
+- Streamlined the **Mixes & Radio** tab (`ExploreRadioView`) to remove multi-row option menu clutter in favor of one synced Vibe bar, one instant Radio Hero card, and direct mix quick-play buttons.
+- Added customizable **Home Vibes** toggles (`Chill`, `Energize`, `Discover`, `Focus`, `Late Night`, `Workout`, `Rap & Street`) in `SettingsView`.
+
 ## [0.1.1] - 2026-11-28
 
 ### Fixed & Improved

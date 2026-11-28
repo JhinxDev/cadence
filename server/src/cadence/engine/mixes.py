@@ -16,17 +16,49 @@ from cadence.models import (
     MixDetailResponse,
     RadioMode,
     RadioResponse,
+    SpeedDialItemDTO,
     TrackDTO,
 )
 
-MOOD_LABELS = ["All", "Energize", "Chill", "Focus", "Workout", "Late Night", "Discover"]
+MOOD_LABELS = ["All", "Chill", "Energize", "Discover"]
+SUPPORTED_MOODS = [
+    "All",
+    "Chill",
+    "Energize",
+    "Discover",
+    "Focus",
+    "Late Night",
+    "Workout",
+    "Rap & Street",
+]
 
 MOOD_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "Energize": ("rap", "hip", "trap", "drill", "pop", "dance", "electro"),
-    "Chill": ("lofi", "lo-fi", "chill", "r&b", "soul", "acoustic", "jazz"),
-    "Focus": ("instrumental", "lofi", "ambient", "soundtrack", "classical", "piano"),
-    "Workout": ("rap", "hip-hop", "rock", "metal", "electronic", "phunk"),
-    "Late Night": ("r&b", "night", "dark", "cloud", "synth", "chill"),
+    "Energize": (
+        "rap",
+        "hip",
+        "trap",
+        "drill",
+        "pop",
+        "dance",
+        "electro",
+        "club",
+        "energize",
+        "fast",
+    ),
+    "Chill": ("lofi", "lo-fi", "chill", "r&b", "soul", "acoustic", "jazz", "soft", "emotional"),
+    "Focus": (
+        "instrumental",
+        "lofi",
+        "ambient",
+        "soundtrack",
+        "classical",
+        "piano",
+        "cinematic",
+        "focus",
+    ),
+    "Workout": ("rap", "hip-hop", "rock", "metal", "electronic", "phonk", "workout", "heavy"),
+    "Late Night": ("r&b", "night", "dark", "cloud", "synth", "chill", "late night"),
+    "Rap & Street": ("rap", "street", "hip-hop", "trap", "drill", "freestyle"),
     "Discover": (),
 }
 
@@ -83,18 +115,109 @@ def _dedupe_tracks(
     return out
 
 
-def _matches_mood(track: TrackDTO, mood: str) -> bool:
+def _matches_mood(track: TrackDTO, mood: str, profile: TasteProfile | None = None) -> bool:
     if mood in ("All", "Discover"):
         return True
+    if profile is not None:
+        if track.id in profile.vibe_track_ids.get(mood, set()):
+            return True
+        vibe_artists_low = {a.strip().lower() for a in profile.vibe_artists.get(mood, [])}
+        if track.artist.strip().lower() in vibe_artists_low:
+            return True
     keywords = MOOD_KEYWORDS.get(mood, ())
     if not keywords:
         return True
-    haystack = f"{track.genre or ''} {track.album} {track.title}".lower()
+    haystack = f"{track.genre or ''} {track.album} {track.title} {track.reason or ''}".lower()
     if any(kw in haystack for kw in keywords):
         return True
     if mood in ("Energize", "Workout") and track.bpm and track.bpm >= 112:
         return True
     return bool(mood in ("Chill", "Focus", "Late Night") and track.bpm and track.bpm <= 105)
+
+
+def _build_vibe_speed_dial(
+    profile: TasteProfile,
+    active_mood: str,
+    discovery_tracks: list[TrackDTO],
+) -> list[SpeedDialItemDTO]:
+    if active_mood == "All":
+        return profile.speed_dial
+
+    items: list[SpeedDialItemDTO] = []
+    seen_ids: set[str] = set()
+    seen_artists: set[str] = set()
+
+    if active_mood == "Discover":
+        for pass_distinct in (True, False):
+            for t in discovery_tracks:
+                if len(items) >= 9:
+                    break
+                key = f"track:{t.id}"
+                if key in seen_ids:
+                    continue
+                art_key = t.artist.strip().lower()
+                if pass_distinct and art_key in seen_artists:
+                    continue
+                seen_ids.add(key)
+                if art_key:
+                    seen_artists.add(art_key)
+                items.append(
+                    SpeedDialItemDTO(
+                        id=key,
+                        kind="track",
+                        title=t.title,
+                        subtitle=t.artist,
+                        artwork_url=t.artwork_url,
+                        target_id=t.id,
+                        tracks=[t],
+                    )
+                )
+        return items
+
+    for pl in profile.vibe_playlists.get(active_mood, [])[:2]:
+        pid = str(pl.get("id", ""))
+        key = f"playlist:{pid}"
+        if not pid or key in seen_ids:
+            continue
+        seen_ids.add(key)
+        cover = pl.get("coverArt") or pid
+        items.append(
+            SpeedDialItemDTO(
+                id=key,
+                kind="playlist",
+                title=str(pl.get("name") or active_mood),
+                subtitle=f"{int(pl.get('songCount') or 0)} tracks",
+                artwork_url=f"/api/v1/artwork/{cover}",
+                target_id=pid,
+            )
+        )
+
+    vibe_pool = profile.vibe_tracks.get(active_mood, [])
+    for pass_distinct in (True, False):
+        for t in vibe_pool:
+            if len(items) >= 9:
+                break
+            key = f"track:{t.id}"
+            if key in seen_ids:
+                continue
+            art_key = t.artist.strip().lower()
+            if pass_distinct and art_key in seen_artists:
+                continue
+            seen_ids.add(key)
+            if art_key:
+                seen_artists.add(art_key)
+            items.append(
+                SpeedDialItemDTO(
+                    id=key,
+                    kind="track",
+                    title=t.title,
+                    subtitle=t.artist,
+                    artwork_url=t.artwork_url,
+                    target_id=t.id,
+                    tracks=[t],
+                )
+            )
+    return items if items else profile.speed_dial
 
 
 class DiscoveryEngine:
@@ -114,17 +237,18 @@ class DiscoveryEngine:
         self,
         profile: TasteProfile,
         limit_artists: int = 4,
+        seed_artists: list[str] | None = None,
     ) -> tuple[list[TrackDTO], list[ArtistCardDTO]]:
-        seed_artists = profile.top_artists[:limit_artists]
-        if not seed_artists:
+        seeds = (seed_artists or profile.top_artists)[:limit_artists]
+        if not seeds:
             return [], []
 
-        related_tasks = [self.catalog.get_related_artists(name, limit=5) for name in seed_artists]
+        related_tasks = [self.catalog.get_related_artists(name, limit=5) for name in seeds]
         top_tasks = [
             self.catalog.get_artist_top_tracks(
                 name, limit=4, reason=f"Because you listen to {name}"
             )
-            for name in seed_artists
+            for name in seeds
         ]
         related_lists, top_lists = await asyncio.gather(
             asyncio.gather(*related_tasks, return_exceptions=True),
@@ -173,20 +297,31 @@ class DiscoveryEngine:
         password: str,
         mood: str = "All",
     ) -> HomeFeedResponse:
-        active_mood = mood if mood in MOOD_LABELS else "All"
+        active_mood = mood if mood in SUPPORTED_MOODS else "All"
         profile = await build_taste_profile(self.navidrome, username, password)
-        discovery_tracks, rec_artists = await self._discover_for_artists(profile, limit_artists=4)
+        vibe_seed_artists = (
+            profile.vibe_artists.get(active_mood)
+            if active_mood not in ("All", "Discover")
+            else None
+        )
+        discovery_tracks, rec_artists = await self._discover_for_artists(
+            profile,
+            limit_artists=5 if active_mood == "Discover" else 4,
+            seed_artists=vibe_seed_artists or None,
+        )
 
-        lib_pool = _dedupe_tracks(
+        base_lib_pool = _dedupe_tracks(
             profile.starred_tracks + profile.frequent_tracks + profile.random_pool
         )
         if active_mood not in ("All", "Discover"):
-            mood_lib = [t for t in lib_pool if _matches_mood(t, active_mood)]
-            mood_disc = [t for t in discovery_tracks if _matches_mood(t, active_mood)]
-            if len(mood_lib) >= 4:
-                lib_pool = mood_lib
+            vibe_own = profile.vibe_tracks.get(active_mood, [])
+            matched_lib = [t for t in base_lib_pool if _matches_mood(t, active_mood, profile)]
+            lib_pool = _dedupe_tracks(vibe_own + matched_lib) or base_lib_pool
+            mood_disc = [t for t in discovery_tracks if _matches_mood(t, active_mood, profile)]
             if len(mood_disc) >= 4:
                 discovery_tracks = mood_disc
+        else:
+            lib_pool = base_lib_pool
 
         # Quick Picks: interleave library favorites + fresh discovery tracks (16 items for 4x4 grid)
         quick_picks: list[TrackDTO] = []
@@ -204,6 +339,8 @@ class DiscoveryEngine:
                     quick_picks.append(disc_sample[i])
             quick_picks = quick_picks[:16]
 
+        speed_dial = _build_vibe_speed_dial(profile, active_mood, discovery_tracks)
+
         def collage_from(tracks: list[TrackDTO], fallback: list[str]) -> list[str]:
             urls = [t.artwork_url for t in tracks if t.artwork_url]
             deduped = list(dict.fromkeys(urls))
@@ -217,29 +354,60 @@ class DiscoveryEngine:
             a.artwork_url for a in profile.recent_albums + profile.newest_albums if a.artwork_url
         ]
 
+        mix_order = (
+            ("discover-mix", "new-releases", "supermix", "replay-mix", "forgotten-favorites")
+            if active_mood == "Discover"
+            else ("supermix", "discover-mix", "replay-mix", "new-releases", "forgotten-favorites")
+        )
+
         made_for_you: list[MixCardDTO] = []
-        for mix_id, meta in MIX_CATALOG.items():
+        for mix_id in mix_order:
+            meta = MIX_CATALOG[mix_id]
+            title = meta["title"]
+            subtitle = meta["subtitle"]
+
             if mix_id == "discover-mix":
                 arts = collage_from(discovery_tracks, fallback_arts)
                 count = max(len(discovery_tracks), 20)
+                if active_mood not in ("All", "Discover"):
+                    title = f"{active_mood} Discovery"
+                    subtitle = f"Fresh {active_mood.lower()} artists & tracks"
             elif mix_id == "replay-mix":
-                arts = collage_from(profile.frequent_tracks + profile.starred_tracks, fallback_arts)
-                count = min(max(len(profile.frequent_tracks), 15), 25)
+                replay_src = (
+                    lib_pool
+                    if active_mood not in ("All", "Discover")
+                    else profile.frequent_tracks + profile.starred_tracks
+                )
+                arts = collage_from(replay_src, fallback_arts)
+                count = min(max(len(replay_src), 15), 25)
+                if active_mood not in ("All", "Discover"):
+                    title = f"{active_mood} Replay"
+                    subtitle = f"Your {active_mood.lower()} favorites on repeat"
             elif mix_id == "new-releases":
                 arts = collage_from(discovery_tracks[::-1], fallback_arts)
                 count = 20
             elif mix_id == "forgotten-favorites":
-                arts = collage_from(profile.starred_tracks[::-1], fallback_arts)
-                count = min(max(len(profile.starred_tracks), 15), 25)
-            else:
+                forgotten_src = (
+                    lib_pool[::-1]
+                    if active_mood not in ("All", "Discover")
+                    else profile.starred_tracks[::-1]
+                )
+                arts = collage_from(forgotten_src, fallback_arts)
+                count = min(max(len(forgotten_src), 15), 25)
+            else:  # supermix
                 arts = collage_from(quick_picks, fallback_arts)
                 count = 25
+                if active_mood == "Discover":
+                    subtitle = "Discovery-heavy blend picked for your taste"
+                elif active_mood != "All":
+                    title = f"{active_mood} Mix"
+                    subtitle = f"Your {active_mood.lower()} rotation with fresh finds"
 
             made_for_you.append(
                 MixCardDTO(
                     id=mix_id,
-                    title=meta["title"],
-                    subtitle=meta["subtitle"],
+                    title=title,
+                    subtitle=subtitle,
                     accent_hex=meta["accent"],
                     track_count=count,
                     mood=active_mood if active_mood != "All" else None,
@@ -251,7 +419,7 @@ class DiscoveryEngine:
         return HomeFeedResponse(
             mood=active_mood,
             moods=MOOD_LABELS,
-            speed_dial=profile.speed_dial,
+            speed_dial=speed_dial,
             quick_picks=quick_picks,
             made_for_you=made_for_you,
             listen_again=profile.recent_albums[:10],
@@ -267,17 +435,25 @@ class DiscoveryEngine:
         mood: str = "All",
     ) -> MixDetailResponse:
         meta = MIX_CATALOG.get(mix_id, MIX_CATALOG["supermix"])
+        active_mood = mood if mood in SUPPORTED_MOODS else "All"
         profile = await build_taste_profile(self.navidrome, username, password)
+        vibe_seed_artists = (
+            profile.vibe_artists.get(active_mood)
+            if active_mood not in ("All", "Discover")
+            else None
+        )
 
         tracks: list[TrackDTO] = []
         if mix_id == "discover-mix":
-            disc, _ = await self._discover_for_artists(profile, limit_artists=6)
+            disc, _ = await self._discover_for_artists(
+                profile,
+                limit_artists=6,
+                seed_artists=vibe_seed_artists or None,
+            )
             tracks = disc[:30]
         elif mix_id == "new-releases":
-            tasks = [
-                self.catalog.get_artist_latest_tracks(name, limit=4)
-                for name in profile.top_artists[:6]
-            ]
+            artist_list = (vibe_seed_artists or profile.top_artists)[:6]
+            tasks = [self.catalog.get_artist_latest_tracks(name, limit=4) for name in artist_list]
             results = await asyncio.gather(*tasks, return_exceptions=True)
             raw: list[TrackDTO] = []
             for r in results:
@@ -286,15 +462,36 @@ class DiscoveryEngine:
             tracks = _dedupe_tracks(raw, library_keys=profile.library_keys)[:30]
             await self.db.upsert_discovery_tracks(tracks)
         elif mix_id == "replay-mix":
-            tracks = _dedupe_tracks(profile.frequent_tracks + profile.starred_tracks)[:25]
+            vibe_own = (
+                profile.vibe_tracks.get(active_mood, [])
+                if active_mood not in ("All", "Discover")
+                else []
+            )
+            tracks = _dedupe_tracks(vibe_own + profile.frequent_tracks + profile.starred_tracks)[
+                :25
+            ]
         elif mix_id == "forgotten-favorites":
-            pool = list(profile.starred_tracks)
+            vibe_own = (
+                profile.vibe_tracks.get(active_mood, [])
+                if active_mood not in ("All", "Discover")
+                else []
+            )
+            pool = list(vibe_own if vibe_own else profile.starred_tracks)
             random.shuffle(pool)
             tracks = _dedupe_tracks(pool)[:25]
         else:  # supermix
-            disc, _ = await self._discover_for_artists(profile, limit_artists=5)
+            disc, _ = await self._discover_for_artists(
+                profile,
+                limit_artists=5,
+                seed_artists=vibe_seed_artists or None,
+            )
+            vibe_own = (
+                profile.vibe_tracks.get(active_mood, [])
+                if active_mood not in ("All", "Discover")
+                else []
+            )
             lib = _dedupe_tracks(
-                profile.starred_tracks + profile.frequent_tracks + profile.random_pool
+                vibe_own + profile.starred_tracks + profile.frequent_tracks + profile.random_pool
             )
             for i in range(max(len(lib), len(disc))):
                 if i < len(lib):
@@ -303,8 +500,8 @@ class DiscoveryEngine:
                     tracks.append(disc[i])
             tracks = _dedupe_tracks(tracks)[:30]
 
-        if mood not in ("All", "Discover"):
-            mood_filtered = [t for t in tracks if _matches_mood(t, mood)]
+        if active_mood not in ("All", "Discover"):
+            mood_filtered = [t for t in tracks if _matches_mood(t, active_mood, profile)]
             if len(mood_filtered) >= 6:
                 tracks = mood_filtered
 
@@ -315,7 +512,7 @@ class DiscoveryEngine:
             subtitle=meta["subtitle"],
             accent_hex=meta["accent"],
             track_count=len(tracks),
-            mood=mood if mood != "All" else None,
+            mood=active_mood if active_mood != "All" else None,
             artwork_urls=arts,
             badge=meta["badge"],
         )
@@ -416,6 +613,7 @@ class DiscoveryEngine:
         count: int,
     ) -> list[TrackDTO]:
         profile = await build_taste_profile(self.navidrome, username, password)
+        seed_mood = seed.get("mood")
         seed_track_raw = seed.get("seed_track")
         seed_artist = seed.get("seed_artist") or (
             seed_track_raw.get("artist") if seed_track_raw else None
@@ -432,8 +630,10 @@ class DiscoveryEngine:
         if seed_artist and seed_title:
             local_exclude.add(normalize_key(seed_artist, seed_title))
 
-        # 1. Library candidates (Maestro getSimilarSongs2 + random library songs)
+        # 1. Library candidates (vibe playlist / Maestro getSimilarSongs2 / library favorites)
         lib_candidates: list[TrackDTO] = []
+        if seed_mood and seed_mood not in ("All", "Discover"):
+            lib_candidates.extend(profile.vibe_tracks.get(seed_mood, []))
         if seed_nav_id:
             maestro_songs = await self.navidrome.get_similar_songs2(
                 username, password, str(seed_nav_id), count=25
@@ -469,11 +669,20 @@ class DiscoveryEngine:
                         rel.name, limit=5, reason=f"Similar to {seed_artist}"
                     )
                 )
-        elif profile.top_artists:
-            for artist in profile.top_artists[:4]:
+        else:
+            radio_artists = (
+                profile.vibe_artists.get(seed_mood)
+                if seed_mood and seed_mood not in ("All", "Discover")
+                else None
+            ) or profile.top_artists
+            for artist in radio_artists[:4]:
                 tasks.append(
                     self.catalog.get_artist_top_tracks(
-                        artist, limit=5, reason=f"Because you listen to {artist}"
+                        artist,
+                        limit=5,
+                        reason=f"{seed_mood} radio · {artist}"
+                        if seed_mood and seed_mood not in ("All", "Discover")
+                        else f"Because you listen to {artist}",
                     )
                 )
 
@@ -488,13 +697,13 @@ class DiscoveryEngine:
         )
         await self.db.upsert_discovery_tracks(disc_candidates)
 
-        # Mix ratio by mode
+        # Mix ratio by mode (Discover mood pushes heavily toward external discovery)
         ratio_map: dict[RadioMode, float] = {
             "familiar": 0.75,
             "balanced": 0.45,
             "discover": 0.15,
         }
-        lib_ratio = ratio_map[mode]
+        lib_ratio = 0.10 if seed_mood == "Discover" else ratio_map[mode]
         target_lib = int(round(count * lib_ratio))
         target_disc = count - target_lib
 

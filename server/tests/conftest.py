@@ -104,7 +104,26 @@ class FakeNavidromeClient(NavidromeClient):
         return {"id": album_id, "name": "Résilience", "song": self.library_songs[:2]}
 
     async def get_playlists(self, username: str, password: str) -> list[dict[str, Any]]:
-        return [{"id": "pl-1", "name": "Liked Music", "songCount": 3, "coverArt": "cov-1"}]
+        return [
+            {"id": "pl-1", "name": "Liked Music", "songCount": 3, "coverArt": "cov-1"},
+            {"id": "pl-chill", "name": "Chill & Late Night", "songCount": 2, "coverArt": "cov-2"},
+            {"id": "pl-energize", "name": "Energize", "songCount": 2, "coverArt": "cov-4"},
+        ]
+
+    async def get_playlist(self, username: str, password: str, playlist_id: str) -> dict[str, Any]:
+        if playlist_id == "pl-chill":
+            return {
+                "id": "pl-chill",
+                "name": "Chill & Late Night",
+                "entry": [self.library_songs[1], self.library_songs[2]],
+            }
+        if playlist_id == "pl-energize":
+            return {
+                "id": "pl-energize",
+                "name": "Energize",
+                "entry": [self.library_songs[0], self.library_songs[3]],
+            }
+        return {"id": playlist_id, "name": "Liked Music", "entry": self.library_songs}
 
     async def get_random_songs(
         self, username: str, password: str, size: int = 30, genre: str | None = None

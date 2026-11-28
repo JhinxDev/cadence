@@ -36,7 +36,29 @@ public final class AppState {
     public var autoSaveOnLike: Bool = true
     public var preferredRadioMode: RadioMode = .balanced
 
+    public static let allOptionalMoods = [
+        "Chill",
+        "Energize",
+        "Discover",
+        "Focus",
+        "Late Night",
+        "Workout",
+        "Rap & Street",
+    ]
+    private static let defaultEnabledMoods = ["Chill", "Energize", "Discover"]
+    private static let enabledMoodsKey = "cadence.enabledMoods"
+    public var enabledMoods: [String] = []
+
+    public var visibleMoods: [String] {
+        let active = enabledMoods.isEmpty ? Self.defaultEnabledMoods : enabledMoods
+        return ["All"] + active
+    }
+
     public init() {
+        let savedMoods = UserDefaults.standard.stringArray(forKey: Self.enabledMoodsKey) ?? Self.defaultEnabledMoods
+        let validMoods = savedMoods.filter { Self.allOptionalMoods.contains($0) }
+        self.enabledMoods = validMoods.isEmpty ? Self.defaultEnabledMoods : validMoods
+
         let cache = OfflineCacheManager()
         self.cacheManager = cache
         self.player = AudioPlaybackController(cacheManager: cache, apiClient: apiClient, subsonicClient: subsonicClient)
@@ -65,7 +87,7 @@ public final class AppState {
         account = DemoCatalog.demoAccount
         capabilities = ServerCapabilities(
             service: "cadence",
-            version: "0.1.1",
+            version: "0.1.2",
             discoveryEnabled: true,
             fullDiscoveryStreaming: true,
             saveToLibraryEnabled: true,
@@ -170,11 +192,26 @@ public final class AppState {
         await loadLibrary()
     }
 
+    public func toggleMood(_ mood: String) {
+        guard Self.allOptionalMoods.contains(mood) else { return }
+        if let idx = enabledMoods.firstIndex(of: mood) {
+            if enabledMoods.count > 1 {
+                enabledMoods.remove(at: idx)
+            }
+        } else {
+            enabledMoods = Self.allOptionalMoods.filter { $0 == mood || enabledMoods.contains($0) }
+        }
+        UserDefaults.standard.set(enabledMoods, forKey: Self.enabledMoodsKey)
+        if selectedMood != "All" && !enabledMoods.contains(selectedMood) {
+            Task { await loadHome(mood: "All") }
+        }
+    }
+
     public func loadHome(mood: String) async {
         guard let account else { return }
         selectedMood = mood
         if account.isDemo {
-            homeFeed = DemoCatalog.homeFeed
+            homeFeed = DemoCatalog.homeFeed(for: mood)
             return
         }
         isLoadingHome = true
@@ -188,7 +225,32 @@ public final class AppState {
                 homeFeed = try await subsonicClient.fetchStandaloneHome(account: account)
             }
         } catch {
-            homeError = error.localizedDescription
+            if homeFeed == nil {
+                homeError = error.localizedDescription
+            } else {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    public func playMixImmediately(_ mix: MixCard) async {
+        guard let account else { return }
+        if account.isDemo || !capabilities.discoveryEnabled || account.bearerToken == nil {
+            let demoPool: [Track]
+            if mix.id == "discover-mix" || mix.id == "new-releases" {
+                demoPool = DemoCatalog.discoveryTracks
+            } else if mix.id == "replay-mix" || mix.id == "forgotten-favorites" {
+                demoPool = DemoCatalog.libraryTracks
+            } else {
+                demoPool = DemoCatalog.libraryTracks + DemoCatalog.discoveryTracks
+            }
+            player.play(tracks: demoPool, startAt: 0)
+            return
+        }
+        if let detail = try? await apiClient.fetchMix(account: account, mixId: mix.id, mood: selectedMood),
+           !detail.tracks.isEmpty {
+            player.play(tracks: detail.tracks, startAt: 0)
+            player.prefetchUpcoming(limit: 3)
         }
     }
 

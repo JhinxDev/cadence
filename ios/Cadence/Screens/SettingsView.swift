@@ -30,6 +30,22 @@ struct SettingsView: View {
                     }
                 }
 
+                Section {
+                    ForEach(AppState.allOptionalMoods, id: \.self) { mood in
+                        Toggle(
+                            mood,
+                            isOn: Binding(
+                                get: { appState.enabledMoods.contains(mood) },
+                                set: { _ in appState.toggleMood(mood) }
+                            )
+                        )
+                    }
+                } header: {
+                    Text("Home Vibes")
+                } footer: {
+                    Text("\"All\" is always shown first. Toggle any additional vibes you want across Home and Mixes.")
+                }
+
                 Section("Offline Cache") {
                     LabeledContent("Downloaded Storage", value: ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file))
                     Button("Clear Offline Downloads", role: .destructive) {

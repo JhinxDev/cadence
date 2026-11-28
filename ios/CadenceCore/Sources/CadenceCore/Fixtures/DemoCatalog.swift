@@ -152,29 +152,79 @@ public enum DemoCatalog {
         ArtistCard(id: "art-4", name: "Vitaa", reason: "Similar to Zaho", inLibrary: false, seedArtist: "Zaho"),
     ]
 
-    public static let homeFeed = HomeFeed(
-        mood: "All",
-        moods: ["All", "Energize", "Chill", "Focus", "Workout", "Late Night", "Discover"],
-        speedDial: [
-            SpeedDialItem(id: "sd-1", kind: "album", title: "Résilience", subtitle: "Zaho", targetId: "alb-1", tracks: [libraryTracks[0]]),
-            SpeedDialItem(id: "sd-2", kind: "album", title: "Mr Sal", subtitle: "Niska", targetId: "alb-2", tracks: [libraryTracks[1]]),
-            SpeedDialItem(id: "sd-3", kind: "playlist", title: "Liked Music", subtitle: "472 songs", targetId: "pl-1", tracks: libraryTracks),
-            SpeedDialItem(id: "sd-4", kind: "album", title: "VERSATILE", subtitle: "Zaho", targetId: "alb-3", tracks: [libraryTracks[0]]),
-            SpeedDialItem(id: "sd-5", kind: "playlist", title: "On Repeat", subtitle: "25 songs", targetId: "pl-2", tracks: libraryTracks),
-            SpeedDialItem(id: "sd-6", kind: "album", title: "Hypnotic LoFi", subtitle: "LoFi", targetId: "alb-4", tracks: [libraryTracks[2]]),
-        ],
-        quickPicks: libraryTracks + discoveryTracks + libraryTracks + discoveryTracks,
-        madeForYou: [
-            MixCard(id: "supermix", title: "My Supermix", subtitle: "Your heavy rotation blended with fresh finds", accentHex: "#FF3B5C", trackCount: 25, badge: "PERSONALIZED"),
-            MixCard(id: "discover-mix", title: "Discover Mix", subtitle: "New artists & tracks tailored to your taste", accentHex: "#7C5CFF", trackCount: 25, badge: "NEW MUSIC"),
-            MixCard(id: "replay-mix", title: "Replay Mix", subtitle: "The songs and albums you keep coming back to", accentHex: "#F59E0B", trackCount: 25, badge: "ON REPEAT"),
-            MixCard(id: "new-releases", title: "New Release Mix", subtitle: "Recent drops from artists in your orbit", accentHex: "#EC4899", trackCount: 20, badge: "FRESH DROPS"),
-            MixCard(id: "forgotten-favorites", title: "Forgotten Favorites", subtitle: "Starred tracks ready for a comeback", accentHex: "#14B8A6", trackCount: 25, badge: "REDISCOVER"),
-        ],
-        listenAgain: albums,
-        recommendedArtists: artists,
-        newInLibrary: Array(albums.reversed())
-    )
+    public static let homeFeed = homeFeed(for: "All")
+
+    public static func homeFeed(for mood: String) -> HomeFeed {
+        let baseMoods = ["All", "Chill", "Energize", "Discover"]
+        if mood == "Discover" {
+            let dial = discoveryTracks.enumerated().map { idx, t in
+                SpeedDialItem(id: "sd-disc-\(idx)", kind: "track", title: t.title, subtitle: t.artist, targetId: t.id, tracks: [t])
+            }
+            let mixes = [
+                MixCard(id: "discover-mix", title: "Discover Mix", subtitle: "New artists & tracks tailored to your taste", accentHex: "#7C5CFF", trackCount: 25, mood: mood, badge: "NEW MUSIC"),
+                MixCard(id: "new-releases", title: "New Release Mix", subtitle: "Recent drops from artists in your orbit", accentHex: "#EC4899", trackCount: 20, mood: mood, badge: "FRESH DROPS"),
+                MixCard(id: "supermix", title: "My Supermix", subtitle: "Discovery-heavy blend picked for your taste", accentHex: "#FF3B5C", trackCount: 25, mood: mood, badge: "PERSONALIZED"),
+            ]
+            return HomeFeed(
+                mood: "Discover",
+                moods: baseMoods,
+                speedDial: dial,
+                quickPicks: discoveryTracks + Array(discoveryTracks.reversed()),
+                madeForYou: mixes,
+                listenAgain: albums,
+                recommendedArtists: artists,
+                newInLibrary: Array(albums.reversed())
+            )
+        }
+
+        if mood != "All" {
+            let isChill = mood == "Chill" || mood == "Late Night" || mood == "Focus"
+            let filteredLib = isChill ? [libraryTracks[0], libraryTracks[2], libraryTracks[3]] : [libraryTracks[1], libraryTracks[0]]
+            let filteredDisc = isChill ? [discoveryTracks[1], discoveryTracks[2]] : [discoveryTracks[0], discoveryTracks[3]]
+            let dial = (filteredLib + filteredDisc).enumerated().map { idx, t in
+                SpeedDialItem(id: "sd-\(mood)-\(idx)", kind: "track", title: t.title, subtitle: t.artist, targetId: t.id, tracks: [t])
+            }
+            let mixes = [
+                MixCard(id: "supermix", title: "\(mood) Mix", subtitle: "Your \(mood.lowercased()) rotation with fresh finds", accentHex: "#FF3B5C", trackCount: 25, mood: mood, badge: "PERSONALIZED"),
+                MixCard(id: "discover-mix", title: "\(mood) Discovery", subtitle: "Fresh \(mood.lowercased()) artists & tracks", accentHex: "#7C5CFF", trackCount: 20, mood: mood, badge: "NEW MUSIC"),
+                MixCard(id: "replay-mix", title: "\(mood) Replay", subtitle: "Your \(mood.lowercased()) favorites on repeat", accentHex: "#F59E0B", trackCount: 20, mood: mood, badge: "ON REPEAT"),
+            ]
+            return HomeFeed(
+                mood: mood,
+                moods: baseMoods,
+                speedDial: dial,
+                quickPicks: filteredLib + filteredDisc,
+                madeForYou: mixes,
+                listenAgain: albums,
+                recommendedArtists: artists,
+                newInLibrary: Array(albums.reversed())
+            )
+        }
+
+        return HomeFeed(
+            mood: "All",
+            moods: baseMoods,
+            speedDial: [
+                SpeedDialItem(id: "sd-1", kind: "album", title: "Résilience", subtitle: "Zaho", targetId: "alb-1", tracks: [libraryTracks[0]]),
+                SpeedDialItem(id: "sd-2", kind: "album", title: "Mr Sal", subtitle: "Niska", targetId: "alb-2", tracks: [libraryTracks[1]]),
+                SpeedDialItem(id: "sd-3", kind: "playlist", title: "Liked Music", subtitle: "523 tracks", targetId: "pl-1", tracks: libraryTracks),
+                SpeedDialItem(id: "sd-4", kind: "album", title: "VERSATILE", subtitle: "Zaho", targetId: "alb-3", tracks: [libraryTracks[0]]),
+                SpeedDialItem(id: "sd-5", kind: "playlist", title: "On Repeat", subtitle: "25 tracks", targetId: "pl-2", tracks: libraryTracks),
+                SpeedDialItem(id: "sd-6", kind: "album", title: "Hypnotic LoFi", subtitle: "LoFi", targetId: "alb-4", tracks: [libraryTracks[2]]),
+            ],
+            quickPicks: libraryTracks + discoveryTracks + libraryTracks + discoveryTracks,
+            madeForYou: [
+                MixCard(id: "supermix", title: "My Supermix", subtitle: "Your heavy rotation blended with fresh finds", accentHex: "#FF3B5C", trackCount: 25, badge: "PERSONALIZED"),
+                MixCard(id: "discover-mix", title: "Discover Mix", subtitle: "New artists & tracks tailored to your taste", accentHex: "#7C5CFF", trackCount: 25, badge: "NEW MUSIC"),
+                MixCard(id: "replay-mix", title: "Replay Mix", subtitle: "The songs and albums you keep coming back to", accentHex: "#F59E0B", trackCount: 25, badge: "ON REPEAT"),
+                MixCard(id: "new-releases", title: "New Release Mix", subtitle: "Recent drops from artists in your orbit", accentHex: "#EC4899", trackCount: 20, badge: "FRESH DROPS"),
+                MixCard(id: "forgotten-favorites", title: "Forgotten Favorites", subtitle: "Starred tracks ready for a comeback", accentHex: "#14B8A6", trackCount: 25, badge: "REDISCOVER"),
+            ],
+            listenAgain: albums,
+            recommendedArtists: artists,
+            newInLibrary: Array(albums.reversed())
+        )
+    }
 
     public static let sampleLyrics = LyricsResult(
         title: "Iceberg",
