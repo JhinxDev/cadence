@@ -22,7 +22,7 @@
 
 <p align="center">
   <img src="docs/images/home.png" width="22%" alt="Cadence Home" />
-  <img src="docs/images/mixes-home.png" width="22%" alt="Mixed For You" />
+  <img src="docs/images/mixes-home.png" width="22%" alt="Discover New Artists and Listen Again" />
   <img src="docs/images/mixes-radio.png" width="22%" alt="Mixes and Radio" />
   <img src="docs/images/library.png" width="22%" alt="Navidrome Library" />
 </p>
