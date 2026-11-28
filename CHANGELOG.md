@@ -2,6 +2,13 @@
 
 All notable changes to Cadence will be documented in this file.
 
+## [0.1.3] - 2026-11-28
+
+### Added & Changed
+- Replaced `AppIcon-1024.png` with the Play Prism C mark (brushed silver-pearl play prism with a glowing coral-orange carved `C`).
+- Added native Apple CarPlay audio integration (`CarPlaySceneDelegate`, Mixes / Radio / Library tabs, Now Playing with Up Next and Like/Save controls, and opt-in `Cadence.CarPlay.entitlements`).
+- Overhauled public repository documentation (`README.md`, `docs/SETUP.md`, `docs/CARPLAY.md`) with app screenshots, dual-route networking docs, and fixed CI badges.
+
 ## [0.1.2] - 2026-11-28
 
 ### Changed & Improved

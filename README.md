@@ -10,7 +10,7 @@
 [![iOS 17+](https://img.shields.io/badge/iOS-17%2B%20SwiftUI-7C5CFF?style=flat-square)](ios/project.yml)
 [![Python 3.12+](https://img.shields.io/badge/backend-Python%203.12%20%2F%20FastAPI-2BD984?style=flat-square)](server/pyproject.toml)
 [![Backend CI](https://github.com/JhinxDev/cadence/actions/workflows/ci.yml/badge.svg)](https://github.com/JhinxDev/cadence/actions/workflows/ci.yml)
-[![iOS CI](https://github.com/JhinxDev/cadence/actions/workflows/ios-ci.yml/badge.svg)](https://github.com/JhinxDev/cadence/actions/workflows/ios-ci.yml)
+[![iOS CI](https://github.com/JhinxDev/cadence/actions/workflows/ios-simulator.yml/badge.svg)](https://github.com/JhinxDev/cadence/actions/workflows/ios-simulator.yml)
 
 [Quick Start](#quick-start) · [Full Setup Guide](docs/SETUP.md) · [CarPlay Guide](docs/CARPLAY.md) · [Design System](DESIGN.md) · [Changelog](CHANGELOG.md)
 
@@ -91,7 +91,7 @@ curl -fsS http://localhost:4545/health
 Expected response:
 
 ```json
-{"status":"ok","service":"cadence","version":"0.1.2","provider":"preview","navidrome_reachable":true}
+{"status":"ok","service":"cadence","version":"0.1.3","provider":"preview","navidrome_reachable":true}
 ```
 
 Then open **Cadence** on your iPhone (or build from source using `ios/project.yml`), enter your HTTPS server URL (`https://cadence.example.com`) and Navidrome credentials, and start listening.
