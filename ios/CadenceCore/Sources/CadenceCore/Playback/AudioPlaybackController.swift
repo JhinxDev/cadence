@@ -339,7 +339,7 @@ public final class AudioPlaybackController {
             player?.replaceCurrentItem(with: item)
         }
         if initialSeek > 0.5 {
-            player?.seek(to: CMTime(seconds: initialSeek, preferredTimescale: 600))
+            player?.seek(to: CMTime(seconds: initialSeek, preferredTimescale: 600), completionHandler: { _ in })
         }
 
         endObserver = NotificationCenter.default.addObserver(
