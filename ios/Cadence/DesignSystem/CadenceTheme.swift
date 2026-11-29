@@ -252,28 +252,46 @@ struct TrackRowView: View {
                     }
                 }
                 .accessibilityLabel("Save \(track.title) to library")
-            } else {
-                Menu {
+            }
+
+            Menu {
+                Button("Start Mix", systemImage: "dot.radiowaves.left.and.right") {
                     if let onStartRadio {
-                        Button("Start Radio", systemImage: "dot.radiowaves.left.and.right", action: onStartRadio)
+                        onStartRadio()
+                    } else {
+                        Task { await appState.playTrackAndStartRadio(track) }
                     }
-                    Button(
-                        track.isStarred ? "Remove Like" : "Like Song",
-                        systemImage: track.isStarred ? "heart.slash" : "heart"
-                    ) {
-                        Task { await appState.toggleStar(track) }
+                }
+
+                if !track.inLibrary {
+                    Button("Save to Navidrome", systemImage: "plus.circle") {
+                        Task { await appState.saveToLibrary(track, star: false) }
                     }
+                }
+
+                Button(
+                    track.isStarred ? "Remove Like" : "Like Song",
+                    systemImage: track.isStarred ? "heart.slash" : "heart"
+                ) {
+                    Task { await appState.toggleStar(track) }
+                }
+
+                if appState.isDownloaded(track.id) {
+                    Button("Remove Offline Download", systemImage: "trash", role: .destructive) {
+                        Task { await appState.removeOfflineDownload(track) }
+                    }
+                } else {
                     Button("Download Offline", systemImage: "arrow.down.circle") {
                         Task { await appState.downloadOffline([track]) }
                     }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(CadencePalette.inkSecondary)
-                        .frame(width: 34, height: 34)
                 }
-                .accessibilityLabel("More options for \(track.title)")
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(CadencePalette.inkSecondary)
+                    .frame(width: 34, height: 34)
             }
+            .accessibilityLabel("More options for \(track.title)")
         }
     }
 }

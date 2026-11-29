@@ -203,7 +203,8 @@ struct HomeView: View {
                 sectionHeader(kicker: kicker, title: title)
                 Spacer()
                 Button("Play all") {
-                    appState.player.play(tracks: tracks, startAt: 0)
+                    let title = appState.selectedMood == "All" ? "Quick Picks" : "\(appState.selectedMood) Quick Picks"
+                    appState.player.play(tracks: tracks, startAt: 0, contextTitle: title)
                 }
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(CadencePalette.accentPrimary)
@@ -367,24 +368,6 @@ struct HomeView: View {
     }
 
     private func openSpeedDial(_ item: SpeedDialItem) async {
-        if item.kind == "track", let first = item.tracks.first {
-            let mode: RadioMode? = appState.selectedMood == "Discover" ? .discover : nil
-            await appState.playTrackAndStartRadio(first, mode: mode)
-            return
-        }
-        if !item.tracks.isEmpty {
-            appState.player.play(tracks: item.tracks, startAt: 0)
-            return
-        }
-        guard let account = appState.account else { return }
-        if item.kind == "album",
-           let tracks = try? await appState.subsonicClient.fetchAlbumTracks(account: account, albumId: item.targetId),
-           !tracks.isEmpty {
-            appState.player.play(tracks: tracks, startAt: 0)
-        } else if item.kind == "playlist",
-                  let tracks = try? await appState.subsonicClient.fetchPlaylistTracks(account: account, playlistId: item.targetId),
-                  !tracks.isEmpty {
-            appState.player.play(tracks: tracks, startAt: 0)
-        }
+        await appState.playSpeedDialMix(item)
     }
 }

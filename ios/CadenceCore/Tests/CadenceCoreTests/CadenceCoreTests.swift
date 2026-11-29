@@ -99,4 +99,54 @@ final class CadenceCoreTests: XCTestCase {
         XCTAssertEqual(decoded.query, "Zaho")
         XCTAssertEqual(decoded.suggestions, ["Zaho", "Zaho - Iceberg"])
     }
+
+    func testQueueEngineContextTitlePreservedAcrossAttachRadio() {
+        var queue = QueueEngine()
+        let seed = DemoCatalog.libraryTracks[0]
+        queue.load(tracks: [seed], startAt: 0, contextTitle: "VERSATILE Mix")
+        queue.attachRadio(sessionId: "rad-ctx", mode: .discover, upcomingTracks: DemoCatalog.discoveryTracks)
+        XCTAssertEqual(queue.contextTitle, "VERSATILE Mix")
+        XCTAssertEqual(queue.radioSessionId, "rad-ctx")
+        XCTAssertTrue(queue.isRadioActive)
+    }
+
+    func testPlaybackSessionStoreRoundTripAndWindowing() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CadenceSessionTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = PlaybackSessionStore(fileURL: dir.appendingPathComponent("session.json"))
+        let tracks = (0..<200).map { idx in
+            Track(id: "t-\(idx)", title: "Track \(idx)", artist: "Artist", durationSec: 180)
+        }
+        let snapshot = PlaybackSessionSnapshot(
+            tracks: tracks,
+            currentIndex: 120,
+            currentTime: 42.5,
+            duration: 180,
+            contextTitle: "Late Night Mix",
+            radioSessionId: "rad-120",
+            radioMode: .discover,
+            isRadioActive: true,
+            isShuffled: true,
+            repeatMode: .all,
+            selectedMood: "Chill"
+        )
+        store.save(snapshot)
+
+        let loaded = try XCTUnwrap(store.load())
+        XCTAssertEqual(loaded.tracks.count, 150)
+        XCTAssertEqual(loaded.tracks[loaded.currentIndex].id, "t-120")
+        XCTAssertEqual(loaded.currentTime, 42.5)
+        XCTAssertEqual(loaded.contextTitle, "Late Night Mix")
+        XCTAssertEqual(loaded.radioSessionId, "rad-120")
+        XCTAssertEqual(loaded.radioMode, .discover)
+        XCTAssertTrue(loaded.isRadioActive)
+        XCTAssertTrue(loaded.isShuffled)
+        XCTAssertEqual(loaded.repeatMode, .all)
+        XCTAssertEqual(loaded.selectedMood, "Chill")
+
+        store.clear()
+        XCTAssertNil(store.load())
+    }
 }

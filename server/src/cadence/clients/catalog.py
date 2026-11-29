@@ -10,6 +10,27 @@ from cadence.db import Database
 from cadence.models import ArtistCardDTO, LyricsLineDTO, LyricsResponse, TrackDTO
 
 LRC_LINE_RE = re.compile(r"^\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)$")
+NOISY_TITLE_SUFFIX_RE = re.compile(
+    r"\s*(?:"
+    r"\((?:from\s+(?:the\s+)?(?:documentary|motion\s+picture|netflix|original|film|series|movie|soundtrack|score)|from\s+[\"']|"
+    r"original\s+(?:motion\s+picture\s+)?soundtrack|"
+    r"official\s+(?:music\s+)?(?:video|audio)|lyric\s+video|visualizer|"
+    r"explicit|clean|album\s+version|single\s+version|radio\s+edit)[^)]*\)"
+    r"|"
+    r"\[(?:from\s+(?:the\s+)?(?:documentary|motion\s+picture|netflix|original|film|series|movie|soundtrack|score)|from\s+[\"']|"
+    r"original\s+(?:motion\s+picture\s+)?soundtrack|"
+    r"official\s+(?:music\s+)?(?:video|audio)|lyric\s+video|visualizer|"
+    r"explicit|clean|album\s+version|single\s+version|radio\s+edit)[^\]]*\]"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def clean_display_title(raw_title: str) -> str:
+    """Strip soundtrack/video promo tags while keeping Remix/Live/feat descriptors."""
+    cleaned = NOISY_TITLE_SUFFIX_RE.sub("", raw_title or "").strip()
+    cleaned = " ".join(cleaned.split()).strip(" -|:")
+    return cleaned or (raw_title or "").strip()
 
 
 def make_ext_id(provider: str, raw_id: str | int) -> str:
@@ -70,7 +91,8 @@ class ExternalCatalogClient:
         item: dict[str, Any], reason: str | None = None, genre: str | None = None
     ) -> TrackDTO | None:
         tid = item.get("id")
-        title = (item.get("title") or "").strip()
+        raw_title = (item.get("title") or "").strip()
+        title = clean_display_title(raw_title)
         artist = ((item.get("artist") or {}).get("name") or "").strip()
         if not tid or not title or not artist:
             return None
@@ -239,7 +261,8 @@ class ExternalCatalogClient:
         out: list[TrackDTO] = []
         for row in results[:limit]:
             tid = row.get("trackId")
-            title = (row.get("trackName") or "").strip()
+            raw_title = (row.get("trackName") or "").strip()
+            title = clean_display_title(raw_title)
             artist = (row.get("artistName") or "").strip()
             if not tid or not title or not artist:
                 continue

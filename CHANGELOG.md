@@ -2,6 +2,15 @@
 
 All notable changes to Cadence will be documented in this file.
 
+## [0.1.4] - 2026-11-29
+
+### Fixed & Improved
+- Made **Speed Dial** tiles launch a dynamic mix playlist (`playSpeedDialMix`) with queue context instead of playing a single isolated track or unmixed list.
+- Added **Start Mix** (and offline download removal when already cached) directly inside every track row's `...` menu (`TrackRowView`) and inside the **Now Playing** header menu (`NowPlayingView`).
+- Switched iOS `AVAudioSession` to `.longFormAudio`, wrapped remote AirPods/Lock Screen commands in background tasks, and added automatic stale-stream recovery so paused audio resumes reliably from earbuds.
+- Added atomic `PlaybackSessionStore` persistence (`playback-session.json`) to restore the active queue, mix title, timestamp, radio session, and vibe filter across iOS background terminations.
+- Stripped noisy soundtrack/video parenthetical suffixes (such as `(From the documentary "...")`) from discovery catalog titles and saved Navidrome audio tags/filenames (`clean_display_title`).
+
 ## [0.1.3] - 2026-11-28
 
 ### Added & Changed

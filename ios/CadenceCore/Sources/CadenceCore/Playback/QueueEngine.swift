@@ -14,6 +14,7 @@ public struct QueueEngine: Sendable {
     public var isRadioActive: Bool = false
     public var radioSessionId: String?
     public var radioMode: RadioMode = .balanced
+    public var contextTitle: String?
 
     public init() {}
 
@@ -31,13 +32,15 @@ public struct QueueEngine: Sendable {
         tracks: [Track],
         startAt index: Int = 0,
         radioSessionId: String? = nil,
-        radioMode: RadioMode = .balanced
+        radioMode: RadioMode = .balanced,
+        contextTitle: String? = nil
     ) {
         self.tracks = tracks
         self.currentIndex = tracks.indices.contains(index) ? index : 0
         self.radioSessionId = radioSessionId
         self.isRadioActive = radioSessionId != nil
         self.radioMode = radioMode
+        self.contextTitle = contextTitle
     }
 
     public mutating func appendRadioTracks(_ more: [Track]) {
@@ -46,9 +49,20 @@ public struct QueueEngine: Sendable {
         tracks.append(contentsOf: fresh)
     }
 
-    public mutating func attachRadio(sessionId: String, mode: RadioMode, upcomingTracks: [Track]) {
+    public mutating func attachRadio(
+        sessionId: String,
+        mode: RadioMode,
+        upcomingTracks: [Track],
+        contextTitle: String? = nil
+    ) {
         guard !tracks.isEmpty else {
-            load(tracks: upcomingTracks, startAt: 0, radioSessionId: sessionId, radioMode: mode)
+            load(
+                tracks: upcomingTracks,
+                startAt: 0,
+                radioSessionId: sessionId,
+                radioMode: mode,
+                contextTitle: contextTitle
+            )
             return
         }
         let head = Array(tracks.prefix(currentIndex + 1))
@@ -58,6 +72,9 @@ public struct QueueEngine: Sendable {
         self.radioSessionId = sessionId
         self.isRadioActive = true
         self.radioMode = mode
+        if let contextTitle {
+            self.contextTitle = contextTitle
+        }
     }
 
     public mutating func toggleShuffle() {

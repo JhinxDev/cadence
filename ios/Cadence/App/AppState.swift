@@ -12,6 +12,7 @@ public final class AppState {
     public let subsonicClient = OpenSubsonicClient()
     public let keychain = KeychainStore()
     public let cacheManager: OfflineCacheManager
+    public let sessionStore = PlaybackSessionStore()
     public let player: AudioPlaybackController
 
     public var account: UserAccount?
@@ -71,6 +72,12 @@ public final class AppState {
         } else if let saved = keychain.loadAccount() {
             self.account = saved
             self.player.setAccount(saved)
+            if let snapshot = sessionStore.load() {
+                if self.visibleMoods.contains(snapshot.selectedMood) {
+                    self.selectedMood = snapshot.selectedMood
+                }
+                self.player.restoreSession(snapshot)
+            }
             Task { await refreshSessionAndHome() }
         }
     }
@@ -83,13 +90,35 @@ public final class AppState {
             guard let self, let account = self.account, !account.isDemo, let navId = track.navidromeId else { return }
             await self.subsonicClient.scrobble(account: account, songId: navId, submission: isSubmission)
         }
+        player.onPersistSession = { [weak self] in
+            self?.persistPlaybackSession()
+        }
+    }
+
+    public func persistPlaybackSession() {
+        guard let account, !account.isDemo, !player.queue.tracks.isEmpty else { return }
+        let snapshot = PlaybackSessionSnapshot(
+            tracks: player.queue.tracks,
+            currentIndex: player.queue.currentIndex,
+            currentTime: player.currentTime,
+            duration: player.duration,
+            contextTitle: player.queue.contextTitle,
+            radioSessionId: player.queue.radioSessionId,
+            radioMode: player.queue.radioMode,
+            isRadioActive: player.queue.isRadioActive,
+            isShuffled: player.queue.isShuffled,
+            repeatMode: player.queue.repeatMode,
+            selectedMood: selectedMood,
+            savedAt: Date()
+        )
+        sessionStore.save(snapshot)
     }
 
     public func loadDemoSession() {
         account = DemoCatalog.demoAccount
         capabilities = ServerCapabilities(
             service: "cadence",
-            version: "0.1.3",
+            version: "0.1.4",
             discoveryEnabled: true,
             fullDiscoveryStreaming: true,
             saveToLibraryEnabled: true,
@@ -154,6 +183,7 @@ public final class AppState {
 
     public func signOut() {
         player.pause()
+        sessionStore.clear()
         keychain.clearAccount()
         account = nil
         homeFeed = nil
@@ -251,9 +281,48 @@ public final class AppState {
         }
         if let detail = try? await apiClient.fetchMix(account: account, mixId: mix.id, mood: selectedMood),
            !detail.tracks.isEmpty {
-            player.play(tracks: detail.tracks, startAt: 0)
+            player.play(tracks: detail.tracks, startAt: 0, contextTitle: mix.title)
             player.prefetchUpcoming(limit: 3)
         }
+    }
+
+    public func playSpeedDialMix(_ item: SpeedDialItem) async {
+        var resolvedTracks = item.tracks
+        if resolvedTracks.isEmpty, let account {
+            if item.kind == "album" {
+                resolvedTracks = (try? await subsonicClient.fetchAlbumTracks(account: account, albumId: item.targetId)) ?? []
+            } else if item.kind == "playlist" {
+                resolvedTracks = (try? await subsonicClient.fetchPlaylistTracks(account: account, playlistId: item.targetId)) ?? []
+            }
+        }
+        guard let seed = resolvedTracks.first else {
+            showToast("Could not load \(item.title)")
+            return
+        }
+        let targetMode: RadioMode = selectedMood == "Discover" ? .discover : preferredRadioMode
+        if item.kind == "playlist" {
+            let playlistTitle = item.title
+            player.play(tracks: resolvedTracks, startAt: 0, contextTitle: playlistTitle)
+            if resolvedTracks.count <= 5, capabilities.discoveryEnabled, account?.bearerToken != nil, let account {
+                if let batch = try? await apiClient.startRadio(account: account, seedTrack: seed, mode: targetMode) {
+                    if player.queue.currentTrack?.id == seed.id {
+                        player.queue.attachRadio(
+                            sessionId: batch.sessionId,
+                            mode: batch.mode,
+                            upcomingTracks: batch.tracks,
+                            contextTitle: playlistTitle
+                        )
+                        player.prefetchUpcoming(limit: 3)
+                        persistPlaybackSession()
+                    }
+                }
+            }
+            isNowPlayingPresented = true
+            return
+        }
+
+        await playTrackAndStartRadio(seed, mode: targetMode, contextTitle: "\(item.title) Mix")
+        isNowPlayingPresented = true
     }
 
     public func loadLibrary() async {
@@ -307,25 +376,33 @@ public final class AppState {
         }
     }
 
-    public func playTrackAndStartRadio(_ track: Track, mode: RadioMode? = nil) async {
+    public func playTrackAndStartRadio(_ track: Track, mode: RadioMode? = nil, contextTitle: String? = nil) async {
         let activeMode = mode ?? preferredRadioMode
+        let mixTitle = contextTitle ?? "\(track.title) Mix"
         guard let account else { return }
         if account.isDemo || !capabilities.discoveryEnabled || account.bearerToken == nil {
             let pool = [track] + DemoCatalog.discoveryTracks + DemoCatalog.libraryTracks.filter { $0.id != track.id }
-            player.play(tracks: pool, startAt: 0, radioSessionId: "local-radio", radioMode: activeMode)
+            player.play(tracks: pool, startAt: 0, radioSessionId: "local-radio", radioMode: activeMode, contextTitle: mixTitle)
             return
         }
-        player.play(tracks: [track], startAt: 0, radioSessionId: nil, radioMode: activeMode)
+        player.play(tracks: [track], startAt: 0, radioSessionId: nil, radioMode: activeMode, contextTitle: mixTitle)
         if let batch = try? await apiClient.startRadio(account: account, seedTrack: track, mode: activeMode) {
             if player.queue.currentTrack?.id == track.id {
-                player.queue.attachRadio(sessionId: batch.sessionId, mode: batch.mode, upcomingTracks: batch.tracks)
+                player.queue.attachRadio(
+                    sessionId: batch.sessionId,
+                    mode: batch.mode,
+                    upcomingTracks: batch.tracks,
+                    contextTitle: mixTitle
+                )
                 player.prefetchUpcoming(limit: 3)
+                persistPlaybackSession()
             } else {
                 player.play(
                     tracks: [track] + batch.tracks,
                     startAt: 0,
                     radioSessionId: batch.sessionId,
-                    radioMode: batch.mode
+                    radioMode: batch.mode,
+                    contextTitle: mixTitle
                 )
             }
         }
@@ -333,36 +410,45 @@ public final class AppState {
 
     public func startMoodRadio(mood: String, mode: RadioMode? = nil) async {
         let activeMode = mode ?? preferredRadioMode
+        let radioTitle = mood == "All" ? "Personal Radio" : "\(mood) Mix"
         guard let account else { return }
         if account.isDemo || !capabilities.discoveryEnabled || account.bearerToken == nil {
             player.play(
                 tracks: DemoCatalog.discoveryTracks + DemoCatalog.libraryTracks,
                 startAt: 0,
                 radioSessionId: "demo-mood",
-                radioMode: activeMode
+                radioMode: activeMode,
+                contextTitle: radioTitle
             )
             return
         }
         let targetMood = mood == "Discover" ? nil : mood
         if let batch = try? await apiClient.startRadio(account: account, seedTrack: nil, seedArtist: nil, mood: targetMood, mode: activeMode),
            !batch.tracks.isEmpty {
-            player.play(tracks: batch.tracks, startAt: 0, radioSessionId: batch.sessionId, radioMode: batch.mode)
+            player.play(tracks: batch.tracks, startAt: 0, radioSessionId: batch.sessionId, radioMode: batch.mode, contextTitle: radioTitle)
             return
         }
         if let first = homeFeed?.quickPicks.first {
-            await playTrackAndStartRadio(first, mode: activeMode)
+            await playTrackAndStartRadio(first, mode: activeMode, contextTitle: radioTitle)
         }
     }
 
     public func startArtistRadio(_ artistName: String, mode: RadioMode? = nil) async {
         let activeMode = mode ?? preferredRadioMode
+        let radioTitle = "\(artistName) Mix"
         guard let account else { return }
         if account.isDemo || !capabilities.discoveryEnabled || account.bearerToken == nil {
-            player.play(tracks: DemoCatalog.discoveryTracks + DemoCatalog.libraryTracks, startAt: 0, radioSessionId: "demo-artist", radioMode: activeMode)
+            player.play(
+                tracks: DemoCatalog.discoveryTracks + DemoCatalog.libraryTracks,
+                startAt: 0,
+                radioSessionId: "demo-artist",
+                radioMode: activeMode,
+                contextTitle: radioTitle
+            )
             return
         }
         if let batch = try? await apiClient.startRadio(account: account, seedTrack: nil, seedArtist: artistName, mode: activeMode) {
-            player.play(tracks: batch.tracks, startAt: 0, radioSessionId: batch.sessionId, radioMode: batch.mode)
+            player.play(tracks: batch.tracks, startAt: 0, radioSessionId: batch.sessionId, radioMode: batch.mode, contextTitle: radioTitle)
         }
     }
 
@@ -376,20 +462,30 @@ public final class AppState {
         guard let sessionId = player.queue.radioSessionId,
               let batch = try? await apiClient.nextRadio(account: account, sessionId: sessionId, mode: mode) else {
             if let cur = player.queue.currentTrack {
-                await playTrackAndStartRadio(cur, mode: mode)
+                await playTrackAndStartRadio(cur, mode: mode, contextTitle: player.queue.contextTitle)
             }
             return
         }
         player.queue.replaceUpcoming(with: batch.tracks, mode: mode)
         player.prefetchUpcoming(limit: 3)
+        persistPlaybackSession()
     }
 
     public func appendMoreRadio() async {
-        guard let account, let sessionId = player.queue.radioSessionId else { return }
+        guard let account else { return }
         if account.isDemo { return }
-        if let batch = try? await apiClient.nextRadio(account: account, sessionId: sessionId, mode: player.queue.radioMode) {
+        if let sessionId = player.queue.radioSessionId,
+           let batch = try? await apiClient.nextRadio(account: account, sessionId: sessionId, mode: player.queue.radioMode) {
             player.queue.appendRadioTracks(batch.tracks)
             player.prefetchUpcoming(limit: 3)
+            persistPlaybackSession()
+            return
+        }
+        if let seed = player.queue.currentTrack,
+           let batch = try? await apiClient.startRadio(account: account, seedTrack: seed, mode: player.queue.radioMode) {
+            player.queue.attachRadio(sessionId: batch.sessionId, mode: batch.mode, upcomingTracks: batch.tracks)
+            player.prefetchUpcoming(limit: 3)
+            persistPlaybackSession()
         }
     }
 
@@ -408,6 +504,7 @@ public final class AppState {
             let res = try await apiClient.saveTrack(account: account, trackId: track.id, star: star)
             if let navId = res.navidromeId {
                 player.queue.markTrackSaved(extId: track.id, navidromeId: navId)
+                persistPlaybackSession()
             }
             showToast("Saved \(track.title) to Navidrome")
             await loadLibrary()
@@ -420,6 +517,7 @@ public final class AppState {
         guard let account else { return }
         let newStar = !track.isStarred
         player.queue.setStarred(trackId: track.id, starred: newStar)
+        persistPlaybackSession()
 
         if account.isDemo {
             if newStar && !track.inLibrary && autoSaveOnLike {
@@ -437,6 +535,7 @@ public final class AppState {
                 autoSave: autoSaveOnLike
             ), let navId = res.savedNavidromeId {
                 player.queue.markTrackSaved(extId: track.id, navidromeId: navId)
+                persistPlaybackSession()
                 showToast("Saved & liked in Navidrome")
             }
         }
@@ -452,6 +551,16 @@ public final class AppState {
         }
         downloadedRecords = await cacheManager.allDownloaded()
         showToast("Downloaded \(tracks.count) track\(tracks.count == 1 ? "" : "s") for offline playback")
+    }
+
+    public func isDownloaded(_ trackId: String) -> Bool {
+        downloadedRecords.contains { $0.id == trackId }
+    }
+
+    public func removeOfflineDownload(_ track: Track) async {
+        await cacheManager.remove(trackId: track.id)
+        downloadedRecords = await cacheManager.allDownloaded()
+        showToast("Removed offline download")
     }
 
     public func artworkURL(for raw: String?) -> URL? {

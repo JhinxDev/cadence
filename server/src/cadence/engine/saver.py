@@ -13,6 +13,7 @@ from mutagen.id3 import APIC, COMM, TALB, TCON, TDRC, TIT2, TPE1
 from mutagen.mp3 import MP3
 from mutagen.mp4 import MP4, MP4Cover
 
+from cadence.clients.catalog import clean_display_title
 from cadence.clients.navidrome import NavidromeClient
 from cadence.db import Database
 from cadence.models import SaveTrackResponse, TrackDTO
@@ -123,9 +124,13 @@ async def save_discovery_track(
     if acquired.file_path is None or not acquired.file_path.exists():
         raise RuntimeError("Provider failed to deliver a local audio file")
 
-    artist_dir = sanitize_segment(track.artist)
-    album_dir = sanitize_segment(track.album or track.title)
-    title_stem = sanitize_segment(track.title)
+    clean_title = clean_display_title(track.title)
+    clean_album = clean_display_title(track.album) if track.album else ""
+    tagged_track = track.model_copy(update={"title": clean_title, "album": clean_album})
+
+    artist_dir = sanitize_segment(tagged_track.artist)
+    album_dir = sanitize_segment(tagged_track.album or tagged_track.title)
+    title_stem = sanitize_segment(tagged_track.title)
     ext = acquired.file_path.suffix or ".m4a"
 
     dest_dir = music_dir / "Cadence" / artist_dir / album_dir
@@ -138,10 +143,10 @@ async def save_discovery_track(
     tmp_path = dest_dir / f".{title_stem}.tmp{ext}"
     shutil.copy2(acquired.file_path, tmp_path)
 
-    cover_bytes, cover_mime = await _fetch_cover(track.artwork_url)
+    cover_bytes, cover_mime = await _fetch_cover(tagged_track.artwork_url)
     with contextlib.suppress(Exception):
         # Keep valid audio even if a container format rejects a specific tag field
-        _embed_tags(tmp_path, track, cover_bytes, cover_mime)
+        _embed_tags(tmp_path, tagged_track, cover_bytes, cover_mime)
 
     if cover_bytes and not (dest_dir / "cover.jpg").exists():
         cover_path = dest_dir / "cover.jpg"
@@ -161,7 +166,7 @@ async def save_discovery_track(
         res = await navidrome.search(
             username,
             password,
-            f"{track.artist} {track.title}",
+            f"{tagged_track.artist} {tagged_track.title}",
             song_count=8,
             album_count=0,
             artist_count=0,
@@ -171,8 +176,9 @@ async def save_discovery_track(
             (
                 s
                 for s in songs
-                if track.title.lower() in (s.get("title") or "").lower()
-                and track.artist.lower().split(",")[0].strip() in (s.get("artist") or "").lower()
+                if tagged_track.title.lower() in (s.get("title") or "").lower()
+                and tagged_track.artist.lower().split(",")[0].strip()
+                in (s.get("artist") or "").lower()
             ),
             None,
         )

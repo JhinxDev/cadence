@@ -91,7 +91,7 @@ curl -fsS http://localhost:4545/health
 Expected response:
 
 ```json
-{"status":"ok","service":"cadence","version":"0.1.3","provider":"preview","navidrome_reachable":true}
+{"status":"ok","service":"cadence","version":"0.1.4","provider":"preview","navidrome_reachable":true}
 ```
 
 Then open **Cadence** on your iPhone (or build from source using `ios/project.yml`), enter your HTTPS server URL (`https://cadence.example.com`) and Navidrome credentials, and start listening.

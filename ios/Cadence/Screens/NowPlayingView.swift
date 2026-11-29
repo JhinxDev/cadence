@@ -35,12 +35,53 @@ struct NowPlayingView: View {
                     }
                     .accessibilityLabel("Minimize player")
                     Spacer()
-                    Text(appState.player.queue.isRadioActive ? "CADENCE RADIO" : "NOW PLAYING")
+                    Text((appState.player.queue.contextTitle ?? (appState.player.queue.isRadioActive ? "Cadence Mix" : "Now Playing")).uppercased())
                         .font(.system(size: 11, weight: .bold))
                         .tracking(1.2)
                         .foregroundStyle(CadencePalette.inkSecondary)
+                        .lineLimit(1)
                     Spacer()
-                    Color.clear.frame(width: 40, height: 32)
+                    if let track {
+                        Menu {
+                            Button("Start Mix from This Song", systemImage: "dot.radiowaves.left.and.right") {
+                                Task {
+                                    await appState.playTrackAndStartRadio(track)
+                                    appState.showToast("Started mix from \(track.title)")
+                                }
+                            }
+
+                            if !track.inLibrary {
+                                Button("Save to Navidrome", systemImage: "plus.circle") {
+                                    Task { await appState.saveToLibrary(track, star: false) }
+                                }
+                            }
+
+                            Button(
+                                track.isStarred ? "Remove Like" : "Like Song",
+                                systemImage: track.isStarred ? "heart.slash" : "heart"
+                            ) {
+                                Task { await appState.toggleStar(track) }
+                            }
+
+                            if appState.isDownloaded(track.id) {
+                                Button("Remove Offline Download", systemImage: "trash", role: .destructive) {
+                                    Task { await appState.removeOfflineDownload(track) }
+                                }
+                            } else {
+                                Button("Download Offline", systemImage: "arrow.down.circle") {
+                                    Task { await appState.downloadOffline([track]) }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(CadencePalette.inkSecondary)
+                                .frame(width: 40, height: 32)
+                        }
+                        .accessibilityLabel("Song actions")
+                    } else {
+                        Color.clear.frame(width: 40, height: 32)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
@@ -178,6 +219,7 @@ struct NowPlayingView: View {
                             HStack(spacing: 26) {
                                 Button {
                                     appState.player.queue.toggleShuffle()
+                                    appState.persistPlaybackSession()
                                 } label: {
                                     Image(systemName: "shuffle")
                                         .font(.system(size: 18, weight: .semibold))
@@ -283,14 +325,28 @@ struct NowPlayingView: View {
                 }
 
                 let upcoming = appState.player.queue.upNextTracks
-                LazyVStack(spacing: 10) {
-                    ForEach(Array(upcoming.enumerated()), id: \.element.id) { offset, nextTrack in
-                        TrackRowView(track: nextTrack) {
-                            appState.player.jump(to: appState.player.queue.currentIndex + 1 + offset)
+                if upcoming.isEmpty {
+                    Text("Queue ends after this track. Tap ... above to start a mix.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(CadencePalette.inkSecondary)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 8)
+                } else {
+                    LazyVStack(spacing: 10) {
+                        ForEach(Array(upcoming.enumerated()), id: \.element.id) { offset, nextTrack in
+                            TrackRowView(
+                                track: nextTrack,
+                                onTap: {
+                                    appState.player.jump(to: appState.player.queue.currentIndex + 1 + offset)
+                                },
+                                onStartRadio: {
+                                    Task { await appState.playTrackAndStartRadio(nextTrack) }
+                                }
+                            )
                         }
                     }
+                    .padding(.horizontal, 20)
                 }
-                .padding(.horizontal, 20)
             }
 
         case .lyrics:
@@ -316,7 +372,7 @@ struct NowPlayingView: View {
                 Button {
                     Task { await appState.playTrackAndStartRadio(current, mode: .discover) }
                 } label: {
-                    Label("Start Discover Radio from \(current.title)", systemImage: "dot.radiowaves.left.and.right")
+                    Label("Start Discover Mix from \(current.title)", systemImage: "dot.radiowaves.left.and.right")
                         .font(.system(size: 14, weight: .bold))
                         .frame(maxWidth: .infinity)
                         .frame(height: 42)

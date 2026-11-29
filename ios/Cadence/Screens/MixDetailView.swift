@@ -30,7 +30,7 @@ struct MixDetailView: View {
                         HStack(spacing: 12) {
                             Button {
                                 guard !tracks.isEmpty else { return }
-                                appState.player.play(tracks: tracks, startAt: 0)
+                                appState.player.play(tracks: tracks, startAt: 0, contextTitle: mix.title)
                             } label: {
                                 Label("Play Mix", systemImage: "play.fill")
                                     .font(.system(size: 15, weight: .bold))
@@ -42,7 +42,7 @@ struct MixDetailView: View {
 
                             Button {
                                 guard !tracks.isEmpty else { return }
-                                appState.player.play(tracks: tracks.shuffled(), startAt: 0)
+                                appState.player.play(tracks: tracks.shuffled(), startAt: 0, contextTitle: mix.title)
                             } label: {
                                 Label("Shuffle", systemImage: "shuffle")
                                     .font(.system(size: 15, weight: .semibold))
@@ -69,7 +69,7 @@ struct MixDetailView: View {
                                 TrackRowView(
                                     track: track,
                                     onTap: {
-                                        appState.player.play(tracks: tracks, startAt: index)
+                                        appState.player.play(tracks: tracks, startAt: index, contextTitle: mix.title)
                                     },
                                     onStartRadio: {
                                         Task { await appState.playTrackAndStartRadio(track) }

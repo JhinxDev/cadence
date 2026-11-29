@@ -5,6 +5,15 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from cadence.auth import seal_password, sign_session_token, unseal_password, verify_session_token
+from cadence.clients.catalog import clean_display_title
+
+
+def test_clean_display_title_strips_noise_preserves_music_tags() -> None:
+    assert clean_display_title('AHOO (From the documentary "Reines")') == "AHOO"
+    assert clean_display_title('Track (From the Motion Picture "Dune")') == "Track"
+    assert clean_display_title("Song (Official Music Video)") == "Song"
+    assert clean_display_title("Song (feat. Zaho)") == "Song (feat. Zaho)"
+    assert clean_display_title("Song (Remix)") == "Song (Remix)"
 
 
 def test_seal_and_token_verification() -> None:

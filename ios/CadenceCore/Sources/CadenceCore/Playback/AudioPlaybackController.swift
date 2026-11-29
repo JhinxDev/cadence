@@ -23,6 +23,7 @@ public final class AudioPlaybackController {
     public var onRequestMoreRadio: (@MainActor () async -> Void)?
     public var onScrobble: (@MainActor (Track, Bool) async -> Void)?
     public var onToggleLike: (@MainActor (Track) async -> Void)?
+    public var onPersistSession: (@MainActor () -> Void)?
 
     #if canImport(AVFoundation)
     private var player: AVPlayer?
@@ -35,9 +36,14 @@ public final class AudioPlaybackController {
     private var routeChangeObserver: NSObjectProtocol?
     private var mediaResetObserver: NSObjectProtocol?
     private var foregroundObserver: NSObjectProtocol?
+    private var resignActiveObserver: NSObjectProtocol?
+    private var backgroundObserver: NSObjectProtocol?
+    private var terminateObserver: NSObjectProtocol?
     private var scrobbleSubmittedForId: String?
     private var lastNowPlayingSync: Date = .distantPast
     #endif
+    private var pausedAt: Date?
+    private var lastPersistSync: Date = .distantPast
 
     private let cacheManager: OfflineCacheManager
     private let apiClient: CadenceAPIClient
@@ -67,32 +73,84 @@ public final class AudioPlaybackController {
         tracks: [Track],
         startAt index: Int = 0,
         radioSessionId: String? = nil,
-        radioMode: RadioMode = .balanced
+        radioMode: RadioMode = .balanced,
+        contextTitle: String? = nil
     ) {
         queue.load(
             tracks: tracks,
             startAt: index,
             radioSessionId: radioSessionId,
-            radioMode: radioMode
+            radioMode: radioMode,
+            contextTitle: contextTitle
         )
         startCurrentTrack()
     }
 
+    public func restoreSession(_ snapshot: PlaybackSessionSnapshot) {
+        #if canImport(AVFoundation)
+        cleanupItemObservers()
+        player?.pause()
+        player = nil
+        #endif
+        queue.load(
+            tracks: snapshot.tracks,
+            startAt: snapshot.currentIndex,
+            radioSessionId: snapshot.radioSessionId,
+            radioMode: snapshot.radioMode,
+            contextTitle: snapshot.contextTitle
+        )
+        queue.isRadioActive = snapshot.isRadioActive
+        queue.isShuffled = snapshot.isShuffled
+        queue.repeatMode = snapshot.repeatMode
+        currentTime = max(0, snapshot.currentTime)
+        duration = max(1, snapshot.duration)
+        isPlaying = false
+        isBuffering = false
+        pausedAt = snapshot.savedAt
+        updateNowPlayingInfo()
+    }
+
     public func resume() {
         #if canImport(AVFoundation)
-        guard let player else {
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
+
+        let needsReload: Bool
+        if let player, let item = player.currentItem {
+            let isFailed = item.status == .failed || item.error != nil
+            let isHTTP: Bool
+            if let asset = item.asset as? AVURLAsset {
+                isHTTP = !asset.url.isFileURL
+            } else {
+                isHTTP = false
+            }
+            let pausedLong = pausedAt.map { Date().timeIntervalSince($0) > 90 } ?? false
+            let staleRemote = isHTTP && pausedLong && !item.isPlaybackLikelyToKeepUp
+            needsReload = isFailed || staleRemote
+        } else {
+            needsReload = true
+        }
+
+        if needsReload {
             if queue.currentTrack != nil {
-                startCurrentTrack()
+                startCurrentTrack(seekTo: currentTime)
             }
             return
         }
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        #endif
-        player.play()
+
+        pausedAt = nil
+        player?.play()
         isPlaying = true
         updateNowPlayingInfo()
+        notifyPersistSession(force: true)
+        #else
+        if queue.currentTrack != nil {
+            pausedAt = nil
+            isPlaying = true
+            notifyPersistSession(force: true)
+        }
         #endif
     }
 
@@ -142,20 +200,32 @@ public final class AudioPlaybackController {
     }
 
     public func seek(to seconds: TimeInterval) {
+        let clamped = max(0, seconds)
         #if canImport(AVFoundation)
-        let target = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
         player?.seek(to: target)
-        currentTime = seconds
-        updateNowPlayingInfo()
         #endif
+        currentTime = clamped
+        updateNowPlayingInfo()
+        notifyPersistSession(force: true)
     }
 
     public func pause() {
         #if canImport(AVFoundation)
         player?.pause()
+        #endif
+        pausedAt = Date()
         isPlaying = false
         updateNowPlayingInfo()
-        #endif
+        notifyPersistSession(force: true)
+    }
+
+    private func notifyPersistSession(force: Bool = false) {
+        if !force, Date().timeIntervalSince(lastPersistSync) < 10.0 {
+            return
+        }
+        lastPersistSync = Date()
+        onPersistSession?()
     }
 
     private func runWithBackgroundTask(name: String, _ operation: @escaping @MainActor () async -> Void) {
@@ -206,11 +276,14 @@ public final class AudioPlaybackController {
         }
     }
 
-    private func startCurrentTrack() {
+    private func startCurrentTrack(seekTo initialSeek: TimeInterval = 0) {
         guard let track = queue.currentTrack else { return }
-        currentTime = 0
+        let startSeconds = max(0, initialSeek)
+        currentTime = startSeconds
         duration = TimeInterval(max(track.durationSec, 1))
         scrobbleSubmittedForId = nil
+        pausedAt = nil
+        notifyPersistSession(force: true)
 
         if activeAccount?.isDemo == true {
             isPlaying = true
@@ -240,14 +313,14 @@ public final class AudioPlaybackController {
                 return
             }
 
-            await self.loadAndPlay(url: streamURL, track: track)
+            await self.loadAndPlay(url: streamURL, track: track, seekTo: startSeconds)
         }
     }
 
-    private func loadAndPlay(url: URL, track: Track) async {
+    private func loadAndPlay(url: URL, track: Track, seekTo initialSeek: TimeInterval = 0) async {
         #if canImport(AVFoundation)
         #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
         #endif
 
@@ -264,6 +337,9 @@ public final class AudioPlaybackController {
             attachPlayerStatusObserver(created)
         } else {
             player?.replaceCurrentItem(with: item)
+        }
+        if initialSeek > 0.5 {
+            player?.seek(to: CMTime(seconds: initialSeek, preferredTimescale: 600))
         }
 
         endObserver = NotificationCenter.default.addObserver(
@@ -326,6 +402,7 @@ public final class AudioPlaybackController {
                 if Date().timeIntervalSince(self.lastNowPlayingSync) >= 5.0 {
                     self.updateNowPlayingElapsedOnly()
                 }
+                self.notifyPersistSession()
                 if let cur = self.queue.currentTrack,
                    self.scrobbleSubmittedForId != cur.id,
                    sec >= min(30, max(10, self.duration * 0.45)) {
@@ -389,7 +466,7 @@ public final class AudioPlaybackController {
     #if os(iOS)
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default)
+        try? session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
 
         if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
         interruptionObserver = NotificationCenter.default.addObserver(
@@ -408,8 +485,10 @@ public final class AudioPlaybackController {
                 guard let self else { return }
                 if type == .began {
                     self.player?.pause()
+                    self.pausedAt = Date()
                     self.isPlaying = false
                     self.updateNowPlayingInfo()
+                    self.notifyPersistSession(force: true)
                 } else if type == .ended, options.contains(.shouldResume) {
                     self.resume()
                 }
@@ -476,6 +555,39 @@ public final class AudioPlaybackController {
                 self.updateNowPlayingInfo()
             }
         }
+
+        if let resignActiveObserver { NotificationCenter.default.removeObserver(resignActiveObserver) }
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.notifyPersistSession(force: true)
+            }
+        }
+
+        if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.notifyPersistSession(force: true)
+            }
+        }
+
+        if let terminateObserver { NotificationCenter.default.removeObserver(terminateObserver) }
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.notifyPersistSession(force: true)
+            }
+        }
     }
 
     private func configureRemoteCommands() {
@@ -494,31 +606,41 @@ public final class AudioPlaybackController {
 
         cc.playCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.resume()
+                self?.runWithBackgroundTask(name: "CadenceRemotePlay") { [weak self] in
+                    self?.resume()
+                }
             }
             return .success
         }
         cc.pauseCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.pause()
+                self?.runWithBackgroundTask(name: "CadenceRemotePause") { [weak self] in
+                    self?.pause()
+                }
             }
             return .success
         }
         cc.togglePlayPauseCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.togglePlayPause()
+                self?.runWithBackgroundTask(name: "CadenceRemoteToggle") { [weak self] in
+                    self?.togglePlayPause()
+                }
             }
             return .success
         }
         cc.nextTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.next()
+                self?.runWithBackgroundTask(name: "CadenceRemoteNext") { [weak self] in
+                    self?.next()
+                }
             }
             return .success
         }
         cc.previousTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.previous()
+                self?.runWithBackgroundTask(name: "CadenceRemotePrevious") { [weak self] in
+                    self?.previous()
+                }
             }
             return .success
         }
@@ -588,15 +710,20 @@ public final class AudioPlaybackController {
     private func squareArtworkImage(_ image: UIImage) -> UIImage {
         let w = image.size.width
         let h = image.size.height
-        guard w > 0, h > 0, abs(w - h) > 2 else { return image }
-        let side = min(w, h)
+        guard w > 0, h > 0 else { return image }
+        let minDim = min(w, h)
+        let targetSide = min(minDim, 600)
+        guard abs(w - h) > 2 || minDim > 600 else { return image }
+        let scaleFactor = targetSide / minDim
+        let drawW = w * scaleFactor
+        let drawH = h * scaleFactor
         let format = UIGraphicsImageRendererFormat.default()
-        format.scale = image.scale
+        format.scale = 1.0
         format.opaque = true
-        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
-            let x = (side - w) / 2.0
-            let y = (side - h) / 2.0
-            image.draw(in: CGRect(x: x, y: y, width: w, height: h))
+        return UIGraphicsImageRenderer(size: CGSize(width: targetSide, height: targetSide), format: format).image { _ in
+            let x = (targetSide - drawW) / 2.0
+            let y = (targetSide - drawH) / 2.0
+            image.draw(in: CGRect(x: x, y: y, width: drawW, height: drawH))
         }
     }
     #endif

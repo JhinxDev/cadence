@@ -7,7 +7,7 @@ struct CadenceApp: App {
 
     init() {
         URLCache.shared = URLCache(
-            memoryCapacity: 60 * 1024 * 1024,
+            memoryCapacity: 16 * 1024 * 1024,
             diskCapacity: 200 * 1024 * 1024,
             diskPath: "cadence-urlcache"
         )

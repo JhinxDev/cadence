@@ -210,7 +210,7 @@ struct LibraryView: View {
                                         TrackRowView(
                                             track: track,
                                             onTap: {
-                                                appState.player.play(tracks: filteredLiked, startAt: idx)
+                                                appState.player.play(tracks: filteredLiked, startAt: idx, contextTitle: "Liked Songs")
                                             },
                                             onStartRadio: {
                                                 Task { await appState.playTrackAndStartRadio(track) }
@@ -224,9 +224,15 @@ struct LibraryView: View {
                                 } else {
                                     let tracks = appState.downloadedRecords.map(\.track)
                                     ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
-                                        TrackRowView(track: track) {
-                                            appState.player.play(tracks: tracks, startAt: idx)
-                                        }
+                                        TrackRowView(
+                                            track: track,
+                                            onTap: {
+                                                appState.player.play(tracks: tracks, startAt: idx, contextTitle: "Offline Downloads")
+                                            },
+                                            onStartRadio: {
+                                                Task { await appState.playTrackAndStartRadio(track) }
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -330,7 +336,7 @@ struct AlbumDetailView: View {
                     HStack(spacing: 12) {
                         Button {
                             guard !tracks.isEmpty else { return }
-                            appState.player.play(tracks: tracks, startAt: 0)
+                            appState.player.play(tracks: tracks, startAt: 0, contextTitle: album.title)
                         } label: {
                             Label("Play", systemImage: "play.fill")
                                 .font(.system(size: 15, weight: .bold))
@@ -358,7 +364,7 @@ struct AlbumDetailView: View {
                             ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
                                 TrackRowView(
                                     track: track,
-                                    onTap: { appState.player.play(tracks: tracks, startAt: idx) },
+                                    onTap: { appState.player.play(tracks: tracks, startAt: idx, contextTitle: album.title) },
                                     onStartRadio: { Task { await appState.playTrackAndStartRadio(track) } }
                                 )
                             }
@@ -409,7 +415,7 @@ struct PlaylistDetailView: View {
                     HStack(spacing: 12) {
                         Button {
                             guard !tracks.isEmpty else { return }
-                            appState.player.play(tracks: tracks, startAt: 0)
+                            appState.player.play(tracks: tracks, startAt: 0, contextTitle: playlist.name)
                         } label: {
                             Label("Play", systemImage: "play.fill")
                                 .font(.system(size: 15, weight: .bold))
@@ -420,7 +426,7 @@ struct PlaylistDetailView: View {
                         }
                         Button {
                             guard !tracks.isEmpty else { return }
-                            appState.player.play(tracks: tracks.shuffled(), startAt: 0)
+                            appState.player.play(tracks: tracks.shuffled(), startAt: 0, contextTitle: playlist.name)
                         } label: {
                             Label("Shuffle", systemImage: "shuffle")
                                 .font(.system(size: 15, weight: .semibold))
@@ -438,7 +444,7 @@ struct PlaylistDetailView: View {
                             ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
                                 TrackRowView(
                                     track: track,
-                                    onTap: { appState.player.play(tracks: tracks, startAt: idx) },
+                                    onTap: { appState.player.play(tracks: tracks, startAt: idx, contextTitle: playlist.name) },
                                     onStartRadio: { Task { await appState.playTrackAndStartRadio(track) } }
                                 )
                             }
