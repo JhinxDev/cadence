@@ -64,14 +64,15 @@ struct ExploreRadioView: View {
                     }
                     .padding(18)
                     .background(
-                        ZStack {
-                            CadencePalette.surfaceElevated
-                            LinearGradient(
-                                colors: [tint.opacity(0.18), Color.clear],
-                                startPoint: .topTrailing,
-                                endPoint: .bottomLeading
-                            )
-                        },
+                        LinearGradient(
+                            colors: [tint.opacity(0.18), Color.clear],
+                            startPoint: .topTrailing,
+                            endPoint: .bottomLeading
+                        ),
+                        in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    )
+                    .background(
+                        CadencePalette.surfaceElevated,
                         in: RoundedRectangle(cornerRadius: 20, style: .continuous)
                     )
                     .overlay(
