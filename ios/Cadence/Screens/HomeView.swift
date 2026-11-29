@@ -3,19 +3,21 @@ import CadenceCore
 
 struct HomeView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isSettingsPresented = false
 
     var body: some View {
         let tint = CadencePalette.moodTint(for: appState.selectedMood)
         ZStack {
             AmbientObsidianBackdrop(tint: tint)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: appState.selectedMood)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
                     headerBar
 
                     if let feed = appState.homeFeed {
-                        moodChipRow(appState.visibleMoods, activeTint: tint)
+                        CadenceMoodChipBar()
 
                         if !feed.speedDial.isEmpty {
                             speedDialSection(feed.speedDial)
@@ -43,31 +45,35 @@ struct HomeView: View {
                             }
                         }
                     } else if appState.isLoadingHome {
-                        ProgressView("Building your personalized mixes...")
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 80)
+                        CadenceHomeSkeletonView()
                     } else if let err = appState.homeError {
                         VStack(spacing: 12) {
-                            Text(err).foregroundStyle(CadencePalette.inkSecondary)
+                            Text(err)
+                                .font(.system(size: 14))
+                                .foregroundStyle(CadencePalette.inkSecondary)
+                                .multilineTextAlignment(.center)
                             Button("Retry") {
-                                Task { await appState.loadHome(mood: appState.selectedMood) }
+                                Task { await appState.loadHome(mood: appState.selectedMood, force: true) }
                             }
                             .buttonStyle(.borderedProminent)
                         }
                         .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 24)
                         .padding(.top, 60)
                     }
                 }
                 .padding(.bottom, 130)
             }
             .scrollIndicators(.hidden)
+            .cadenceScrollEdgeEffects()
             .refreshable {
-                await appState.loadHome(mood: appState.selectedMood)
+                await appState.loadHome(mood: appState.selectedMood, force: true)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $isSettingsPresented) {
             SettingsView()
+                .presentationDragIndicator(.visible)
         }
     }
 
@@ -79,6 +85,7 @@ struct HomeView: View {
                     .foregroundStyle(CadencePalette.inkSecondary)
                 Text("Cadence")
                     .font(.system(size: 32, weight: .bold))
+                    .tracking(-0.6)
                     .foregroundStyle(CadencePalette.inkPrimary)
             }
 
@@ -87,11 +94,13 @@ struct HomeView: View {
             Button {
                 isSettingsPresented = true
             } label: {
-                Image(systemName: "person.crop.circle.fill")
-                    .font(.system(size: 28))
+                Image(systemName: "person.fill")
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(CadencePalette.inkPrimary)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 40, height: 40)
+                    .cadenceGlassCircle()
             }
+            .buttonStyle(CadencePressStyle(pressedScale: 0.92))
             .accessibilityLabel("Account and settings")
         }
         .padding(.horizontal, 16)
@@ -103,43 +112,6 @@ struct HomeView: View {
         if hour < 12 { return "Good morning" }
         if hour < 18 { return "Good afternoon" }
         return "Good evening"
-    }
-
-    private func moodChipRow(_ moods: [String], activeTint: Color) -> some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                ForEach(moods, id: \.self) { mood in
-                    let isSelected = mood == appState.selectedMood
-                    Button {
-                        Task { await appState.loadHome(mood: mood) }
-                    } label: {
-                        Text(mood)
-                            .font(.system(size: 13, weight: .semibold))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(
-                                isSelected ? activeTint : CadencePalette.surfaceElevated,
-                                in: Capsule()
-                            )
-                            .foregroundStyle(isSelected ? .white : CadencePalette.inkPrimary)
-                            .overlay(
-                                Capsule()
-                                    .stroke(CadencePalette.surfaceStroke, lineWidth: isSelected ? 0 : 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if appState.isLoadingHome && appState.homeFeed != nil {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(activeTint)
-                        .padding(.leading, 4)
-                }
-            }
-            .padding(.horizontal, 16)
-        }
-        .scrollIndicators(.hidden)
     }
 
     private func speedDialSection(_ items: [SpeedDialItem]) -> some View {
@@ -165,6 +137,14 @@ struct HomeView: View {
                             subtitle: item.subtitle,
                             cornerRadius: 12
                         )
+                        .overlay(alignment: .topTrailing) {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .frame(width: 22, height: 22)
+                                .background(Color.black.opacity(0.42), in: Circle())
+                                .padding(6)
+                        }
                         .overlay(alignment: .bottomLeading) {
                             LinearGradient(
                                 colors: [.clear, Color.black.opacity(0.84)],
@@ -181,7 +161,7 @@ struct HomeView: View {
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(CadencePressStyle(pressedScale: 0.96))
                 }
             }
             .padding(.horizontal, 16)
@@ -203,11 +183,12 @@ struct HomeView: View {
                 sectionHeader(kicker: kicker, title: title)
                 Spacer()
                 Button("Play all") {
-                    let title = appState.selectedMood == "All" ? "Quick Picks" : "\(appState.selectedMood) Quick Picks"
-                    appState.player.play(tracks: tracks, startAt: 0, contextTitle: title)
+                    let contextTitle = appState.selectedMood == "All" ? "Quick Picks" : "\(appState.selectedMood) Quick Picks"
+                    appState.player.play(tracks: tracks, startAt: 0, contextTitle: contextTitle)
                 }
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(CadencePalette.accentPrimary)
+                .buttonStyle(CadencePressStyle(pressedScale: 0.94))
                 .padding(.trailing, 16)
             }
 
@@ -230,9 +211,11 @@ struct HomeView: View {
                         .frame(width: 318)
                     }
                 }
+                .scrollTargetLayout()
                 .padding(.horizontal, 16)
             }
             .scrollIndicators(.hidden)
+            .scrollTargetBehavior(.viewAligned)
         }
     }
 
@@ -253,6 +236,7 @@ struct HomeView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 MixCollageArtwork(mix: mix, size: 164)
+                                    .shadow(color: .black.opacity(0.32), radius: 12, y: 6)
                                 Text(mix.title)
                                     .font(.system(size: 15, weight: .bold))
                                     .foregroundStyle(CadencePalette.inkPrimary)
@@ -265,7 +249,7 @@ struct HomeView: View {
                                     .frame(width: 164, alignment: .leading)
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(CadencePressStyle(pressedScale: 0.97))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -293,6 +277,7 @@ struct HomeView: View {
                                 )
                                 .frame(width: 112, height: 112)
                                 .clipShape(Circle())
+                                .shadow(color: .black.opacity(0.3), radius: 10, y: 5)
 
                                 Text(artist.name)
                                     .font(.system(size: 14, weight: .semibold))
@@ -306,7 +291,7 @@ struct HomeView: View {
                             }
                             .frame(width: 120)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(CadencePressStyle(pressedScale: 0.96))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -332,6 +317,7 @@ struct HomeView: View {
                                     cornerRadius: 12
                                 )
                                 .frame(width: 148, height: 148)
+                                .shadow(color: .black.opacity(0.28), radius: 10, y: 5)
 
                                 Text(album.title)
                                     .font(.system(size: 14, weight: .semibold))
@@ -345,7 +331,7 @@ struct HomeView: View {
                             }
                             .frame(width: 148)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(CadencePressStyle(pressedScale: 0.97))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -362,6 +348,7 @@ struct HomeView: View {
                 .foregroundStyle(CadencePalette.inkSecondary)
             Text(title)
                 .font(.system(size: 21, weight: .bold))
+                .tracking(-0.3)
                 .foregroundStyle(CadencePalette.inkPrimary)
         }
         .padding(.horizontal, 16)

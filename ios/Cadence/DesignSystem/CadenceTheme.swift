@@ -1,5 +1,8 @@
 import SwiftUI
 import CadenceCore
+#if canImport(UIKit)
+import UIKit
+#endif
 
 public enum CadencePalette {
     public static let canvasBase = Color(hex: "#08080C")
@@ -38,6 +41,147 @@ public extension Color {
     }
 }
 
+#if canImport(UIKit)
+@MainActor
+final class CadenceImageCache {
+    static let shared = CadenceImageCache()
+
+    private let cache: NSCache<NSURL, UIImage> = {
+        let c = NSCache<NSURL, UIImage>()
+        c.countLimit = 180
+        c.totalCostLimit = 36 * 1024 * 1024
+        return c
+    }()
+    private var inFlight: [URL: Task<UIImage?, Never>] = [:]
+
+    func cachedImage(for url: URL) -> UIImage? {
+        cache.object(forKey: url as NSURL)
+    }
+
+    func image(for url: URL) async -> UIImage? {
+        if let hit = cache.object(forKey: url as NSURL) {
+            return hit
+        }
+        if let existing = inFlight[url] {
+            return await existing.value
+        }
+        let task = Task<UIImage?, Never> {
+            defer { inFlight.removeValue(forKey: url) }
+            do {
+                let (data, response) = try await URLSession.shared.data(from: url)
+                if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+                    return nil
+                }
+                guard let uiImage = UIImage(data: data) else { return nil }
+                let cost = uiImage.cgImage.map { $0.bytesPerRow * $0.height } ?? data.count
+                cache.setObject(uiImage, forKey: url as NSURL, cost: cost)
+                return uiImage
+            } catch {
+                return nil
+            }
+        }
+        inFlight[url] = task
+        return await task.value
+    }
+}
+#endif
+
+struct CadencePressStyle: ButtonStyle {
+    var pressedScale: CGFloat = 0.965
+
+    func makeBody(configuration: Configuration) -> some View {
+        PressBody(label: configuration.label, isPressed: configuration.isPressed, pressedScale: pressedScale)
+    }
+
+    private struct PressBody<Label: View>: View {
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        let label: Label
+        let isPressed: Bool
+        let pressedScale: CGFloat
+
+        var body: some View {
+            label
+                .scaleEffect(isPressed ? pressedScale : 1.0)
+                .opacity(isPressed ? 0.92 : 1.0)
+                .animation(
+                    reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.0),
+                    value: isPressed
+                )
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func cadenceScrollEdgeEffects() -> some View {
+        if #available(iOS 26, *) {
+            self
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .scrollEdgeEffectStyle(.soft, for: .bottom)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func cadenceGlassCapsule(tint: Color? = nil, interactive: Bool = true) -> some View {
+        if #available(iOS 26, *) {
+            let base: Glass = tint.map { .regular.tint($0) } ?? .regular
+            self.glassEffect(interactive ? base.interactive() : base, in: .capsule)
+        } else {
+            self
+                .background(.ultraThinMaterial, in: Capsule())
+                .background(
+                    (tint ?? CadencePalette.surfaceElevated).opacity(tint == nil ? 0.58 : 0.85),
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().stroke(CadencePalette.surfaceStroke, lineWidth: 1)
+                )
+        }
+    }
+
+    @ViewBuilder
+    func cadenceGlassCircle(tint: Color? = nil, interactive: Bool = true) -> some View {
+        if #available(iOS 26, *) {
+            let base: Glass = tint.map { .regular.tint($0) } ?? .regular
+            self.glassEffect(interactive ? base.interactive() : base, in: .circle)
+        } else {
+            self
+                .background(.ultraThinMaterial, in: Circle())
+                .background(
+                    (tint ?? CadencePalette.surfaceElevated).opacity(tint == nil ? 0.58 : 0.85),
+                    in: Circle()
+                )
+                .overlay(
+                    Circle().stroke(CadencePalette.surfaceStroke, lineWidth: 1)
+                )
+        }
+    }
+
+    @ViewBuilder
+    func cadenceGlassRect(cornerRadius: CGFloat = 18, tint: Color? = nil, interactive: Bool = false) -> some View {
+        if #available(iOS 26, *) {
+            let base: Glass = tint.map { .regular.tint($0) } ?? .regular
+            self.glassEffect(interactive ? base.interactive() : base, in: .rect(cornerRadius: cornerRadius))
+        } else {
+            self
+                .background(
+                    .ultraThinMaterial,
+                    in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                )
+                .background(
+                    (tint ?? CadencePalette.surfaceGlass).opacity(tint == nil ? 0.65 : 0.82),
+                    in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .stroke(CadencePalette.surfaceStroke, lineWidth: 1)
+                )
+        }
+    }
+}
+
 struct AmbientObsidianBackdrop: View {
     let tint: Color
 
@@ -62,6 +206,142 @@ struct AmbientObsidianBackdrop: View {
     }
 }
 
+struct CadenceMoodChipBar: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var moodNamespace
+
+    var body: some View {
+        let activeTint = CadencePalette.moodTint(for: appState.selectedMood)
+        ScrollView(.horizontal) {
+            if #available(iOS 26, *) {
+                GlassEffectContainer(spacing: 8) {
+                    chipRow(activeTint: activeTint)
+                }
+            } else {
+                chipRow(activeTint: activeTint)
+            }
+        }
+        .scrollIndicators(.hidden)
+        .sensoryFeedback(.selection, trigger: appState.selectedMood)
+    }
+
+    private func chipRow(activeTint: Color) -> some View {
+        HStack(spacing: 8) {
+            ForEach(appState.visibleMoods, id: \.self) { mood in
+                let isSelected = mood == appState.selectedMood
+                let chipTint = CadencePalette.moodTint(for: mood)
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.0)) {
+                        appState.selectedMood = mood
+                    }
+                    Task { await appState.loadHome(mood: mood) }
+                } label: {
+                    Text(mood)
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 8)
+                        .foregroundStyle(isSelected ? .white : CadencePalette.inkPrimary)
+                        .cadenceMoodChipSurface(
+                            isSelected: isSelected,
+                            tint: chipTint,
+                            moodId: mood,
+                            namespace: moodNamespace
+                        )
+                }
+                .buttonStyle(CadencePressStyle(pressedScale: 0.95))
+            }
+
+            if appState.isLoadingHome && appState.homeFeed != nil {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(activeTint)
+                    .padding(.leading, 4)
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func cadenceMoodChipSurface(
+        isSelected: Bool,
+        tint: Color,
+        moodId: String,
+        namespace: Namespace.ID
+    ) -> some View {
+        if #available(iOS 26, *) {
+            self
+                .glassEffect(
+                    isSelected
+                        ? .regular.tint(tint.opacity(0.78)).interactive()
+                        : .regular.interactive(),
+                    in: .capsule
+                )
+                .glassEffectID(isSelected ? "selected-mood" : "mood-\(moodId)", in: namespace)
+        } else {
+            self
+                .background(
+                    isSelected ? tint : CadencePalette.surfaceElevated,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(CadencePalette.surfaceStroke, lineWidth: isSelected ? 0 : 1)
+                )
+        }
+    }
+}
+
+struct CadenceHomeSkeletonView: View {
+    @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+                spacing: 10
+            ) {
+                ForEach(0..<9, id: \.self) { _ in
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(CadencePalette.surfaceElevated)
+                        .aspectRatio(1, contentMode: .fit)
+                }
+            }
+            .padding(.horizontal, 16)
+
+            VStack(spacing: 12) {
+                ForEach(0..<4, id: \.self) { _ in
+                    HStack(spacing: 12) {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(CadencePalette.surfaceElevated)
+                            .frame(width: 50, height: 50)
+                        VStack(alignment: .leading, spacing: 6) {
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(CadencePalette.surfaceElevated)
+                                .frame(width: 170, height: 14)
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(CadencePalette.surfaceElevated.opacity(0.7))
+                                .frame(width: 110, height: 11)
+                        }
+                        Spacer()
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .opacity(pulse ? 0.52 : 0.92)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+    }
+}
+
 struct ArtworkView: View {
     let url: URL?
     let title: String
@@ -69,12 +349,23 @@ struct ArtworkView: View {
     var cornerRadius: CGFloat = 10
     var accent: Color = CadencePalette.accentPrimary
 
+    #if canImport(UIKit)
+    @State private var loadedImage: UIImage?
+    #endif
+
     var body: some View {
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 ZStack {
                     fallbackArt
+                    #if canImport(UIKit)
+                    if let display = url.flatMap({ CadenceImageCache.shared.cachedImage(for: $0) }) ?? loadedImage {
+                        Image(uiImage: display)
+                            .resizable()
+                            .scaledToFill()
+                    }
+                    #else
                     if let url {
                         AsyncImage(url: url, transaction: Transaction(animation: .easeIn(duration: 0.16))) { phase in
                             if case .success(let image) = phase {
@@ -84,6 +375,7 @@ struct ArtworkView: View {
                             }
                         }
                     }
+                    #endif
                 }
             }
             .clipped()
@@ -93,6 +385,26 @@ struct ArtworkView: View {
                     .stroke(CadencePalette.surfaceStroke, lineWidth: 1)
             )
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            #if canImport(UIKit)
+            .onChange(of: url) { _, newURL in
+                loadedImage = newURL.flatMap { CadenceImageCache.shared.cachedImage(for: $0) }
+            }
+            .task(id: url) {
+                guard let url else {
+                    loadedImage = nil
+                    return
+                }
+                if let cached = CadenceImageCache.shared.cachedImage(for: url) {
+                    loadedImage = cached
+                    return
+                }
+                let fetched = await CadenceImageCache.shared.image(for: url)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeIn(duration: 0.16)) {
+                    loadedImage = fetched
+                }
+            }
+            #endif
     }
 
     private var fallbackArt: some View {
@@ -195,7 +507,7 @@ struct TrackRowView: View {
     var onStartRadio: (() -> Void)? = nil
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Button(action: onTap) {
                 HStack(spacing: 12) {
                     ArtworkView(
@@ -233,7 +545,7 @@ struct TrackRowView: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(CadencePressStyle(pressedScale: 0.985))
             .accessibilityElement(children: .combine)
 
             if !track.inLibrary {
@@ -243,15 +555,17 @@ struct TrackRowView: View {
                     if appState.savingTrackIds.contains(track.id) {
                         ProgressView()
                             .controlSize(.small)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 44, height: 44)
                     } else {
                         Image(systemName: "plus.circle.fill")
                             .font(.system(size: 20))
                             .foregroundStyle(CadencePalette.inkPrimary)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 44, height: 44)
                     }
                 }
+                .buttonStyle(CadencePressStyle(pressedScale: 0.9))
                 .accessibilityLabel("Save \(track.title) to library")
+                .sensoryFeedback(.success, trigger: track.inLibrary)
             }
 
             Menu {
@@ -289,9 +603,11 @@ struct TrackRowView: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(CadencePalette.inkSecondary)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("More options for \(track.title)")
+            .sensoryFeedback(.impact(weight: .light), trigger: track.isStarred)
         }
     }
 }

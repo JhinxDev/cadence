@@ -11,8 +11,10 @@ enum LibrarySegment: String, CaseIterable {
 
 struct LibraryView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var segment: LibrarySegment = .playlists
     @State private var filterText: String = ""
+    @Namespace private var segmentNamespace
 
     var body: some View {
         ZStack {
@@ -22,7 +24,9 @@ struct LibraryView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Library")
                         .font(.system(size: 32, weight: .bold))
+                        .tracking(-0.6)
                         .foregroundStyle(CadencePalette.inkPrimary)
+                        .padding(.horizontal, 16)
 
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
@@ -43,35 +47,24 @@ struct LibraryView: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
                     .background(CadencePalette.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(CadencePalette.surfaceStroke, lineWidth: 1))
+                    .padding(.horizontal, 16)
 
                     ScrollView(.horizontal) {
-                        HStack(spacing: 8) {
-                            ForEach(LibrarySegment.allCases, id: \.self) { seg in
-                                let active = seg == segment
-                                Button {
-                                    segment = seg
-                                } label: {
-                                    Text(seg.rawValue)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 8)
-                                        .background(
-                                            active ? CadencePalette.inkPrimary : CadencePalette.surfaceElevated,
-                                            in: Capsule()
-                                        )
-                                        .foregroundStyle(active ? CadencePalette.canvasBase : CadencePalette.inkPrimary)
-                                }
-                                .buttonStyle(.plain)
+                        if #available(iOS 26, *) {
+                            GlassEffectContainer(spacing: 8) {
+                                segmentRow
                             }
+                        } else {
+                            segmentRow
                         }
                     }
                     .scrollIndicators(.hidden)
+                    .sensoryFeedback(.selection, trigger: segment)
                 }
-                .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .padding(.bottom, 12)
 
@@ -94,7 +87,7 @@ struct LibraryView: View {
                                     .foregroundStyle(CadencePalette.inkSecondary)
                                     .multilineTextAlignment(.center)
                                 Button("Retry") {
-                                    Task { await appState.loadLibrary() }
+                                    Task { await appState.loadLibrary(force: true) }
                                 }
                                 .buttonStyle(.borderedProminent)
                             }
@@ -131,8 +124,9 @@ struct LibraryView: View {
                                                 Image(systemName: "chevron.right")
                                                     .foregroundStyle(CadencePalette.inkMuted)
                                             }
+                                            .contentShape(Rectangle())
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(CadencePressStyle(pressedScale: 0.985))
                                     }
                                 }
                             case .albums:
@@ -164,7 +158,7 @@ struct LibraryView: View {
                                                         .lineLimit(1)
                                                 }
                                             }
-                                            .buttonStyle(.plain)
+                                            .buttonStyle(CadencePressStyle(pressedScale: 0.97))
                                         }
                                     }
                                 }
@@ -198,8 +192,9 @@ struct LibraryView: View {
                                                 Image(systemName: "dot.radiowaves.left.and.right")
                                                     .foregroundStyle(CadencePalette.accentPrimary)
                                             }
+                                            .contentShape(Rectangle())
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(CadencePressStyle(pressedScale: 0.985))
                                     }
                                 }
                             case .liked:
@@ -242,8 +237,9 @@ struct LibraryView: View {
                     .padding(.bottom, 130)
                 }
                 .scrollIndicators(.hidden)
+                .cadenceScrollEdgeEffects()
                 .refreshable {
-                    await appState.loadLibrary()
+                    await appState.loadLibrary(force: true)
                 }
             }
         }
@@ -253,6 +249,32 @@ struct LibraryView: View {
                 await appState.loadLibrary()
             }
         }
+    }
+
+    private var segmentRow: some View {
+        HStack(spacing: 8) {
+            ForEach(LibrarySegment.allCases, id: \.self) { seg in
+                let active = seg == segment
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.0)) {
+                        segment = seg
+                    }
+                } label: {
+                    Text(seg.rawValue)
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 8)
+                        .foregroundStyle(active ? .white : CadencePalette.inkPrimary)
+                        .cadenceSegmentSurface(
+                            active: active,
+                            segId: seg.rawValue,
+                            namespace: segmentNamespace
+                        )
+                }
+                .buttonStyle(CadencePressStyle(pressedScale: 0.95))
+            }
+        }
+        .padding(.horizontal, 16)
     }
 
     private var isCurrentSegmentEmpty: Bool {
@@ -303,6 +325,36 @@ struct LibraryView: View {
     }
 }
 
+private extension View {
+    @ViewBuilder
+    func cadenceSegmentSurface(
+        active: Bool,
+        segId: String,
+        namespace: Namespace.ID
+    ) -> some View {
+        if #available(iOS 26, *) {
+            self
+                .glassEffect(
+                    active
+                        ? .regular.tint(CadencePalette.accentPrimary.opacity(0.75)).interactive()
+                        : .regular.interactive(),
+                    in: .capsule
+                )
+                .glassEffectID(active ? "selected-lib-seg" : "lib-seg-\(segId)", in: namespace)
+        } else {
+            self
+                .background(
+                    active ? CadencePalette.accentPrimary : CadencePalette.surfaceElevated,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(CadencePalette.surfaceStroke, lineWidth: active ? 0 : 1)
+                )
+        }
+    }
+}
+
 struct AlbumDetailView: View {
     @Environment(AppState.self) private var appState
     let album: AlbumCard
@@ -326,6 +378,7 @@ struct AlbumDetailView: View {
                     VStack(spacing: 4) {
                         Text(album.title)
                             .font(.system(size: 24, weight: .bold))
+                            .tracking(-0.3)
                             .foregroundStyle(CadencePalette.inkPrimary)
                             .multilineTextAlignment(.center)
                         Text(album.year.map { "\(album.artist) · \($0)" } ?? album.artist)
@@ -341,20 +394,23 @@ struct AlbumDetailView: View {
                             Label("Play", systemImage: "play.fill")
                                 .font(.system(size: 15, weight: .bold))
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 44)
+                                .frame(height: 46)
                                 .background(CadencePalette.accentPrimary, in: Capsule())
                                 .foregroundStyle(.white)
                         }
+                        .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+
                         Button {
                             Task { await appState.downloadOffline(tracks) }
                         } label: {
                             Label("Offline", systemImage: "arrow.down.circle")
                                 .font(.system(size: 15, weight: .semibold))
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 44)
-                                .background(CadencePalette.surfaceElevated, in: Capsule())
+                                .frame(height: 46)
                                 .foregroundStyle(CadencePalette.inkPrimary)
+                                .cadenceGlassCapsule()
                         }
+                        .buttonStyle(CadencePressStyle(pressedScale: 0.96))
                     }
 
                     if isLoading {
@@ -375,8 +431,9 @@ struct AlbumDetailView: View {
                 .padding(.bottom, 130)
             }
             .scrollIndicators(.hidden)
+            .cadenceScrollEdgeEffects()
         }
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleDisplayMode(.inline)
         .task {
             defer { isLoading = false }
             guard let account = appState.account else { return }
@@ -407,10 +464,13 @@ struct PlaylistDetailView: View {
                         cornerRadius: 18
                     )
                     .frame(width: 200, height: 200)
+                    .shadow(color: .black.opacity(0.45), radius: 22, y: 10)
 
                     Text(playlist.name)
                         .font(.system(size: 24, weight: .bold))
+                        .tracking(-0.3)
                         .foregroundStyle(CadencePalette.inkPrimary)
+                        .multilineTextAlignment(.center)
 
                     HStack(spacing: 12) {
                         Button {
@@ -420,10 +480,12 @@ struct PlaylistDetailView: View {
                             Label("Play", systemImage: "play.fill")
                                 .font(.system(size: 15, weight: .bold))
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 44)
+                                .frame(height: 46)
                                 .background(CadencePalette.accentPrimary, in: Capsule())
                                 .foregroundStyle(.white)
                         }
+                        .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+
                         Button {
                             guard !tracks.isEmpty else { return }
                             appState.player.play(tracks: tracks.shuffled(), startAt: 0, contextTitle: playlist.name)
@@ -431,10 +493,11 @@ struct PlaylistDetailView: View {
                             Label("Shuffle", systemImage: "shuffle")
                                 .font(.system(size: 15, weight: .semibold))
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 44)
-                                .background(CadencePalette.surfaceElevated, in: Capsule())
+                                .frame(height: 46)
                                 .foregroundStyle(CadencePalette.inkPrimary)
+                                .cadenceGlassCapsule()
                         }
+                        .buttonStyle(CadencePressStyle(pressedScale: 0.96))
                     }
 
                     if isLoading {
@@ -455,8 +518,9 @@ struct PlaylistDetailView: View {
                 .padding(.bottom, 130)
             }
             .scrollIndicators(.hidden)
+            .cadenceScrollEdgeEffects()
         }
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleDisplayMode(.inline)
         .task {
             defer { isLoading = false }
             guard let account = appState.account else { return }

@@ -3,11 +3,14 @@ import CadenceCore
 
 struct ExploreRadioView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var radioLaunchPulse = false
 
     var body: some View {
         let tint = CadencePalette.moodTint(for: appState.selectedMood)
         ZStack {
             AmbientObsidianBackdrop(tint: tint)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: appState.selectedMood)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
@@ -18,49 +21,20 @@ struct ExploreRadioView: View {
                             .foregroundStyle(CadencePalette.inkSecondary)
                         Text("Mixes & Radio")
                             .font(.system(size: 32, weight: .bold))
+                            .tracking(-0.6)
                             .foregroundStyle(CadencePalette.inkPrimary)
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
 
                     // Synced live vibe bar (shared with HomeView)
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 8) {
-                            ForEach(appState.visibleMoods, id: \.self) { mood in
-                                let active = appState.selectedMood == mood
-                                Button {
-                                    Task { await appState.loadHome(mood: mood) }
-                                } label: {
-                                    Text(mood)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 8)
-                                        .background(
-                                            active ? CadencePalette.moodTint(for: mood) : CadencePalette.surfaceElevated,
-                                            in: Capsule()
-                                        )
-                                        .foregroundStyle(active ? .white : CadencePalette.inkPrimary)
-                                        .overlay(
-                                            Capsule().stroke(CadencePalette.surfaceStroke, lineWidth: active ? 0 : 1)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            if appState.isLoadingHome {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(tint)
-                                    .padding(.leading, 4)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                    }
-                    .scrollIndicators(.hidden)
+                    CadenceMoodChipBar()
 
                     // Streamlined instant Radio Hero card (zero option clutter)
                     VStack(alignment: .leading, spacing: 12) {
                         Text(radioTitle)
                             .font(.system(size: 20, weight: .bold))
+                            .tracking(-0.2)
                             .foregroundStyle(CadencePalette.inkPrimary)
 
                         Text(radioSubtitle)
@@ -68,6 +42,7 @@ struct ExploreRadioView: View {
                             .foregroundStyle(CadencePalette.inkSecondary)
 
                         Button {
+                            radioLaunchPulse.toggle()
                             Task {
                                 let mode: RadioMode = appState.selectedMood == "Discover"
                                     ? .discover
@@ -80,19 +55,36 @@ struct ExploreRadioView: View {
                                 .font(.system(size: 15, weight: .bold))
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 48)
-                                .background(tint, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .background(tint, in: Capsule())
                                 .foregroundStyle(.white)
+                                .shadow(color: tint.opacity(0.35), radius: 14, y: 6)
                         }
+                        .buttonStyle(CadencePressStyle(pressedScale: 0.97))
+                        .sensoryFeedback(.impact(weight: .medium), trigger: radioLaunchPulse)
                     }
-                    .padding(16)
-                    .background(CadencePalette.surfaceElevated, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(CadencePalette.surfaceStroke, lineWidth: 1))
+                    .padding(18)
+                    .background(
+                        ZStack {
+                            CadencePalette.surfaceElevated
+                            LinearGradient(
+                                colors: [tint.opacity(0.18), Color.clear],
+                                startPoint: .topTrailing,
+                                endPoint: .bottomLeading
+                            )
+                        },
+                        in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .stroke(CadencePalette.surfaceStroke, lineWidth: 1)
+                    )
                     .padding(.horizontal, 16)
 
                     if let mixes = appState.homeFeed?.madeForYou {
                         VStack(alignment: .leading, spacing: 12) {
                             Text(appState.selectedMood == "All" ? "Personalized Mixes" : "\(appState.selectedMood) Mixes")
                                 .font(.system(size: 20, weight: .bold))
+                                .tracking(-0.2)
                                 .foregroundStyle(CadencePalette.inkPrimary)
                                 .padding(.horizontal, 16)
 
@@ -117,7 +109,7 @@ struct ExploreRadioView: View {
                                         }
                                         .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(CadencePressStyle(pressedScale: 0.985))
 
                                     Button {
                                         Task { await appState.playMixImmediately(mix) }
@@ -125,15 +117,15 @@ struct ExploreRadioView: View {
                                         Image(systemName: "play.fill")
                                             .font(.system(size: 14, weight: .bold))
                                             .foregroundStyle(.white)
-                                            .frame(width: 38, height: 38)
+                                            .frame(width: 40, height: 40)
                                             .background(Color(hex: mix.accentHex), in: Circle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(CadencePressStyle(pressedScale: 0.9))
                                     .accessibilityLabel("Play \(mix.title)")
                                 }
                                 .padding(12)
-                                .background(CadencePalette.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(CadencePalette.surfaceStroke, lineWidth: 1))
+                                .background(CadencePalette.surfaceElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(CadencePalette.surfaceStroke, lineWidth: 1))
                                 .padding(.horizontal, 16)
                             }
                         }
@@ -142,6 +134,10 @@ struct ExploreRadioView: View {
                 .padding(.bottom, 130)
             }
             .scrollIndicators(.hidden)
+            .cadenceScrollEdgeEffects()
+            .refreshable {
+                await appState.loadHome(mood: appState.selectedMood, force: true)
+            }
         }
         .toolbar(.hidden, for: .navigationBar)
     }

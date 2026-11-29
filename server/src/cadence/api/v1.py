@@ -16,7 +16,6 @@ from cadence.config import Settings
 from cadence.db import Database
 from cadence.engine.mixes import DiscoveryEngine
 from cadence.engine.saver import save_discovery_track
-from cadence.engine.taste import build_taste_profile
 from cadence.models import (
     CapabilitiesResponse,
     HomeFeedResponse,
@@ -99,6 +98,7 @@ async def login(
         )
     db = _get_db(request)
     token, expires_at = await create_user_session(db, settings, payload.username, payload.password)
+    _get_engine(request).warm_home(payload.username, payload.password, mood="All")
     return LoginResponse(
         token=token,
         username=payload.username,
@@ -120,10 +120,13 @@ def _schedule_provider_prefetch(
 async def get_home(
     request: Request,
     mood: str = Query(default="All"),
+    refresh: bool = Query(default=False),
     session: UserSession = Depends(require_session),
 ) -> HomeFeedResponse:
     engine = _get_engine(request)
-    feed = await engine.build_home(session.username, session.password, mood=mood)
+    feed = await engine.build_home(
+        session.username, session.password, mood=mood, force_refresh=refresh
+    )
     _schedule_provider_prefetch(
         _get_provider(request),
         [t for t in feed.quick_picks if not t.in_library],
@@ -224,12 +227,13 @@ async def search_suggest(
     navidrome = _get_navidrome(request)
     catalog = _get_catalog(request)
     db = _get_db(request)
+    engine = _get_engine(request)
 
     nav_res, ext_tracks_res, ext_artists_res, profile_res = await asyncio.gather(
         navidrome.search(session.username, session.password, q, song_count=5, album_count=3),
         catalog.search_tracks(q, limit=6),
         catalog.search_artists(q, limit=4),
-        build_taste_profile(navidrome, session.username, session.password),
+        engine.get_taste_profile(session.username, session.password),
         return_exceptions=True,
     )
 
@@ -288,6 +292,7 @@ async def unified_search(
     navidrome = _get_navidrome(request)
     catalog = _get_catalog(request)
     db = _get_db(request)
+    engine = _get_engine(request)
 
     (
         res_raw,
@@ -297,7 +302,7 @@ async def unified_search(
         related_artists_res,
     ) = await asyncio.gather(
         navidrome.search(session.username, session.password, q, song_count=15, album_count=8),
-        build_taste_profile(navidrome, session.username, session.password),
+        engine.get_taste_profile(session.username, session.password),
         catalog.search_tracks(q, limit=15),
         catalog.search_artists(q, limit=4),
         catalog.get_related_artists(q, limit=6),
@@ -510,6 +515,7 @@ async def save_track(
     if not payload.track_id.startswith("ext:"):
         if payload.star:
             await navidrome.star(session.username, session.password, payload.track_id, starred=True)
+            _get_engine(request).invalidate_user(session.username)
         return SaveTrackResponse(
             status="already_in_library",
             track_id=payload.track_id,
@@ -526,7 +532,7 @@ async def save_track(
             detail="Full track saving requires a configured server audio provider.",
         )
 
-    return await save_discovery_track(
+    saved = await save_discovery_track(
         track=track,
         username=session.username,
         password=session.password,
@@ -537,6 +543,8 @@ async def save_track(
         staging_dir=settings.stream_cache_dir,
         star=payload.star,
     )
+    _get_engine(request).invalidate_user(session.username)
+    return saved
 
 
 @router.post("/library/star", response_model=StarTrackResponse)
@@ -554,6 +562,7 @@ async def star_track(
         await navidrome.star(
             session.username, session.password, payload.track_id, starred=payload.starred
         )
+        _get_engine(request).invalidate_user(session.username)
         return StarTrackResponse(
             track_id=payload.track_id,
             starred=payload.starred,
@@ -568,6 +577,7 @@ async def star_track(
         await navidrome.star(
             session.username, session.password, track.navidrome_id, starred=payload.starred
         )
+        _get_engine(request).invalidate_user(session.username)
         return StarTrackResponse(
             track_id=payload.track_id,
             starred=payload.starred,
@@ -586,6 +596,7 @@ async def star_track(
             staging_dir=settings.stream_cache_dir,
             star=True,
         )
+        _get_engine(request).invalidate_user(session.username)
         return StarTrackResponse(
             track_id=payload.track_id,
             starred=True,

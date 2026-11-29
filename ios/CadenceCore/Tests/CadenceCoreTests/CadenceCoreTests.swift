@@ -149,4 +149,50 @@ final class CadenceCoreTests: XCTestCase {
         store.clear()
         XCTAssertNil(store.load())
     }
+
+    func testContentCacheStoreRoundTripAccountIsolationAndClear() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CadenceContentCacheTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = ContentCacheStore(fileURL: dir.appendingPathComponent("content-cache.json"))
+        let accountA = UserAccount(serverURL: "https://music.example.com/", username: "Alice", password: "pw")
+        let accountB = UserAccount(serverURL: "https://music.example.com", username: "bob", password: "pw")
+
+        let snapshot = ContentCacheSnapshot(
+            accountKey: ContentCacheStore.accountKey(for: accountA),
+            capabilities: ServerCapabilities(
+                service: "cadence",
+                version: "0.1.5",
+                discoveryEnabled: true,
+                fullDiscoveryStreaming: true,
+                saveToLibraryEnabled: true,
+                lyricsEnabled: true,
+                subsonicProxyEnabled: true
+            ),
+            homeFeedsByMood: [
+                "All": DemoCatalog.homeFeed,
+                "Chill": DemoCatalog.homeFeed(for: "Chill"),
+            ],
+            playlists: DemoCatalog.playlists,
+            albums: DemoCatalog.albums,
+            artists: DemoCatalog.artists,
+            starredTracks: DemoCatalog.libraryTracks
+        )
+        store.save(snapshot)
+
+        let loaded = try XCTUnwrap(store.load(for: accountA))
+        XCTAssertEqual(loaded.capabilities.version, "0.1.5")
+        XCTAssertEqual(loaded.homeFeedsByMood.count, 2)
+        XCTAssertEqual(loaded.playlists.count, DemoCatalog.playlists.count)
+        XCTAssertEqual(loaded.albums.count, DemoCatalog.albums.count)
+        XCTAssertEqual(loaded.artists.count, DemoCatalog.artists.count)
+        XCTAssertEqual(loaded.starredTracks.count, DemoCatalog.libraryTracks.count)
+
+        // Different account must never read another account's cached library/home
+        XCTAssertNil(store.load(for: accountB))
+
+        store.clear()
+        XCTAssertNil(store.load(for: accountA))
+    }
 }

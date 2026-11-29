@@ -114,25 +114,10 @@ async def build_taste_profile(
         if track.genre:
             genre_scores[track.genre] += 1
 
-    # Pull songs from top frequent albums to seed heavy-rotation tracks
-    frequent_tracks: list[TrackDTO] = []
+    # Prepare Wave 2a (top frequent albums) & Wave 2b (vibe playlists) to run concurrently
     freq_detail_tasks = [
         navidrome.get_album(username, password, str(alb["id"])) for alb in freq_albs[:5]
     ]
-    freq_details = await asyncio.gather(*freq_detail_tasks, return_exceptions=True)
-    for alb_data in freq_details:
-        if isinstance(alb_data, BaseException):
-            continue
-        for song in alb_data.get("song", []):
-            dto = navidrome.song_to_dto(song, reason="Heavy rotation")
-            frequent_tracks.append(dto)
-            library_keys.add(normalize_key(dto.artist, dto.title))
-            library_artists_lower.add(dto.artist.strip().lower())
-            artist_scores[dto.artist] += 3
-            if dto.genre:
-                genre_scores[dto.genre] += 2
-
-    # Populate playlist-backed vibes cleanly without sequential latency
     vibe_candidates: list[tuple[dict[str, Any], list[str]]] = []
     vibe_playlists: dict[str, list[dict[str, Any]]] = {}
     for pl in playlists:
@@ -147,30 +132,46 @@ async def build_taste_profile(
         if len(vibe_candidates) < 6:
             vibe_candidates.append((pl, matched_vibes))
 
+    pl_detail_tasks = [
+        navidrome.get_playlist(username, password, str(pl["id"])) for pl, _ in vibe_candidates
+    ]
+
+    freq_details, pl_details = await asyncio.gather(
+        asyncio.gather(*freq_detail_tasks, return_exceptions=True),
+        asyncio.gather(*pl_detail_tasks, return_exceptions=True),
+    )
+
+    # Populate songs from top frequent albums to seed heavy-rotation tracks
+    frequent_tracks: list[TrackDTO] = []
+    for alb_data in freq_details:
+        if isinstance(alb_data, BaseException):
+            continue
+        for song in alb_data.get("song", []):
+            dto = navidrome.song_to_dto(song, reason="Heavy rotation")
+            frequent_tracks.append(dto)
+            library_keys.add(normalize_key(dto.artist, dto.title))
+            library_artists_lower.add(dto.artist.strip().lower())
+            artist_scores[dto.artist] += 3
+            if dto.genre:
+                genre_scores[dto.genre] += 2
+
+    # Populate playlist-backed vibes from concurrent results
     vibe_tracks_raw: dict[str, list[TrackDTO]] = {}
     vibe_track_ids: dict[str, set[str]] = {}
     vibe_artist_counts: dict[str, Counter[str]] = {}
 
-    if vibe_candidates:
-        pl_details = await asyncio.gather(
-            *[
-                navidrome.get_playlist(username, password, str(pl["id"]))
-                for pl, _ in vibe_candidates
-            ],
-            return_exceptions=True,
-        )
-        for (pl, matched_vibes), detail in zip(vibe_candidates, pl_details, strict=False):
-            if isinstance(detail, BaseException):
-                continue
-            pl_name = str(pl.get("name") or "Playlist")
-            for song in detail.get("entry", []):
-                dto = navidrome.song_to_dto(song, reason=f"From {pl_name}")
-                library_keys.add(normalize_key(dto.artist, dto.title))
-                library_artists_lower.add(dto.artist.strip().lower())
-                for vibe in matched_vibes:
-                    vibe_tracks_raw.setdefault(vibe, []).append(dto)
-                    vibe_track_ids.setdefault(vibe, set()).add(dto.id)
-                    vibe_artist_counts.setdefault(vibe, Counter())[dto.artist] += 1
+    for (pl, matched_vibes), detail in zip(vibe_candidates, pl_details, strict=False):
+        if isinstance(detail, BaseException):
+            continue
+        pl_name = str(pl.get("name") or "Playlist")
+        for song in detail.get("entry", []):
+            dto = navidrome.song_to_dto(song, reason=f"From {pl_name}")
+            library_keys.add(normalize_key(dto.artist, dto.title))
+            library_artists_lower.add(dto.artist.strip().lower())
+            for vibe in matched_vibes:
+                vibe_tracks_raw.setdefault(vibe, []).append(dto)
+                vibe_track_ids.setdefault(vibe, set()).add(dto.id)
+                vibe_artist_counts.setdefault(vibe, Counter())[dto.artist] += 1
 
     vibe_tracks: dict[str, list[TrackDTO]] = {}
     for vibe, rows in vibe_tracks_raw.items():

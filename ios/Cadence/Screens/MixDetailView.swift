@@ -20,6 +20,7 @@ struct MixDetailView: View {
 
                         Text(mix.title)
                             .font(.system(size: 26, weight: .bold))
+                            .tracking(-0.4)
                             .foregroundStyle(CadencePalette.inkPrimary)
 
                         Text(mix.subtitle)
@@ -38,7 +39,9 @@ struct MixDetailView: View {
                                     .frame(height: 46)
                                     .background(accent, in: Capsule())
                                     .foregroundStyle(.white)
+                                    .shadow(color: accent.opacity(0.32), radius: 12, y: 6)
                             }
+                            .buttonStyle(CadencePressStyle(pressedScale: 0.96))
 
                             Button {
                                 guard !tracks.isEmpty else { return }
@@ -48,10 +51,10 @@ struct MixDetailView: View {
                                     .font(.system(size: 15, weight: .semibold))
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 46)
-                                    .background(CadencePalette.surfaceElevated, in: Capsule())
                                     .foregroundStyle(CadencePalette.inkPrimary)
-                                    .overlay(Capsule().stroke(CadencePalette.surfaceStroke, lineWidth: 1))
+                                    .cadenceGlassCapsule()
                             }
+                            .buttonStyle(CadencePressStyle(pressedScale: 0.96))
                         }
                         .padding(.top, 4)
                     }
@@ -83,8 +86,9 @@ struct MixDetailView: View {
                 .padding(.bottom, 130)
             }
             .scrollIndicators(.hidden)
+            .cadenceScrollEdgeEffects()
         }
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleDisplayMode(.inline)
         .task {
             await loadMix()
         }

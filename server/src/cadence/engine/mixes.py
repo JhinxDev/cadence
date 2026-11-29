@@ -3,6 +3,7 @@
 import asyncio
 import random
 import secrets
+import time
 from typing import Any
 
 from cadence.clients.catalog import ExternalCatalogClient, normalize_key
@@ -223,6 +224,11 @@ def _build_vibe_speed_dial(
 class DiscoveryEngine:
     """Orchestrates Home feed, editorial mixes, and endless multi-mode radio."""
 
+    _TASTE_FRESH_TTL_SEC = 90.0
+    _TASTE_STALE_TTL_SEC = 600.0
+    _HOME_FRESH_TTL_SEC = 120.0
+    _HOME_STALE_TTL_SEC = 1800.0
+
     def __init__(
         self,
         db: Database,
@@ -232,6 +238,106 @@ class DiscoveryEngine:
         self.db = db
         self.navidrome = navidrome
         self.catalog = catalog
+        self._taste_cache: dict[str, tuple[float, TasteProfile]] = {}
+        self._home_cache: dict[tuple[str, str], tuple[float, HomeFeedResponse]] = {}
+        self._inflight_taste: dict[str, asyncio.Task[TasteProfile]] = {}
+        self._inflight_home: dict[tuple[str, str], asyncio.Task[HomeFeedResponse]] = {}
+        self._background_tasks: set[asyncio.Task[Any]] = set()
+
+    def _track_background_task(self, task: asyncio.Task[Any]) -> None:
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    def invalidate_user(self, username: str) -> None:
+        self._taste_cache.pop(username, None)
+        stale_keys = [key for key in self._home_cache if key[0] == username]
+        for key in stale_keys:
+            self._home_cache.pop(key, None)
+
+    def warm_home(self, username: str, password: str, mood: str = "All") -> None:
+        active_mood = mood if mood in SUPPORTED_MOODS else "All"
+        key = (username, active_mood)
+        now = time.monotonic()
+        cached = self._home_cache.get(key)
+        if cached is not None and (now - cached[0]) < self._HOME_FRESH_TTL_SEC:
+            return
+        if key in self._inflight_home:
+            return
+        task = self._get_or_start_home_task(username, password, active_mood, force_refresh=False)
+        self._track_background_task(task)
+
+    async def aclose(self) -> None:
+        pending = [t for t in self._background_tasks if not t.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        self._background_tasks.clear()
+
+    def _get_or_start_taste_task(self, username: str, password: str) -> asyncio.Task[TasteProfile]:
+        existing = self._inflight_taste.get(username)
+        if existing is not None and not existing.done():
+            return existing
+
+        async def _run() -> TasteProfile:
+            try:
+                profile = await build_taste_profile(self.navidrome, username, password)
+                self._taste_cache[username] = (time.monotonic(), profile)
+                return profile
+            finally:
+                self._inflight_taste.pop(username, None)
+
+        task = asyncio.create_task(_run())
+        self._inflight_taste[username] = task
+        return task
+
+    async def get_taste_profile(
+        self,
+        username: str,
+        password: str,
+        force_refresh: bool = False,
+    ) -> TasteProfile:
+        now = time.monotonic()
+        cached = self._taste_cache.get(username)
+        if not force_refresh and cached is not None:
+            age = now - cached[0]
+            if age < self._TASTE_FRESH_TTL_SEC:
+                return cached[1]
+            if age < self._TASTE_STALE_TTL_SEC:
+                task = self._get_or_start_taste_task(username, password)
+                self._track_background_task(task)
+                return cached[1]
+
+        return await self._get_or_start_taste_task(username, password)
+
+    def _get_or_start_home_task(
+        self,
+        username: str,
+        password: str,
+        active_mood: str,
+        force_refresh: bool,
+    ) -> asyncio.Task[HomeFeedResponse]:
+        key = (username, active_mood)
+        existing = self._inflight_home.get(key)
+        if existing is not None and not existing.done():
+            return existing
+
+        async def _run() -> HomeFeedResponse:
+            try:
+                feed = await self._compute_home(
+                    username=username,
+                    password=password,
+                    active_mood=active_mood,
+                    force_refresh=force_refresh,
+                )
+                self._home_cache[key] = (time.monotonic(), feed)
+                return feed
+            finally:
+                self._inflight_home.pop(key, None)
+
+        task = asyncio.create_task(_run())
+        self._inflight_home[key] = task
+        return task
 
     async def _discover_for_artists(
         self,
@@ -296,9 +402,35 @@ class DiscoveryEngine:
         username: str,
         password: str,
         mood: str = "All",
+        force_refresh: bool = False,
     ) -> HomeFeedResponse:
         active_mood = mood if mood in SUPPORTED_MOODS else "All"
-        profile = await build_taste_profile(self.navidrome, username, password)
+        key = (username, active_mood)
+        now = time.monotonic()
+        cached = self._home_cache.get(key)
+        if not force_refresh and cached is not None:
+            age = now - cached[0]
+            if age < self._HOME_FRESH_TTL_SEC:
+                return cached[1]
+            if age < self._HOME_STALE_TTL_SEC:
+                task = self._get_or_start_home_task(
+                    username, password, active_mood, force_refresh=False
+                )
+                self._track_background_task(task)
+                return cached[1]
+
+        return await self._get_or_start_home_task(
+            username, password, active_mood, force_refresh=force_refresh
+        )
+
+    async def _compute_home(
+        self,
+        username: str,
+        password: str,
+        active_mood: str,
+        force_refresh: bool = False,
+    ) -> HomeFeedResponse:
+        profile = await self.get_taste_profile(username, password, force_refresh=force_refresh)
         vibe_seed_artists = (
             profile.vibe_artists.get(active_mood)
             if active_mood not in ("All", "Discover")
@@ -436,7 +568,7 @@ class DiscoveryEngine:
     ) -> MixDetailResponse:
         meta = MIX_CATALOG.get(mix_id, MIX_CATALOG["supermix"])
         active_mood = mood if mood in SUPPORTED_MOODS else "All"
-        profile = await build_taste_profile(self.navidrome, username, password)
+        profile = await self.get_taste_profile(username, password)
         vibe_seed_artists = (
             profile.vibe_artists.get(active_mood)
             if active_mood not in ("All", "Discover")
@@ -612,7 +744,7 @@ class DiscoveryEngine:
         exclude_keys: set[str],
         count: int,
     ) -> list[TrackDTO]:
-        profile = await build_taste_profile(self.navidrome, username, password)
+        profile = await self.get_taste_profile(username, password)
         seed_mood = seed.get("mood")
         seed_track_raw = seed.get("seed_track")
         seed_artist = seed.get("seed_artist") or (

@@ -2,6 +2,15 @@
 
 All notable changes to Cadence will be documented in this file.
 
+## [0.1.5] - 2026-11-29
+
+### Added & Improved
+- Redesigned the iOS interface around Apple HIG and native iOS 26 Liquid Glass (`#available(iOS 26, *)` with material fallbacks for iOS 17 to iOS 25), including `.tabViewBottomAccessory` + `.tabBarMinimizeBehavior(.onScrollDown)` for the adaptive Mini-Player, `GlassEffectContainer` mood and library filter bars, soft `.scrollEdgeEffectStyle` chrome blending, `CadencePressStyle` tactile button springs, and declarative `.sensoryFeedback` haptics.
+- Added synchronous disk snapshot hydration (`ContentCacheStore` in `CadenceCore`) and per-mood in-memory feed caching so Home, Mixes, and Library render immediately on cold launch or long background wakeups while refreshing silently in parallel (`async let`) on launch and `scenePhase == .active`.
+- Added in-memory decoded artwork caching (`CadenceImageCache`) and isolated `0.5s` playback progress ticks into leaf views (`MiniPlayerProgressLine`, `NowPlayingScrubberView`, `NowPlayingSyncedLyricsView`) to prevent unnecessary SwiftUI redraws.
+- Fixed horizontal clipping on the Library segment bar (`Playlists` / `Albums` / `Artists` / `Liked` / `Offline`) by placing horizontal gutters inside the scroll container.
+- Sped up backend `/api/v1/home`, `/api/v1/search`, and `/api/v1/mixes/*` latency by parallelizing album + playlist taste collection and adding per-user TTL + Stale-While-Revalidate caching with in-flight request coalescing, login cache warming, `?refresh=true` bypass, and automatic cache invalidation on library saves/stars.
+
 ## [0.1.4] - 2026-11-29
 
 ### Fixed & Improved

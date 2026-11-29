@@ -46,8 +46,18 @@ struct SettingsView: View {
                     Text("\"All\" is always shown first. Toggle any additional vibes you want across Home and Mixes.")
                 }
 
-                Section("Offline Cache") {
+                Section("Offline Cache & Sync") {
                     LabeledContent("Downloaded Storage", value: ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file))
+                    LabeledContent(
+                        "Feed Snapshot",
+                        value: appState.lastCacheSavedAt.map { $0.formatted(.relative(presentation: .named)) } ?? "Live session"
+                    )
+                    Button("Refresh Home & Library Now") {
+                        Task {
+                            await appState.refreshSessionAndHome(force: true)
+                            appState.showToast("Refreshed Home and Library")
+                        }
+                    }
                     Button("Clear Offline Downloads", role: .destructive) {
                         Task {
                             await appState.cacheManager.clearAll()

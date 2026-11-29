@@ -15,13 +15,13 @@ struct NowPlayingView: View {
     @State private var drawerTab: NowPlayingDrawerTab = .upNext
     @State private var lyrics: LyricsResult?
     @State private var relatedTracks: [Track] = []
-    @State private var isDraggingScrubber = false
-    @State private var scrubPosition: Double = 0
+    @Namespace private var radioModeNamespace
 
     var body: some View {
         let track = appState.player.queue.currentTrack
+        let heroTint = track?.inLibrary == false ? CadencePalette.accentDiscovery : CadencePalette.accentPrimary
         ZStack {
-            AmbientObsidianBackdrop(tint: track?.inLibrary == false ? CadencePalette.accentDiscovery : CadencePalette.accentPrimary)
+            AmbientObsidianBackdrop(tint: heroTint)
 
             VStack(spacing: 12) {
                 HStack {
@@ -29,18 +29,24 @@ struct NowPlayingView: View {
                         dismiss()
                     } label: {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(CadencePalette.inkSecondary)
-                            .frame(width: 40, height: 32)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(CadencePalette.inkPrimary)
+                            .frame(width: 40, height: 40)
+                            .cadenceGlassCircle()
                     }
+                    .buttonStyle(CadencePressStyle(pressedScale: 0.92))
                     .accessibilityLabel("Minimize player")
+
                     Spacer()
+
                     Text((appState.player.queue.contextTitle ?? (appState.player.queue.isRadioActive ? "Cadence Mix" : "Now Playing")).uppercased())
                         .font(.system(size: 11, weight: .bold))
                         .tracking(1.2)
                         .foregroundStyle(CadencePalette.inkSecondary)
                         .lineLimit(1)
+
                     Spacer()
+
                     if let track {
                         Menu {
                             Button("Start Mix from This Song", systemImage: "dot.radiowaves.left.and.right") {
@@ -73,14 +79,15 @@ struct NowPlayingView: View {
                                 }
                             }
                         } label: {
-                            Image(systemName: "ellipsis.circle")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(CadencePalette.inkSecondary)
-                                .frame(width: 40, height: 32)
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(CadencePalette.inkPrimary)
+                                .frame(width: 40, height: 40)
+                                .cadenceGlassCircle()
                         }
                         .accessibilityLabel("Song actions")
                     } else {
-                        Color.clear.frame(width: 40, height: 32)
+                        Color.clear.frame(width: 40, height: 40)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -88,28 +95,34 @@ struct NowPlayingView: View {
 
                 if let track {
                     ScrollView {
-                        VStack(spacing: 16) {
+                        VStack(spacing: 18) {
                             ArtworkView(
                                 url: appState.artworkURL(for: track.artworkURL),
                                 title: track.title,
                                 subtitle: track.artist,
-                                cornerRadius: 20
+                                cornerRadius: 22,
+                                accent: heroTint
                             )
-                            .frame(width: 248, height: 248)
-                            .shadow(color: CadencePalette.accentPrimary.opacity(0.28), radius: 28, y: 14)
-                            .scaleEffect(appState.player.isPlaying ? 1.0 : 0.94)
+                            .frame(width: 264, height: 264)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                            )
+                            .shadow(color: heroTint.opacity(appState.player.isPlaying ? 0.34 : 0.14), radius: 32, y: 16)
+                            .scaleEffect(appState.player.isPlaying ? 1.0 : 0.93)
                             .animation(
-                                reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.38, dampingFraction: 0.8),
+                                reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.42, bounce: 0.12),
                                 value: appState.player.isPlaying
                             )
                             .padding(.top, 4)
 
-                            // Title + Artist + Save / Like bar
+                            // Title + Artist + Like bar
                             HStack(alignment: .center, spacing: 12) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 8) {
                                         Text(track.title)
                                             .font(.system(size: 22, weight: .bold))
+                                            .tracking(-0.3)
                                             .foregroundStyle(CadencePalette.inkPrimary)
                                             .lineLimit(1)
                                         if !track.inLibrary {
@@ -139,7 +152,9 @@ struct NowPlayingView: View {
                                         .foregroundStyle(track.isStarred ? CadencePalette.accentPrimary : CadencePalette.inkSecondary)
                                         .frame(width: 44, height: 44)
                                 }
+                                .buttonStyle(CadencePressStyle(pressedScale: 0.88))
                                 .accessibilityLabel(track.isStarred ? "Unlike song" : "Like song")
+                                .sensoryFeedback(.impact(weight: .medium), trigger: track.isStarred)
                             }
                             .padding(.horizontal, 22)
 
@@ -158,65 +173,21 @@ struct NowPlayingView: View {
                                             .font(.system(size: 14, weight: .bold))
                                     }
                                     .frame(maxWidth: .infinity)
-                                    .frame(height: 42)
-                                    .background(CadencePalette.accentDiscovery.opacity(0.26), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .frame(height: 44)
                                     .foregroundStyle(CadencePalette.inkPrimary)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .stroke(CadencePalette.accentDiscovery.opacity(0.6), lineWidth: 1)
-                                    )
+                                    .cadenceGlassCapsule(tint: CadencePalette.accentDiscovery.opacity(0.45))
                                 }
+                                .buttonStyle(CadencePressStyle(pressedScale: 0.97))
+                                .sensoryFeedback(.success, trigger: track.inLibrary)
                                 .padding(.horizontal, 22)
                             }
 
-                            // Scrubber
-                            VStack(spacing: 8) {
-                                let total = max(appState.player.duration, 1)
-                                let value = isDraggingScrubber ? scrubPosition : appState.player.currentTime
-                                GeometryReader { geo in
-                                    let ratio = min(max(value / total, 0), 1)
-                                    ZStack(alignment: .leading) {
-                                        Capsule()
-                                            .fill(Color.white.opacity(0.16))
-                                            .frame(height: 4)
-                                        Capsule()
-                                            .fill(CadencePalette.inkPrimary)
-                                            .frame(width: max(4, geo.size.width * ratio), height: 4)
-                                        Circle()
-                                            .fill(CadencePalette.inkPrimary)
-                                            .frame(width: isDraggingScrubber ? 14 : 10, height: isDraggingScrubber ? 14 : 10)
-                                            .offset(x: max(0, min(geo.size.width - 10, geo.size.width * ratio - 5)))
-                                    }
-                                    .frame(height: 24)
-                                    .contentShape(Rectangle())
-                                    .gesture(
-                                        DragGesture(minimumDistance: 0)
-                                            .onChanged { drag in
-                                                isDraggingScrubber = true
-                                                let pct = min(max(drag.location.x / max(geo.size.width, 1), 0), 1)
-                                                scrubPosition = pct * total
-                                            }
-                                            .onEnded { drag in
-                                                let pct = min(max(drag.location.x / max(geo.size.width, 1), 0), 1)
-                                                isDraggingScrubber = false
-                                                appState.player.seek(to: pct * total)
-                                            }
-                                    )
-                                }
-                                .frame(height: 24)
-
-                                HStack {
-                                    Text(formatSeconds(value))
-                                    Spacer()
-                                    Text(formatSeconds(total))
-                                }
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(CadencePalette.inkMuted)
-                            }
-                            .padding(.horizontal, 22)
+                            // Scrubber isolated into child struct so 0.5s ticks don't re-render artwork/drawer
+                            NowPlayingScrubberView()
+                                .padding(.horizontal, 22)
 
                             // Transport Controls
-                            HStack(spacing: 26) {
+                            HStack(spacing: 24) {
                                 Button {
                                     appState.player.queue.toggleShuffle()
                                     appState.persistPlaybackSession()
@@ -226,7 +197,9 @@ struct NowPlayingView: View {
                                         .foregroundStyle(appState.player.queue.isShuffled ? CadencePalette.accentPrimary : CadencePalette.inkSecondary)
                                         .frame(width: 44, height: 44)
                                 }
+                                .buttonStyle(CadencePressStyle(pressedScale: 0.9))
                                 .accessibilityLabel("Toggle shuffle")
+                                .sensoryFeedback(.selection, trigger: appState.player.queue.isShuffled)
 
                                 Button {
                                     appState.player.previous()
@@ -236,6 +209,7 @@ struct NowPlayingView: View {
                                         .foregroundStyle(CadencePalette.inkPrimary)
                                         .frame(width: 48, height: 48)
                                 }
+                                .buttonStyle(CadencePressStyle(pressedScale: 0.9))
                                 .accessibilityLabel("Previous track")
 
                                 Button {
@@ -245,17 +219,19 @@ struct NowPlayingView: View {
                                         ZStack {
                                             Circle()
                                                 .fill(CadencePalette.inkPrimary)
-                                                .frame(width: 64, height: 64)
+                                                .frame(width: 66, height: 66)
                                             ProgressView()
                                                 .tint(CadencePalette.canvasBase)
                                         }
                                     } else {
                                         Image(systemName: appState.player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                            .font(.system(size: 64))
+                                            .font(.system(size: 66))
                                             .foregroundStyle(CadencePalette.inkPrimary)
                                     }
                                 }
+                                .buttonStyle(CadencePressStyle(pressedScale: 0.92))
                                 .accessibilityLabel(appState.player.isPlaying ? "Pause" : "Play")
+                                .sensoryFeedback(.impact(weight: .light), trigger: appState.player.isPlaying)
 
                                 Button {
                                     appState.player.next()
@@ -265,6 +241,7 @@ struct NowPlayingView: View {
                                         .foregroundStyle(CadencePalette.inkPrimary)
                                         .frame(width: 48, height: 48)
                                 }
+                                .buttonStyle(CadencePressStyle(pressedScale: 0.9))
                                 .accessibilityLabel("Next track")
 
                                 AirPlayRouteButton()
@@ -288,6 +265,7 @@ struct NowPlayingView: View {
                         }
                     }
                     .scrollIndicators(.hidden)
+                    .cadenceScrollEdgeEffects()
                     .task(id: track.id) {
                         await loadTrackExtras(track)
                     }
@@ -305,23 +283,8 @@ struct NowPlayingView: View {
         case .upNext:
             VStack(alignment: .leading, spacing: 12) {
                 if appState.player.queue.isRadioActive {
-                    HStack(spacing: 8) {
-                        ForEach(RadioMode.allCases, id: \.self) { mode in
-                            let active = appState.player.queue.radioMode == mode
-                            Button {
-                                Task { await appState.switchRadioMode(mode) }
-                            } label: {
-                                Text(mode.displayTitle)
-                                    .font(.system(size: 12, weight: .bold))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(active ? CadencePalette.accentDiscovery : CadencePalette.surfaceElevated, in: Capsule())
-                                    .foregroundStyle(.white)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 20)
+                    radioModeBar
+                        .padding(.horizontal, 20)
                 }
 
                 let upcoming = appState.player.queue.upNextTracks
@@ -350,22 +313,8 @@ struct NowPlayingView: View {
             }
 
         case .lyrics:
-            VStack(alignment: .leading, spacing: 10) {
-                if let lyrics, !lyrics.lines.isEmpty {
-                    ForEach(lyrics.lines) { line in
-                        let isHighlighted = isLineActive(line, in: lyrics.lines)
-                        Text(line.text)
-                            .font(.system(size: isHighlighted ? 19 : 16, weight: isHighlighted ? .bold : .medium))
-                            .foregroundStyle(isHighlighted ? CadencePalette.inkPrimary : CadencePalette.inkSecondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                } else {
-                    Text("No lyrics found for \(current.title).")
-                        .font(.system(size: 14))
-                        .foregroundStyle(CadencePalette.inkSecondary)
-                }
-            }
-            .padding(.horizontal, 22)
+            NowPlayingSyncedLyricsView(lyrics: lyrics, trackTitle: current.title)
+                .padding(.horizontal, 22)
 
         case .related:
             VStack(alignment: .leading, spacing: 12) {
@@ -375,10 +324,11 @@ struct NowPlayingView: View {
                     Label("Start Discover Mix from \(current.title)", systemImage: "dot.radiowaves.left.and.right")
                         .font(.system(size: 14, weight: .bold))
                         .frame(maxWidth: .infinity)
-                        .frame(height: 42)
-                        .background(CadencePalette.surfaceElevated, in: RoundedRectangle(cornerRadius: 12))
+                        .frame(height: 44)
                         .foregroundStyle(CadencePalette.inkPrimary)
+                        .cadenceGlassCapsule()
                 }
+                .buttonStyle(CadencePressStyle(pressedScale: 0.97))
                 .padding(.horizontal, 20)
 
                 LazyVStack(spacing: 10) {
@@ -393,14 +343,40 @@ struct NowPlayingView: View {
         }
     }
 
-    private func isLineActive(_ line: LyricsLine, in lines: [LyricsLine]) -> Bool {
-        guard let timeMs = line.timeMs else { return false }
-        let currentMs = Int(appState.player.currentTime * 1000)
-        guard currentMs >= timeMs else { return false }
-        if let idx = lines.firstIndex(of: line), idx + 1 < lines.count, let nextMs = lines[idx + 1].timeMs {
-            return currentMs < nextMs
+    @ViewBuilder
+    private var radioModeBar: some View {
+        if #available(iOS 26, *) {
+            GlassEffectContainer(spacing: 8) {
+                radioModeButtons
+            }
+            .sensoryFeedback(.selection, trigger: appState.player.queue.radioMode)
+        } else {
+            radioModeButtons
+                .sensoryFeedback(.selection, trigger: appState.player.queue.radioMode)
         }
-        return true
+    }
+
+    private var radioModeButtons: some View {
+        HStack(spacing: 8) {
+            ForEach(RadioMode.allCases, id: \.self) { mode in
+                let active = appState.player.queue.radioMode == mode
+                Button {
+                    Task { await appState.switchRadioMode(mode) }
+                } label: {
+                    Text(mode.displayTitle)
+                        .font(.system(size: 12, weight: .bold))
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 7)
+                        .foregroundStyle(.white)
+                        .cadenceRadioChipSurface(
+                            active: active,
+                            modeId: mode.rawValue,
+                            namespace: radioModeNamespace
+                        )
+                }
+                .buttonStyle(CadencePressStyle(pressedScale: 0.94))
+            }
+        }
     }
 
     private func loadTrackExtras(_ track: Track) async {
@@ -417,10 +393,126 @@ struct NowPlayingView: View {
             }
         }
     }
+}
+
+private extension View {
+    @ViewBuilder
+    func cadenceRadioChipSurface(
+        active: Bool,
+        modeId: String,
+        namespace: Namespace.ID
+    ) -> some View {
+        if #available(iOS 26, *) {
+            self
+                .glassEffect(
+                    active
+                        ? .regular.tint(CadencePalette.accentDiscovery.opacity(0.75)).interactive()
+                        : .regular.interactive(),
+                    in: .capsule
+                )
+                .glassEffectID(active ? "selected-radio-mode" : "radio-\(modeId)", in: namespace)
+        } else {
+            self.background(
+                active ? CadencePalette.accentDiscovery : CadencePalette.surfaceElevated,
+                in: Capsule()
+            )
+        }
+    }
+}
+
+private struct NowPlayingScrubberView: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isDraggingScrubber = false
+    @State private var scrubPosition: Double = 0
+
+    var body: some View {
+        let total = max(appState.player.duration, 1)
+        let value = isDraggingScrubber ? scrubPosition : appState.player.currentTime
+        let remaining = max(0, total - value)
+
+        VStack(spacing: 8) {
+            GeometryReader { geo in
+                let ratio = min(max(value / total, 0), 1)
+                let trackHeight: CGFloat = isDraggingScrubber ? 7 : 4
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.18))
+                        .frame(height: trackHeight)
+                    Capsule()
+                        .fill(CadencePalette.inkPrimary)
+                        .frame(width: max(trackHeight, geo.size.width * ratio), height: trackHeight)
+                    Circle()
+                        .fill(CadencePalette.inkPrimary)
+                        .frame(width: isDraggingScrubber ? 15 : 10, height: isDraggingScrubber ? 15 : 10)
+                        .offset(x: max(0, min(geo.size.width - 12, geo.size.width * ratio - 6)))
+                }
+                .frame(height: 26)
+                .contentShape(Rectangle())
+                .animation(reduceMotion ? nil : .spring(duration: 0.2, bounce: 0.0), value: isDraggingScrubber)
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { drag in
+                            isDraggingScrubber = true
+                            let pct = min(max(drag.location.x / max(geo.size.width, 1), 0), 1)
+                            scrubPosition = pct * total
+                        }
+                        .onEnded { drag in
+                            let pct = min(max(drag.location.x / max(geo.size.width, 1), 0), 1)
+                            isDraggingScrubber = false
+                            appState.player.seek(to: pct * total)
+                        }
+                )
+            }
+            .frame(height: 26)
+
+            HStack {
+                Text(formatSeconds(value))
+                Spacer()
+                Text("-\(formatSeconds(remaining))")
+            }
+            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .monospacedDigit()
+            .foregroundStyle(CadencePalette.inkMuted)
+        }
+    }
 
     private func formatSeconds(_ seconds: Double) -> String {
         let total = max(0, Int(seconds))
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+private struct NowPlayingSyncedLyricsView: View {
+    @Environment(AppState.self) private var appState
+    let lyrics: LyricsResult?
+    let trackTitle: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let lyrics, !lyrics.lines.isEmpty {
+                let currentMs = Int(appState.player.currentTime * 1000)
+                ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { idx, line in
+                    let isHighlighted = isLineActive(line, index: idx, in: lyrics.lines, currentMs: currentMs)
+                    Text(line.text)
+                        .font(.system(size: isHighlighted ? 19 : 16, weight: isHighlighted ? .bold : .medium))
+                        .foregroundStyle(isHighlighted ? CadencePalette.inkPrimary : CadencePalette.inkSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                Text("No lyrics found for \(trackTitle).")
+                    .font(.system(size: 14))
+                    .foregroundStyle(CadencePalette.inkSecondary)
+            }
+        }
+    }
+
+    private func isLineActive(_ line: LyricsLine, index: Int, in lines: [LyricsLine], currentMs: Int) -> Bool {
+        guard let timeMs = line.timeMs, currentMs >= timeMs else { return false }
+        if index + 1 < lines.count, let nextMs = lines[index + 1].timeMs {
+            return currentMs < nextMs
+        }
+        return true
     }
 }
 

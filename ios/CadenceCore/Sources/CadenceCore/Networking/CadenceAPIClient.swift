@@ -99,9 +99,10 @@ public final class CadenceAPIClient: Sendable {
         return try decoder.decode(LoginResult.self, from: data)
     }
 
-    public func fetchHome(account: UserAccount, mood: String = "All") async throws -> HomeFeed {
+    public func fetchHome(account: UserAccount, mood: String = "All", refresh: Bool = false) async throws -> HomeFeed {
         let encodedMood = mood.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "All"
-        return try await get(account: account, path: "/api/v1/home?mood=\(encodedMood)")
+        let suffix = refresh ? "&refresh=true" : ""
+        return try await get(account: account, path: "/api/v1/home?mood=\(encodedMood)\(suffix)")
     }
 
     public func fetchMix(account: UserAccount, mixId: String, mood: String = "All") async throws -> MixDetail {

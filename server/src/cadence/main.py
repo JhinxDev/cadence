@@ -52,6 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            await engine.aclose()
             await http_client.aclose()
             await db.close()
 

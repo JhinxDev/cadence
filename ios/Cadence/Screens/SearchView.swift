@@ -18,6 +18,7 @@ struct SearchView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Search")
                     .font(.system(size: 32, weight: .bold))
+                    .tracking(-0.6)
                     .foregroundStyle(CadencePalette.inkPrimary)
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
@@ -50,9 +51,9 @@ struct SearchView: View {
                         }
                     }
                 }
-                .padding(12)
-                .background(CadencePalette.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(CadencePalette.surfaceStroke, lineWidth: 1))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .cadenceGlassCapsule()
                 .padding(.horizontal, 16)
 
                 if isSearching && showingFullResults {
@@ -209,6 +210,7 @@ struct SearchView: View {
             .padding(.bottom, 130)
         }
         .scrollIndicators(.hidden)
+        .cadenceScrollEdgeEffects()
     }
 
     private func fullResultsView(_ results: SearchResults) -> some View {
@@ -238,7 +240,7 @@ struct SearchView: View {
                                     }
                                     .frame(width: 94)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(CadencePressStyle(pressedScale: 0.96))
                             }
                         }
                         .padding(.horizontal, 16)
@@ -311,6 +313,7 @@ struct SearchView: View {
             .padding(.bottom, 130)
         }
         .scrollIndicators(.hidden)
+        .cadenceScrollEdgeEffects()
     }
 
     private var idleVibesView: some View {
@@ -335,8 +338,9 @@ struct SearchView: View {
                             }
                             .padding(14)
                             .background(CadencePalette.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(CadencePalette.surfaceStroke, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(CadencePressStyle(pressedScale: 0.96))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -344,6 +348,7 @@ struct SearchView: View {
             .padding(.bottom, 130)
         }
         .scrollIndicators(.hidden)
+        .cadenceScrollEdgeEffects()
     }
 
     private var starterSuggestions: [String] {

@@ -1,22 +1,22 @@
 # Cadence Design System (`DESIGN.md`)
 
-Aesthetic direction: **YouTube Music × Apple Music Dark Obsidian**. Built for low-glare late-night listening, vivid album-art ambient lighting, effortless one-handed discovery, and zero clutter.
+Aesthetic direction: **Apple Music x YouTube Music Dark Obsidian**, refined for iOS 26 Liquid Glass (`#available(iOS 26, *)`) with translucent material fallbacks on iOS 17 to iOS 25. Built for low-glare listening, dynamic mood lighting, instant startup restoration, and one-handed mix discovery.
 
 ## Color Tokens
 
 | Token | Hex / Value | Usage |
 | --- | --- | --- |
 | `canvasBase` | `#08080C` | Primary OLED obsidian background |
-| `surfaceElevated` | `#12121B` | Cards, mix tiles, queue sheets, search containers |
-| `surfaceGlass` | `#1B1B27` (at `0.78` opacity + `.ultraThinMaterial`) | Floating mini-player, mood pills, control capsules |
-| `surfaceStroke` | `#FFFFFF` at `0.08` opacity | Hairline 1pt borders on glass cards and pills |
+| `surfaceElevated` | `#12121B` | Content-layer cards, mix tiles, search containers, skeletons |
+| `surfaceGlass` | `#1B1B27` (at `0.65` to `0.82` opacity + `.ultraThinMaterial`) | Fallback floating mini-player, control pills, and banners on iOS 17 to iOS 25 |
+| `surfaceStroke` | `#FFFFFF` at `0.08` opacity | Hairline 1pt borders on content cards and fallback glass surfaces |
 | `inkPrimary` | `#F7F7FA` | Headlines, track titles, primary actions |
 | `inkSecondary` | `#9B9BA8` | Artist names, subtitles, metadata |
 | `inkMuted` | `#666675` | Timestamps, section kickers, inactive tab icons |
 | `accentPrimary` | `#FF3B5C` | Active play highlights, save CTA, progress scrubbers, liked heart |
 | `accentDiscovery` | `#7C5CFF` | `NEW` discovery badges, radio tuner accents |
 | `accentSuccess` | `#2BD984` | `Saved` / `In Library` confirmations, offline ready badge |
-| `ambientGlow` | Dynamic artwork tint / mood tint at `0.28` alpha radial blur | Soft top-of-screen ambient wash behind Home & Now Playing |
+| `ambientGlow` | Dynamic artwork tint / mood tint at `0.28` alpha radial blur | Soft top-of-screen ambient wash behind Home, Mixes, and Now Playing |
 
 ### Mood Accent Tints
 
@@ -28,39 +28,41 @@ Aesthetic direction: **YouTube Music × Apple Music Dark Obsidian**. Built for l
 - **Late Night:** `#8B5CF6`
 - **Discover:** `#EC4899`
 
+## Layer Hierarchy & Apple HIG Liquid Glass (`2026-11-29`)
+
+- **Floating Controls Only:** Liquid Glass is applied strictly to navigation and floating controls (tab bar, bottom mini-player accessory, mood vibe chips, library segment filters, Now Playing header controls, radio mode chips, toast banner, and secondary capsule CTAs). Content cards remain on `surfaceElevated` so text and artwork maintain crisp contrast.
+- **iOS 26.1+ Tab Bar & Mini-Player:** Uses native `.tabBarMinimizeBehavior(.onScrollDown)` and `.tabViewBottomAccessory(isEnabled:)` so the Mini-Player floats natively above the tab bar while stationary and collapses inline during scrolling via `@Environment(\.tabViewBottomAccessoryPlacement)`. iOS 17.0 to iOS 26.0 retains the floating `MiniPlayerBar` pill above the standard `TabView`.
+- **Grouped Glass Containers:** Mood chips (`CadenceMoodChipBar`), Library segments (`LibraryView`), and Now Playing radio mode pills (`NowPlayingView`) wrap interactive siblings in `GlassEffectContainer(spacing: 8)` with `@Namespace` `glassEffectID` transitions.
+- **Scroll Edge Effects:** All vertically scrolling surfaces apply `.scrollEdgeEffectStyle(.soft, for: .top)` and `.scrollEdgeEffectStyle(.soft, for: .bottom)` on iOS 26+ so scrolled titles and album art soften cleanly under the status bar and floating tab bar.
+- **Tactile Press & Haptics:** Interactive tiles, cards, rows, and transport buttons use `CadencePressStyle` (immediate pointer-down scale `0.965` with critically damped spring `duration: 0.22, bounce: 0.0`) paired with declarative `.sensoryFeedback(...)` on vibe/segment selection, play/pause, shuffle, like, and save actions.
+
 ## Typography
 
-Native Apple **SF Pro** (`Font.system(..., design: .default)`) + **SF Mono** for durations and bitrates:
+Native Apple **SF Pro** (`Font.system(..., design: .default)`) plus **SF Mono** (`monospacedDigit()`) for timecodes:
 
-- **Screen Title:** `32pt`, `.bold`, `-0.5` tracking
-- **Section Header:** `20pt`, `.bold`, tight leading
-- **Section Kicker:** `11pt`, `.semibold`, uppercase, `+1.1` tracking (`inkSecondary`)
+- **Screen Title:** `32pt`, `.bold`, `-0.6` tracking
+- **Section Header:** `21pt`, `.bold`, `-0.3` tracking
+- **Section Kicker:** `11pt`, `.bold`, uppercase, `+1.1` tracking (`inkSecondary`)
 - **Track Title:** `15pt`, `.semibold`, `1` line limit
 - **Track Subtitle:** `13pt`, `.regular`, `inkSecondary`, `1` line limit
-- **Pill / Badge:** `11pt–13pt`, `.semibold`
-- **Timecodes:** `11pt`, `.monospacedDigit()`, `inkMuted`
+- **Pill / Badge:** `8pt` to `13pt`, `.semibold`
+- **Timecodes:** `11pt`, `.medium`, `.monospacedDigit()`, `inkMuted`
+
+## Performance & State Architecture
+
+- **Instant Cold/Resume Startup:** `ContentCacheStore` persists per-account `ServerCapabilities`, `HomeFeed` snapshots per mood, playlists, albums, artists, and starred tracks in `Application Support/Cadence/content-cache.json`. `AppState.init()` hydrates synchronously before the first frame, while parallel refresh tasks update stale data (>120s Home / >180s Library) silently on launch and foreground resume (`scenePhase == .active`).
+- **Decoded Artwork Cache:** `CadenceImageCache` (`NSCache`, 180 items / 36 MB ceiling + in-flight request deduplication) serves cached album/artist covers synchronously across view switches and backs onto the shared 200 MB disk `URLCache`.
+- **@Observable Invalidation Isolation:** Fast-ticking `0.5s` playback progress (`MiniPlayerProgressLine`, `NowPlayingScrubberView`, `NowPlayingSyncedLyricsView`) is isolated into leaf views so artwork, headers, transport buttons, and track drawers avoid twice-per-second re-renders.
 
 ## Layout, Spacing & Shape
 
-- **Horizontal gutter:** `16pt` (`20pt` on Now Playing)
-- **Section vertical rhythm:** `26pt` between major shelves
-- **Corner radii:**
-  - Speed Dial tiles: `12pt`
-  - Quick Picks track artwork: `8pt`
-  - Mix / Album cards: `16pt`
-  - Artist portraits: `Circle()`
-  - Floating Mini-Player: `18pt` floating `8pt` above tab bar
-  - Now Playing hero artwork: `20pt` with soft `24pt` colored ambient shadow
-- **Scrollbars:** Hidden everywhere (`.scrollIndicators(.hidden)`) for clean edge-to-edge scrolling.
-- **Tap targets:** Minimum `44×44pt` hit areas on all playback, save, and star buttons.
-
-## Motion & Accessibility
-
-- **Spring transitions:** `Animation.spring(response: 0.34, dampingFraction: 0.84)` for play/pause scale, save-pill transitions, and tab/drawer swaps.
-- **Reduced Motion:** Respect `@Environment(\.accessibilityReduceMotion)` — replace scale/spring transforms with crisp `0.15s` cross-dissolves.
-- **Dynamic Type & VoiceOver:** Every icon-only button carries an explicit `.accessibilityLabel`; composite track rows group metadata via `.accessibilityElement(children: .combine)` while keeping action buttons independently reachable.
+- **Horizontal gutter:** `16pt` (`20pt` to `22pt` on Now Playing); horizontal pill bars apply `.padding(.horizontal, 16)` inside the `ScrollView` so trailing pills never clip against parent gutters.
+- **Section vertical rhythm:** `26pt` between major shelves; Quick Picks pager uses `.scrollTargetBehavior(.viewAligned)`.
+- **Corner radii:** Speed Dial tiles `12pt`, Quick Picks artwork `8pt`, Mix/Album cards `16pt`, Artist portraits `Circle()`, Mini-Player fallback `18pt`, Now Playing hero artwork `22pt` with ambient artwork shadow (`radius: 32, y: 16`).
+- **Tap targets & Accessibility:** Minimum `40pt` to `44pt` hit areas on action controls; respects `@Environment(\.accessibilityReduceMotion)` (falls back to crisp `0.15s` opacity transitions and disables ambient skeleton pulsing).
+- **Maintenance Checklist:** Every new UI screen must adopt `.cadenceScrollEdgeEffects()`, isolate time-varying playback readers from static headers/art grids, gate iOS 26 modifiers behind `#available(iOS 26, *)`, and verify snapshot tests in `CadenceSnapshotTests`.
 
 ## Source & License Provenance
 
-- Original design system authored for **Cadence** (`2026-11-27`), MIT licensed.
+- Design system authored for **Cadence** (`2026-11-27`, Liquid Glass & performance update `2026-11-29`), MIT licensed.
 - Icons use native Apple **SF Symbols**.

@@ -13,6 +13,7 @@ public final class AppState {
     public let keychain = KeychainStore()
     public let cacheManager: OfflineCacheManager
     public let sessionStore = PlaybackSessionStore()
+    public let contentCache = ContentCacheStore()
     public let player: AudioPlaybackController
 
     public var account: UserAccount?
@@ -32,6 +33,12 @@ public final class AppState {
     public var downloadedRecords: [CachedTrackRecord] = []
     public var isLoadingLibrary: Bool = false
     public var libraryError: String?
+    public var lastCacheSavedAt: Date?
+
+    private var homeFeedsByMood: [String: HomeFeed] = [:]
+    private var lastHomeRefreshAt: [String: Date] = [:]
+    private var lastLibraryRefreshAt: Date?
+    private var isRefreshingSession: Bool = false
 
     public var savingTrackIds: Set<String> = []
     public var activeToast: String?
@@ -78,8 +85,41 @@ public final class AppState {
                 }
                 self.player.restoreSession(snapshot)
             }
-            Task { await refreshSessionAndHome() }
+            if let cached = contentCache.load(for: saved) {
+                self.capabilities = cached.capabilities
+                self.homeFeedsByMood = cached.homeFeedsByMood
+                self.homeFeed = cached.homeFeedsByMood[self.selectedMood] ?? cached.homeFeedsByMood["All"]
+                self.playlists = cached.playlists
+                self.albums = cached.albums
+                self.artists = cached.artists
+                self.starredTracks = cached.starredTracks
+                self.lastCacheSavedAt = cached.savedAt
+            }
+            Task { await refreshSessionAndHome(force: false) }
         }
+    }
+
+    public func persistContentCache() {
+        guard let account, !account.isDemo else { return }
+        guard !homeFeedsByMood.isEmpty || !playlists.isEmpty || !albums.isEmpty else { return }
+        let now = Date()
+        let snapshot = ContentCacheSnapshot(
+            accountKey: ContentCacheStore.accountKey(for: account),
+            capabilities: capabilities,
+            homeFeedsByMood: homeFeedsByMood,
+            playlists: playlists,
+            albums: albums,
+            artists: artists,
+            starredTracks: starredTracks,
+            savedAt: now
+        )
+        contentCache.save(snapshot)
+        lastCacheSavedAt = now
+    }
+
+    public func handleSceneBecameActive() async {
+        guard let account, !account.isDemo else { return }
+        await refreshSessionAndHome(force: false)
     }
 
     private func wirePlayerCallbacks() {
@@ -118,7 +158,7 @@ public final class AppState {
         account = DemoCatalog.demoAccount
         capabilities = ServerCapabilities(
             service: "cadence",
-            version: "0.1.4",
+            version: "0.1.5",
             discoveryEnabled: true,
             fullDiscoveryStreaming: true,
             saveToLibraryEnabled: true,
@@ -184,21 +224,43 @@ public final class AppState {
     public func signOut() {
         player.pause()
         sessionStore.clear()
+        contentCache.clear()
         keychain.clearAccount()
         account = nil
         homeFeed = nil
+        homeFeedsByMood = [:]
+        lastHomeRefreshAt = [:]
+        lastLibraryRefreshAt = nil
+        lastCacheSavedAt = nil
         playlists = []
         albums = []
         artists = []
         starredTracks = []
     }
 
-    public func refreshSessionAndHome() async {
+    public func refreshSessionAndHome(force: Bool = false) async {
         guard let account else { return }
         if account.isDemo {
             loadDemoSession()
             return
         }
+        if isRefreshingSession && !force {
+            return
+        }
+        isRefreshingSession = true
+        defer { isRefreshingSession = false }
+
+        if account.bearerToken != nil && capabilities.discoveryEnabled {
+            async let capsTask = apiClient.probeCapabilities(serverURL: account.serverURL)
+            async let allDataTask: Void = loadAllData(force: force)
+            if let caps = await capsTask {
+                capabilities = caps
+            }
+            await allDataTask
+            persistContentCache()
+            return
+        }
+
         if let caps = await apiClient.probeCapabilities(serverURL: account.serverURL) {
             capabilities = caps
             if account.bearerToken == nil,
@@ -213,15 +275,16 @@ public final class AppState {
                 keychain.saveAccount(updated)
                 player.setAccount(updated)
             }
-        } else {
+        } else if homeFeed == nil {
             capabilities = .standaloneSubsonic
         }
-        await loadAllData()
+        await loadAllData(force: force)
     }
 
-    public func loadAllData() async {
-        await loadHome(mood: selectedMood)
-        await loadLibrary()
+    public func loadAllData(force: Bool = false) async {
+        async let homeTask: Void = loadHome(mood: selectedMood, force: force)
+        async let libraryTask: Void = loadLibrary(force: force)
+        _ = await (homeTask, libraryTask)
     }
 
     public func toggleMood(_ mood: String) {
@@ -239,23 +302,57 @@ public final class AppState {
         }
     }
 
-    public func loadHome(mood: String) async {
+    public func loadHome(mood: String, force: Bool = false) async {
         guard let account else { return }
         selectedMood = mood
         if account.isDemo {
-            homeFeed = DemoCatalog.homeFeed(for: mood)
+            let demo = DemoCatalog.homeFeed(for: mood)
+            homeFeedsByMood[mood] = demo
+            homeFeed = demo
             return
         }
+
+        if let memCached = homeFeedsByMood[mood] {
+            homeFeed = memCached
+            if !force,
+               let refreshedAt = lastHomeRefreshAt[mood],
+               Date().timeIntervalSince(refreshedAt) < 120 {
+                return
+            }
+        }
+
         isLoadingHome = true
         homeError = nil
         defer { isLoadingHome = false }
 
         do {
+            let fetched: HomeFeed
             if capabilities.discoveryEnabled, account.bearerToken != nil {
-                homeFeed = try await apiClient.fetchHome(account: account, mood: mood)
+                do {
+                    fetched = try await apiClient.fetchHome(account: account, mood: mood, refresh: force)
+                } catch CadenceAPIError.unauthorized {
+                    let login = try await apiClient.login(
+                        serverURL: account.serverURL,
+                        username: account.username,
+                        password: account.password
+                    )
+                    var updated = account
+                    updated.bearerToken = login.token
+                    self.account = updated
+                    self.capabilities = login.capabilities
+                    keychain.saveAccount(updated)
+                    player.setAccount(updated)
+                    fetched = try await apiClient.fetchHome(account: updated, mood: mood, refresh: force)
+                }
             } else {
-                homeFeed = try await subsonicClient.fetchStandaloneHome(account: account)
+                fetched = try await subsonicClient.fetchStandaloneHome(account: account)
             }
+            homeFeedsByMood[mood] = fetched
+            lastHomeRefreshAt[mood] = Date()
+            if selectedMood == mood {
+                homeFeed = fetched
+            }
+            persistContentCache()
         } catch {
             if homeFeed == nil {
                 homeError = error.localizedDescription
@@ -325,10 +422,16 @@ public final class AppState {
         isNowPlayingPresented = true
     }
 
-    public func loadLibrary() async {
+    public func loadLibrary(force: Bool = false) async {
         guard let account else { return }
         downloadedRecords = await cacheManager.allDownloaded()
         if account.isDemo { return }
+        if !force,
+           !playlists.isEmpty,
+           let last = lastLibraryRefreshAt,
+           Date().timeIntervalSince(last) < 180 {
+            return
+        }
         isLoadingLibrary = true
         libraryError = nil
         defer { isLoadingLibrary = false }
@@ -371,7 +474,10 @@ public final class AppState {
             }
         }
 
-        if succeededCount == 0, let firstError {
+        if succeededCount > 0 {
+            lastLibraryRefreshAt = Date()
+            persistContentCache()
+        } else if let firstError {
             libraryError = firstError.localizedDescription
         }
     }
