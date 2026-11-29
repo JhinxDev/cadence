@@ -59,18 +59,30 @@ final class CadenceSnapshotTests: XCTestCase {
             }
         }
 
+        func selectTab(_ title: String) {
+            let target = app.tabBars.buttons[title]
+            if !target.waitForExistence(timeout: 1.5) {
+                let collapsed = app.tabBars.buttons.firstMatch
+                if collapsed.exists {
+                    collapsed.tap()
+                }
+            }
+            XCTAssertTrue(target.waitForExistence(timeout: 5), "Expected tab '\(title)' to exist")
+            target.tap()
+        }
+
         // 5. Mixes & Radio tab
-        app.tabBars.buttons["Mixes"].tap()
+        selectTab("Mixes")
         XCTAssertTrue(app.staticTexts["Mixes & Radio"].waitForExistence(timeout: 5))
         capture("06-radio-tab")
 
         // 6. Library tab
-        app.tabBars.buttons["Library"].tap()
+        selectTab("Library")
         XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 5))
         capture("07-library-tab")
 
         // 7. Search tab
-        app.tabBars.buttons["Search"].tap()
+        selectTab("Search")
         XCTAssertTrue(app.staticTexts["Search"].waitForExistence(timeout: 5))
         capture("08-search-tab")
     }
