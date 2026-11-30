@@ -152,6 +152,15 @@ class FakeNavidromeClient(NavidromeClient):
         ]
         return {"song": songs, "album": []}
 
+    async def get_all_library_songs(
+        self,
+        username: str,
+        password: str,
+        page_size: int = 1000,
+        max_songs: int = 5000,
+    ) -> list[dict[str, Any]]:
+        return list(self.library_songs)
+
     async def star(self, username: str, password: str, item_id: str, starred: bool = True) -> None:
         self.starred_calls.append((item_id, starred))
 
@@ -212,7 +221,7 @@ class FakeCatalogClient(ExternalCatalogClient):
         self, artist_id_or_name: str, limit: int = 10, reason: str | None = None
     ) -> list[TrackDTO]:
         # Includes one duplicate of library track "Iceberg" to verify library deduplication!
-        return [
+        base = [
             TrackDTO(
                 id="ext:deezer:1001",
                 title="Iceberg",
@@ -260,6 +269,65 @@ class FakeCatalogClient(ExternalCatalogClient):
                 reason=reason or "Similar to Zaho",
             ),
         ]
+        per_artist: dict[str, list[TrackDTO]] = {
+            "shay": [
+                TrackDTO(
+                    id="ext:deezer:2101",
+                    title="Jolie",
+                    artist="Shay",
+                    album="Pourvu qu'il pleuve",
+                    duration_sec=188,
+                    artwork_url="https://cdn.example/shay-jolie.jpg",
+                    source="discovery",
+                    in_library=False,
+                    is_preview=True,
+                    deezer_id="2101",
+                    reason=reason,
+                ),
+                TrackDTO(
+                    id="ext:deezer:2102",
+                    title="DA",
+                    artist="Shay",
+                    album="Pourvu qu'il pleuve",
+                    duration_sec=175,
+                    artwork_url="https://cdn.example/shay-da.jpg",
+                    source="discovery",
+                    in_library=False,
+                    is_preview=True,
+                    deezer_id="2102",
+                    reason=reason,
+                ),
+            ],
+            "vitaa": [
+                TrackDTO(
+                    id="ext:deezer:2201",
+                    title="Un peu de rêve",
+                    artist="Vitaa",
+                    album="VersuS",
+                    duration_sec=202,
+                    artwork_url="https://cdn.example/vitaa-reve.jpg",
+                    source="discovery",
+                    in_library=False,
+                    is_preview=True,
+                    deezer_id="2201",
+                    reason=reason,
+                ),
+                TrackDTO(
+                    id="ext:deezer:2202",
+                    title="Pourtant",
+                    artist="Vitaa",
+                    album="Charlotte",
+                    duration_sec=214,
+                    artwork_url="https://cdn.example/vitaa-pourtant.jpg",
+                    source="discovery",
+                    in_library=False,
+                    is_preview=True,
+                    deezer_id="2202",
+                    reason=reason,
+                ),
+            ],
+        }
+        return per_artist.get(artist_id_or_name.strip().lower(), []) + base
 
     async def get_track_radio(
         self, artist: str, title: str, limit: int = 15, reason: str | None = None

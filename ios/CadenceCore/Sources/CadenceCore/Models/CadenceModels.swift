@@ -15,9 +15,9 @@ public enum RadioMode: String, Codable, CaseIterable, Sendable {
 
     public var subtitle: String {
         switch self {
-        case .familiar: return "Mostly your library & Maestro picks"
-        case .balanced: return "Half favorites, half fresh discoveries"
-        case .discover: return "80%+ new music outside your library"
+        case .familiar: return "80% your library & Maestro picks"
+        case .balanced: return "Half your favorites, half fresh discoveries"
+        case .discover: return "100% new music outside your library"
         }
     }
 }
@@ -319,18 +319,31 @@ public struct RadioBatch: Codable, Sendable {
     public let mode: RadioMode
     public let seedLabel: String
     public let tracks: [Track]
+    public let modeTracks: [String: [Track]]?
 
     enum CodingKeys: String, CodingKey {
         case mode, tracks
         case sessionId = "session_id"
         case seedLabel = "seed_label"
+        case modeTracks = "mode_tracks"
     }
 
-    public init(sessionId: String, mode: RadioMode, seedLabel: String, tracks: [Track]) {
+    public init(
+        sessionId: String,
+        mode: RadioMode,
+        seedLabel: String,
+        tracks: [Track],
+        modeTracks: [String: [Track]]? = nil
+    ) {
         self.sessionId = sessionId
         self.mode = mode
         self.seedLabel = seedLabel
         self.tracks = tracks
+        self.modeTracks = modeTracks
+    }
+
+    public func tracks(for mode: RadioMode) -> [Track]? {
+        modeTracks?[mode.rawValue]
     }
 }
 

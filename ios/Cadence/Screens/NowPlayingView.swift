@@ -269,6 +269,11 @@ struct NowPlayingView: View {
                     .task(id: track.id) {
                         await loadTrackExtras(track)
                     }
+                    .task(id: drawerTab) {
+                        if drawerTab == .related && relatedTracks.isEmpty {
+                            await loadRelatedTracks(track)
+                        }
+                    }
                 } else {
                     Text("Nothing playing")
                         .foregroundStyle(CadencePalette.inkSecondary)
@@ -376,10 +381,19 @@ struct NowPlayingView: View {
                 }
                 .buttonStyle(CadencePressStyle(pressedScale: 0.94))
             }
+
+            if appState.isSwitchingRadioMode {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(CadencePalette.accentDiscovery)
+                    .padding(.leading, 4)
+            }
         }
     }
 
     private func loadTrackExtras(_ track: Track) async {
+        lyrics = nil
+        relatedTracks = appState.cachedRadioTracks(for: .discover).map { Array($0.prefix(10)) } ?? []
         guard let account = appState.account else { return }
         if account.isDemo {
             lyrics = DemoCatalog.sampleLyrics
@@ -388,9 +402,23 @@ struct NowPlayingView: View {
         }
         if appState.capabilities.discoveryEnabled, account.bearerToken != nil {
             lyrics = try? await appState.apiClient.fetchLyrics(account: account, track: track)
-            if let batch = try? await appState.apiClient.startRadio(account: account, seedTrack: track, mode: .discover) {
-                relatedTracks = Array(batch.tracks.prefix(10))
+            if drawerTab == .related && relatedTracks.isEmpty {
+                await loadRelatedTracks(track)
             }
+        }
+    }
+
+    private func loadRelatedTracks(_ track: Track) async {
+        if let cached = appState.cachedRadioTracks(for: .discover), !cached.isEmpty {
+            relatedTracks = Array(cached.prefix(10))
+            return
+        }
+        guard let account = appState.account,
+              !account.isDemo,
+              appState.capabilities.discoveryEnabled,
+              account.bearerToken != nil else { return }
+        if let batch = try? await appState.apiClient.startRadio(account: account, seedTrack: track, mode: .discover) {
+            relatedTracks = Array(batch.tracks.prefix(10))
         }
     }
 }

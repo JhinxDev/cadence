@@ -195,4 +195,73 @@ final class CadenceCoreTests: XCTestCase {
         store.clear()
         XCTAssertNil(store.load(for: accountA))
     }
+
+    func testAudioRoutePolicyPausesOnBluetoothDisconnectEvenWithoutOldDeviceReason() {
+        XCTAssertTrue(
+            AudioRoutePolicy.shouldPause(
+                reason: .oldDeviceUnavailable,
+                previousOutputs: ["BluetoothA2DPOutput"],
+                currentOutputs: ["Speaker"]
+            )
+        )
+        XCTAssertTrue(
+            AudioRoutePolicy.shouldPause(
+                reason: .categoryChange,
+                previousOutputs: ["BluetoothA2DPOutput"],
+                currentOutputs: ["Speaker"]
+            )
+        )
+        XCTAssertTrue(
+            AudioRoutePolicy.shouldPause(
+                reason: .noSuitableRouteForCategory,
+                previousOutputs: ["BluetoothHFP"],
+                currentOutputs: []
+            )
+        )
+        XCTAssertFalse(
+            AudioRoutePolicy.shouldPause(
+                reason: .newDeviceAvailable,
+                previousOutputs: ["Speaker"],
+                currentOutputs: ["BluetoothA2DPOutput"]
+            )
+        )
+        XCTAssertFalse(
+            AudioRoutePolicy.shouldPause(
+                reason: .override,
+                previousOutputs: ["BluetoothA2DPOutput"],
+                currentOutputs: ["Speaker"]
+            )
+        )
+    }
+
+    func testRadioBatchDecodesWithAndWithoutModeTracks() throws {
+        let withModes = """
+        {
+          "session_id": "rad-modes",
+          "mode": "balanced",
+          "seed_label": "Personal Radio",
+          "tracks": [],
+          "mode_tracks": {
+            "familiar": [],
+            "balanced": [],
+            "discover": []
+          }
+        }
+        """
+        let decodedFull = try JSONDecoder().decode(RadioBatch.self, from: Data(withModes.utf8))
+        XCTAssertNotNil(decodedFull.tracks(for: .discover))
+        XCTAssertEqual(decodedFull.tracks(for: .balanced)?.count, 0)
+
+        let legacy = """
+        {
+          "session_id": "rad-legacy",
+          "mode": "discover",
+          "seed_label": "Legacy Radio",
+          "tracks": []
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(RadioBatch.self, from: Data(legacy.utf8))
+        XCTAssertNil(decodedLegacy.modeTracks)
+        XCTAssertNil(decodedLegacy.tracks(for: .discover))
+    }
 }

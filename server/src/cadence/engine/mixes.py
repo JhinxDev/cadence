@@ -4,6 +4,7 @@ import asyncio
 import random
 import secrets
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from cadence.clients.catalog import ExternalCatalogClient, normalize_key
@@ -221,6 +222,74 @@ def _build_vibe_speed_dial(
     return items if items else profile.speed_dial
 
 
+_RADIO_POOL_TTL_SEC = 1200.0
+_RADIO_POOL_MAX = 64
+
+RADIO_LIB_RATIOS: dict[RadioMode, float] = {
+    "familiar": 0.80,
+    "balanced": 0.50,
+    "discover": 0.0,
+}
+
+
+@dataclass
+class _RadioPool:
+    created_at: float
+    username: str
+    seed_label: str
+    seed: dict[str, Any]
+    lib_candidates: list[TrackDTO]
+    disc_candidates: list[TrackDTO]
+    library_keys: set[str]
+
+
+def _blend_tracks(
+    lib_candidates: list[TrackDTO],
+    disc_candidates: list[TrackDTO],
+    mode: RadioMode,
+    count: int,
+    exclude_keys: set[str] | None = None,
+) -> list[TrackDTO]:
+    """Blend library & discovery pools with strict ratio guarantees (0% library for discover)."""
+    excluded = exclude_keys or set()
+    filtered_lib = [t for t in lib_candidates if normalize_key(t.artist, t.title) not in excluded]
+    filtered_disc = [
+        t
+        for t in disc_candidates
+        if not t.in_library and normalize_key(t.artist, t.title) not in excluded
+    ]
+
+    if mode == "discover":
+        return filtered_disc[:count]
+
+    lib_ratio = RADIO_LIB_RATIOS[mode]
+    disc_ratio = 1.0 - lib_ratio
+    blended: list[TrackDTO] = []
+    lib_idx = 0
+    disc_idx = 0
+
+    while len(blended) < count:
+        has_lib = lib_idx < len(filtered_lib)
+        has_disc = disc_idx < len(filtered_disc)
+        if has_lib and has_disc:
+            if (lib_idx + 0.5) / lib_ratio <= (disc_idx + 0.5) / disc_ratio:
+                blended.append(filtered_lib[lib_idx])
+                lib_idx += 1
+            else:
+                blended.append(filtered_disc[disc_idx])
+                disc_idx += 1
+        elif has_lib:
+            blended.append(filtered_lib[lib_idx])
+            lib_idx += 1
+        elif has_disc:
+            blended.append(filtered_disc[disc_idx])
+            disc_idx += 1
+        else:
+            break
+
+    return blended[:count]
+
+
 class DiscoveryEngine:
     """Orchestrates Home feed, editorial mixes, and endless multi-mode radio."""
 
@@ -242,6 +311,7 @@ class DiscoveryEngine:
         self._home_cache: dict[tuple[str, str], tuple[float, HomeFeedResponse]] = {}
         self._inflight_taste: dict[str, asyncio.Task[TasteProfile]] = {}
         self._inflight_home: dict[tuple[str, str], asyncio.Task[HomeFeedResponse]] = {}
+        self._radio_pools: dict[str, _RadioPool] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
 
     def _track_background_task(self, task: asyncio.Task[Any]) -> None:
@@ -253,6 +323,9 @@ class DiscoveryEngine:
         stale_keys = [key for key in self._home_cache if key[0] == username]
         for key in stale_keys:
             self._home_cache.pop(key, None)
+        stale_pools = [sid for sid, pool in self._radio_pools.items() if pool.username == username]
+        for sid in stale_pools:
+            self._radio_pools.pop(sid, None)
 
     def warm_home(self, username: str, password: str, mood: str = "All") -> None:
         active_mood = mood if mood in SUPPORTED_MOODS else "All"
@@ -650,6 +723,40 @@ class DiscoveryEngine:
         )
         return MixDetailResponse(mix=card, tracks=tracks)
 
+    @staticmethod
+    def _seed_label(seed: dict[str, Any]) -> str:
+        seed_track = seed.get("seed_track")
+        if seed_track:
+            return f"{seed_track['title']} Radio"
+        if seed.get("seed_artist"):
+            return f"{seed['seed_artist']} Radio"
+        mood = seed.get("mood")
+        return f"{mood} Radio" if mood else "Personal Radio"
+
+    def _store_radio_pool(self, session_id: str, pool: _RadioPool) -> None:
+        if len(self._radio_pools) >= _RADIO_POOL_MAX and session_id not in self._radio_pools:
+            oldest = min(self._radio_pools.items(), key=lambda item: item[1].created_at)[0]
+            self._radio_pools.pop(oldest, None)
+        self._radio_pools[session_id] = pool
+
+    def _build_mode_map(
+        self,
+        pool: _RadioPool,
+        count: int,
+        exclude_keys: set[str] | None = None,
+    ) -> dict[RadioMode, list[TrackDTO]]:
+        modes: tuple[RadioMode, ...] = ("familiar", "balanced", "discover")
+        return {
+            m: _blend_tracks(
+                pool.lib_candidates,
+                pool.disc_candidates,
+                mode=m,
+                count=count,
+                exclude_keys=exclude_keys,
+            )
+            for m in modes
+        }
+
     async def start_radio(
         self,
         username: str,
@@ -666,26 +773,23 @@ class DiscoveryEngine:
             "seed_artist": seed_artist,
             "mood": mood,
         }
-        seed_label = (
-            f"{seed_track.title} Radio"
-            if seed_track
-            else (f"{seed_artist} Radio" if seed_artist else f"{mood or 'Personal'} Radio")
-        )
-        tracks = await self._generate_radio_batch(
+        pool = await self._build_radio_pool(
             username=username,
             password=password,
             seed=seed_dict,
-            mode=mode,
-            exclude_keys=set(),
-            count=count,
+            min_disc_count=max(count, 20),
         )
+        self._store_radio_pool(session_id, pool)
+        mode_tracks = self._build_mode_map(pool, count=count)
+        tracks = mode_tracks[mode]
         served_keys = [normalize_key(t.artist, t.title) for t in tracks]
         await self.db.save_radio_session(session_id, username, seed_dict, mode, served_keys)
         return RadioResponse(
             session_id=session_id,
             mode=mode,
-            seed_label=seed_label,
+            seed_label=pool.seed_label,
             tracks=tracks,
+            mode_tracks=mode_tracks,
         )
 
     async def next_radio(
@@ -695,6 +799,7 @@ class DiscoveryEngine:
         session_id: str,
         mode_override: RadioMode | None,
         count: int,
+        replace: bool = False,
     ) -> RadioResponse:
         session = await self.db.get_radio_session(session_id, username)
         if session is None:
@@ -709,41 +814,69 @@ class DiscoveryEngine:
             )
         mode: RadioMode = mode_override or session["mode"]
         seed = session["seed"]
+        pool = self._radio_pools.get(session_id)
+        now = time.monotonic()
+        if pool is None or (now - pool.created_at) >= _RADIO_POOL_TTL_SEC:
+            pool = await self._build_radio_pool(
+                username=username,
+                password=password,
+                seed=seed,
+                min_disc_count=max(count, 20),
+            )
+            self._store_radio_pool(session_id, pool)
+
+        if replace:
+            mode_tracks = self._build_mode_map(pool, count=max(count, 20))
+            tracks = mode_tracks[mode][:count]
+            new_keys = [normalize_key(t.artist, t.title) for t in tracks]
+            await self.db.save_radio_session(session_id, username, seed, mode, new_keys)
+            return RadioResponse(
+                session_id=session_id,
+                mode=mode,
+                seed_label=pool.seed_label,
+                tracks=tracks,
+                mode_tracks=mode_tracks,
+            )
+
         exclude_keys = set(session["served_keys"])
-        tracks = await self._generate_radio_batch(
-            username=username,
-            password=password,
-            seed=seed,
+        remaining_disc = [
+            t
+            for t in pool.disc_candidates
+            if not t.in_library and normalize_key(t.artist, t.title) not in exclude_keys
+        ]
+        if len(remaining_disc) < count:
+            await self._expand_discovery_pool(
+                username=username,
+                password=password,
+                pool=pool,
+                exclude_keys=exclude_keys,
+                target_extra=count + 10,
+            )
+
+        tracks = _blend_tracks(
+            pool.lib_candidates,
+            pool.disc_candidates,
             mode=mode,
-            exclude_keys=exclude_keys,
             count=count,
+            exclude_keys=exclude_keys,
         )
         new_keys = session["served_keys"] + [normalize_key(t.artist, t.title) for t in tracks]
         await self.db.save_radio_session(session_id, username, seed, mode, new_keys)
-        seed_track = seed.get("seed_track")
-        seed_label = (
-            f"{seed_track['title']} Radio"
-            if seed_track
-            else (
-                f"{seed.get('seed_artist')} Radio" if seed.get("seed_artist") else "Personal Radio"
-            )
-        )
         return RadioResponse(
             session_id=session_id,
             mode=mode,
-            seed_label=seed_label,
+            seed_label=pool.seed_label,
             tracks=tracks,
+            mode_tracks={},
         )
 
-    async def _generate_radio_batch(
+    async def _build_radio_pool(
         self,
         username: str,
         password: str,
         seed: dict[str, Any],
-        mode: RadioMode,
-        exclude_keys: set[str],
-        count: int,
-    ) -> list[TrackDTO]:
+        min_disc_count: int = 20,
+    ) -> _RadioPool:
         profile = await self.get_taste_profile(username, password)
         seed_mood = seed.get("mood")
         seed_track_raw = seed.get("seed_track")
@@ -757,105 +890,195 @@ class DiscoveryEngine:
             else None
         )
 
-        # Exclude the seed itself on first page
-        local_exclude = set(exclude_keys)
+        seed_exclude: set[str] = set()
         if seed_artist and seed_title:
-            local_exclude.add(normalize_key(seed_artist, seed_title))
+            seed_exclude.add(normalize_key(seed_artist, seed_title))
+
+        # Wave 1: run Navidrome Maestro similarity + initial catalog queries concurrently
+        maestro_task = (
+            self.navidrome.get_similar_songs2(username, password, str(seed_nav_id), count=30)
+            if seed_nav_id
+            else None
+        )
+        radio_task = (
+            self.catalog.get_track_radio(
+                seed_artist, seed_title, limit=25, reason=f"Radio from {seed_title}"
+            )
+            if seed_artist and seed_title
+            else None
+        )
+        seed_top_task = (
+            self.catalog.get_artist_top_tracks(
+                seed_artist, limit=10, reason=f"More from {seed_artist}"
+            )
+            if seed_artist
+            else None
+        )
+        anchor_artists = (
+            [seed_artist]
+            if seed_artist
+            else (
+                (
+                    profile.vibe_artists.get(seed_mood)
+                    if seed_mood and seed_mood not in ("All", "Discover")
+                    else None
+                )
+                or profile.top_artists
+            )[:3]
+        )
+        related_tasks = [
+            self.catalog.get_related_artists(artist, limit=6) for artist in anchor_artists
+        ]
+
+        async def _empty_songs() -> list[dict[str, Any]]:
+            return []
+
+        async def _empty_tracks() -> list[TrackDTO]:
+            return []
+
+        maestro_res, radio_res, seed_top_res, *related_results = await asyncio.gather(
+            maestro_task or _empty_songs(),
+            radio_task or _empty_tracks(),
+            seed_top_task or _empty_tracks(),
+            *related_tasks,
+            return_exceptions=True,
+        )
 
         # 1. Library candidates (vibe playlist / Maestro getSimilarSongs2 / library favorites)
         lib_candidates: list[TrackDTO] = []
         if seed_mood and seed_mood not in ("All", "Discover"):
             lib_candidates.extend(profile.vibe_tracks.get(seed_mood, []))
-        if seed_nav_id:
-            maestro_songs = await self.navidrome.get_similar_songs2(
-                username, password, str(seed_nav_id), count=25
-            )
+        if not isinstance(maestro_res, BaseException):
             lib_candidates.extend(
                 [
                     self.navidrome.song_to_dto(s, reason="Similar sound via Maestro")
-                    for s in maestro_songs
+                    for s in maestro_res
                 ]
             )
         lib_candidates.extend(profile.starred_tracks + profile.random_pool)
-        lib_candidates = _dedupe_tracks(lib_candidates, exclude_keys=local_exclude)
+        lib_candidates = _dedupe_tracks(lib_candidates, exclude_keys=seed_exclude)
 
-        # 2. Discovery candidates (Deezer track radio + related artists)
+        # 2. Discovery candidates from Wave 1 + related artists Wave 2
         disc_raw: list[TrackDTO] = []
-        tasks = []
-        if seed_artist and seed_title:
-            tasks.append(
-                self.catalog.get_track_radio(
-                    seed_artist, seed_title, limit=20, reason=f"Radio from {seed_title}"
-                )
-            )
-        if seed_artist:
-            tasks.append(
-                self.catalog.get_artist_top_tracks(
-                    seed_artist, limit=8, reason=f"More from {seed_artist}"
-                )
-            )
-            related = await self.catalog.get_related_artists(seed_artist, limit=4)
-            for rel in related[:3]:
-                tasks.append(
-                    self.catalog.get_artist_top_tracks(
-                        rel.name, limit=5, reason=f"Similar to {seed_artist}"
-                    )
-                )
-        else:
-            radio_artists = (
-                profile.vibe_artists.get(seed_mood)
-                if seed_mood and seed_mood not in ("All", "Discover")
-                else None
-            ) or profile.top_artists
-            for artist in radio_artists[:4]:
-                tasks.append(
-                    self.catalog.get_artist_top_tracks(
-                        artist,
-                        limit=5,
-                        reason=f"{seed_mood} radio · {artist}"
-                        if seed_mood and seed_mood not in ("All", "Discover")
-                        else f"Because you listen to {artist}",
-                    )
-                )
+        if not isinstance(radio_res, BaseException):
+            disc_raw.extend(radio_res)
+        if not isinstance(seed_top_res, BaseException):
+            disc_raw.extend(seed_top_res)
 
-        if tasks:
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-            for r in results:
-                if not isinstance(r, BaseException):
-                    disc_raw.extend(r)
+        seen_rel: set[str] = set()
+        wave2_tasks = []
+        for rel_res in related_results:
+            if isinstance(rel_res, BaseException):
+                continue
+            for rel in rel_res:
+                rel_key = rel.name.strip().lower()
+                if not rel_key or rel_key in seen_rel:
+                    continue
+                seen_rel.add(rel_key)
+                reason = (
+                    f"Similar to {seed_artist}"
+                    if seed_artist
+                    else f"Similar to {rel.seed_artist or 'your library'}"
+                )
+                wave2_tasks.append(
+                    self.catalog.get_artist_top_tracks(rel.name, limit=6, reason=reason)
+                )
+                if len(wave2_tasks) >= 6:
+                    break
+            if len(wave2_tasks) >= 6:
+                break
+
+        if wave2_tasks:
+            wave2_results = await asyncio.gather(*wave2_tasks, return_exceptions=True)
+            for res in wave2_results:
+                if not isinstance(res, BaseException):
+                    disc_raw.extend(res)
 
         disc_candidates = _dedupe_tracks(
-            disc_raw, exclude_keys=local_exclude, library_keys=profile.library_keys
+            disc_raw, exclude_keys=seed_exclude, library_keys=profile.library_keys
         )
-        await self.db.upsert_discovery_tracks(disc_candidates)
 
-        # Mix ratio by mode (Discover mood pushes heavily toward external discovery)
-        ratio_map: dict[RadioMode, float] = {
-            "familiar": 0.75,
-            "balanced": 0.45,
-            "discover": 0.15,
-        }
-        lib_ratio = 0.10 if seed_mood == "Discover" else ratio_map[mode]
-        target_lib = int(round(count * lib_ratio))
-        target_disc = count - target_lib
+        pool = _RadioPool(
+            created_at=time.monotonic(),
+            username=username,
+            seed_label=self._seed_label(seed),
+            seed=seed,
+            lib_candidates=lib_candidates,
+            disc_candidates=disc_candidates,
+            library_keys=set(profile.library_keys),
+        )
 
-        chosen_lib = lib_candidates[:target_lib]
-        chosen_disc = disc_candidates[:target_disc]
-
-        # Backfill if either side came up short
-        if len(chosen_disc) < target_disc:
-            chosen_lib.extend(
-                lib_candidates[target_lib : target_lib + (target_disc - len(chosen_disc))]
+        if len(pool.disc_candidates) < min_disc_count:
+            await self._expand_discovery_pool(
+                username=username,
+                password=password,
+                pool=pool,
+                exclude_keys=seed_exclude,
+                target_extra=min_disc_count - len(pool.disc_candidates),
             )
-        if len(chosen_lib) < target_lib:
-            chosen_disc.extend(
-                disc_candidates[target_disc : target_disc + (target_lib - len(chosen_lib))]
+        elif pool.disc_candidates:
+            await self.db.upsert_discovery_tracks(pool.disc_candidates)
+
+        return pool
+
+    async def _expand_discovery_pool(
+        self,
+        username: str,
+        password: str,
+        pool: _RadioPool,
+        exclude_keys: set[str],
+        target_extra: int,
+    ) -> None:
+        if target_extra <= 0:
+            if pool.disc_candidates:
+                await self.db.upsert_discovery_tracks(pool.disc_candidates)
+            return
+        profile = await self.get_taste_profile(username, password)
+        pool.library_keys.update(profile.library_keys)
+
+        rel_results = await asyncio.gather(
+            *[self.catalog.get_related_artists(a, limit=5) for a in profile.top_artists[:4]],
+            return_exceptions=True,
+        )
+        top_tasks = []
+        seen_names: set[str] = set()
+        for rel_list in rel_results:
+            if isinstance(rel_list, BaseException):
+                continue
+            for rel in rel_list:
+                low = rel.name.strip().lower()
+                if low and low not in seen_names:
+                    seen_names.add(low)
+                    top_tasks.append(
+                        self.catalog.get_artist_top_tracks(
+                            rel.name, limit=6, reason="Fresh discovery pick"
+                        )
+                    )
+                if len(top_tasks) >= 6:
+                    break
+            if len(top_tasks) >= 6:
+                break
+
+        for artist in profile.top_artists[:4]:
+            top_tasks.append(
+                self.catalog.get_artist_top_tracks(
+                    artist, limit=6, reason=f"Because you listen to {artist}"
+                )
             )
 
-        blended: list[TrackDTO] = []
-        for i in range(max(len(chosen_lib), len(chosen_disc))):
-            if i < len(chosen_lib):
-                blended.append(chosen_lib[i])
-            if i < len(chosen_disc):
-                blended.append(chosen_disc[i])
-        return blended[:count]
+        extra_raw: list[TrackDTO] = []
+        if top_tasks:
+            top_results = await asyncio.gather(*top_tasks, return_exceptions=True)
+            for res in top_results:
+                if not isinstance(res, BaseException):
+                    extra_raw.extend(res)
+
+        existing_keys = {normalize_key(t.artist, t.title) for t in pool.disc_candidates}
+        new_tracks = _dedupe_tracks(
+            extra_raw,
+            exclude_keys=exclude_keys | existing_keys,
+            library_keys=pool.library_keys,
+        )
+        pool.disc_candidates.extend(new_tracks)
+        if pool.disc_candidates:
+            await self.db.upsert_discovery_tracks(pool.disc_candidates)

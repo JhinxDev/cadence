@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+import unicodedata
 from typing import Any
 
 import httpx
@@ -38,10 +39,13 @@ def make_ext_id(provider: str, raw_id: str | int) -> str:
 
 
 def normalize_key(artist: str, title: str) -> str:
-    """Normalize artist + title for duplicate & library matching."""
+    """Normalize artist + title for accent-insensitive duplicate & library matching."""
 
     def clean(value: str) -> str:
-        lower = value.lower()
+        ascii_folded = (
+            unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+        )
+        lower = clean_display_title(ascii_folded).lower()
         lower = re.sub(r"\s*\((?:feat\.|ft\.|with|official|audio|video|remix)[^)]*\)", "", lower)
         lower = re.sub(r"\s*\[[^\]]*\]", "", lower)
         lower = re.sub(r"[^a-z0-9]+", " ", lower)

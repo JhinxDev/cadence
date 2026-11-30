@@ -39,7 +39,10 @@ public final class AppState {
     private var lastHomeRefreshAt: [String: Date] = [:]
     private var lastLibraryRefreshAt: Date?
     private var isRefreshingSession: Bool = false
+    private var radioModeCache: [String: [RadioMode: [Track]]] = [:]
+    private var radioSessionOrder: [String] = []
 
+    public var isSwitchingRadioMode: Bool = false
     public var savingTrackIds: Set<String> = []
     public var activeToast: String?
     public var isNowPlayingPresented: Bool = false
@@ -158,7 +161,7 @@ public final class AppState {
         account = DemoCatalog.demoAccount
         capabilities = ServerCapabilities(
             service: "cadence",
-            version: "0.1.5",
+            version: "0.1.6",
             discoveryEnabled: true,
             fullDiscoveryStreaming: true,
             saveToLibraryEnabled: true,
@@ -232,6 +235,8 @@ public final class AppState {
         lastHomeRefreshAt = [:]
         lastLibraryRefreshAt = nil
         lastCacheSavedAt = nil
+        radioModeCache = [:]
+        radioSessionOrder = []
         playlists = []
         albums = []
         artists = []
@@ -402,6 +407,7 @@ public final class AppState {
             player.play(tracks: resolvedTracks, startAt: 0, contextTitle: playlistTitle)
             if resolvedTracks.count <= 5, capabilities.discoveryEnabled, account?.bearerToken != nil, let account {
                 if let batch = try? await apiClient.startRadio(account: account, seedTrack: seed, mode: targetMode) {
+                    cacheRadioBatch(batch)
                     if player.queue.currentTrack?.id == seed.id {
                         player.queue.attachRadio(
                             sessionId: batch.sessionId,
@@ -493,6 +499,7 @@ public final class AppState {
         }
         player.play(tracks: [track], startAt: 0, radioSessionId: nil, radioMode: activeMode, contextTitle: mixTitle)
         if let batch = try? await apiClient.startRadio(account: account, seedTrack: track, mode: activeMode) {
+            cacheRadioBatch(batch)
             if player.queue.currentTrack?.id == track.id {
                 player.queue.attachRadio(
                     sessionId: batch.sessionId,
@@ -531,6 +538,7 @@ public final class AppState {
         let targetMood = mood == "Discover" ? nil : mood
         if let batch = try? await apiClient.startRadio(account: account, seedTrack: nil, seedArtist: nil, mood: targetMood, mode: activeMode),
            !batch.tracks.isEmpty {
+            cacheRadioBatch(batch)
             player.play(tracks: batch.tracks, startAt: 0, radioSessionId: batch.sessionId, radioMode: batch.mode, contextTitle: radioTitle)
             return
         }
@@ -554,7 +562,32 @@ public final class AppState {
             return
         }
         if let batch = try? await apiClient.startRadio(account: account, seedTrack: nil, seedArtist: artistName, mode: activeMode) {
+            cacheRadioBatch(batch)
             player.play(tracks: batch.tracks, startAt: 0, radioSessionId: batch.sessionId, radioMode: batch.mode, contextTitle: radioTitle)
+        }
+    }
+
+    public func cachedRadioTracks(for mode: RadioMode) -> [Track]? {
+        guard let sessionId = player.queue.radioSessionId else { return nil }
+        return radioModeCache[sessionId]?[mode]
+    }
+
+    private func cacheRadioBatch(_ batch: RadioBatch) {
+        var entry = radioModeCache[batch.sessionId] ?? [:]
+        entry[batch.mode] = batch.tracks
+        if let allModes = batch.modeTracks {
+            for mode in RadioMode.allCases {
+                if let list = allModes[mode.rawValue] {
+                    entry[mode] = list
+                }
+            }
+        }
+        radioModeCache[batch.sessionId] = entry
+        radioSessionOrder.removeAll { $0 == batch.sessionId }
+        radioSessionOrder.append(batch.sessionId)
+        while radioSessionOrder.count > 6 {
+            let evicted = radioSessionOrder.removeFirst()
+            radioModeCache.removeValue(forKey: evicted)
         }
     }
 
@@ -562,19 +595,63 @@ public final class AppState {
         preferredRadioMode = mode
         guard let account else { return }
         if account.isDemo {
-            player.queue.replaceUpcoming(with: DemoCatalog.discoveryTracks.shuffled(), mode: mode)
+            let pool: [Track]
+            switch mode {
+            case .discover:
+                pool = DemoCatalog.discoveryTracks
+            case .balanced:
+                pool = zip(DemoCatalog.libraryTracks, DemoCatalog.discoveryTracks).flatMap { [$0, $1] }
+            case .familiar:
+                pool = DemoCatalog.libraryTracks + Array(DemoCatalog.discoveryTracks.prefix(1))
+            }
+            player.queue.replaceUpcoming(with: pool, mode: mode)
             return
         }
-        guard let sessionId = player.queue.radioSessionId,
-              let batch = try? await apiClient.nextRadio(account: account, sessionId: sessionId, mode: mode) else {
+        guard let sessionId = player.queue.radioSessionId else {
             if let cur = player.queue.currentTrack {
                 await playTrackAndStartRadio(cur, mode: mode, contextTitle: player.queue.contextTitle)
             }
             return
         }
-        player.queue.replaceUpcoming(with: batch.tracks, mode: mode)
-        player.prefetchUpcoming(limit: 3)
-        persistPlaybackSession()
+
+        if let cached = radioModeCache[sessionId]?[mode], !cached.isEmpty {
+            player.queue.replaceUpcoming(with: cached, mode: mode)
+            player.prefetchUpcoming(limit: 3)
+            persistPlaybackSession()
+            Task {
+                if let batch = try? await apiClient.nextRadio(
+                    account: account,
+                    sessionId: sessionId,
+                    mode: mode,
+                    replace: true
+                ) {
+                    cacheRadioBatch(batch)
+                }
+            }
+            return
+        }
+
+        player.queue.radioMode = mode
+        isSwitchingRadioMode = true
+        defer { isSwitchingRadioMode = false }
+
+        guard let batch = try? await apiClient.nextRadio(
+            account: account,
+            sessionId: sessionId,
+            mode: mode,
+            replace: true
+        ) else {
+            if let cur = player.queue.currentTrack {
+                await playTrackAndStartRadio(cur, mode: mode, contextTitle: player.queue.contextTitle)
+            }
+            return
+        }
+        cacheRadioBatch(batch)
+        if player.queue.radioMode == mode {
+            player.queue.replaceUpcoming(with: batch.tracks, mode: mode)
+            player.prefetchUpcoming(limit: 3)
+            persistPlaybackSession()
+        }
     }
 
     public func appendMoreRadio() async {
@@ -582,6 +659,7 @@ public final class AppState {
         if account.isDemo { return }
         if let sessionId = player.queue.radioSessionId,
            let batch = try? await apiClient.nextRadio(account: account, sessionId: sessionId, mode: player.queue.radioMode) {
+            cacheRadioBatch(batch)
             player.queue.appendRadioTracks(batch.tracks)
             player.prefetchUpcoming(limit: 3)
             persistPlaybackSession()
@@ -589,6 +667,7 @@ public final class AppState {
         }
         if let seed = player.queue.currentTrack,
            let batch = try? await apiClient.startRadio(account: account, seedTrack: seed, mode: player.queue.radioMode) {
+            cacheRadioBatch(batch)
             player.queue.attachRadio(sessionId: batch.sessionId, mode: batch.mode, upcomingTracks: batch.tracks)
             player.prefetchUpcoming(limit: 3)
             persistPlaybackSession()

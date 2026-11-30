@@ -134,17 +134,19 @@ public final class CadenceAPIClient: Sendable {
     public func nextRadio(
         account: UserAccount,
         sessionId: String,
-        mode: RadioMode? = nil
+        mode: RadioMode? = nil,
+        replace: Bool = false
     ) async throws -> RadioBatch {
         struct Payload: Encodable {
             let session_id: String
             let mode: RadioMode?
             let count: Int
+            let replace: Bool
         }
         return try await post(
             account: account,
             path: "/api/v1/radio/next",
-            body: Payload(session_id: sessionId, mode: mode, count: 15)
+            body: Payload(session_id: sessionId, mode: mode, count: 15, replace: replace)
         )
     }
 

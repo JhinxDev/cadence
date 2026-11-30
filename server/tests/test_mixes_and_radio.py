@@ -139,3 +139,81 @@ def test_home_feed_cache_refresh_and_invalidation(
     r4 = test_client.get("/api/v1/home?mood=Chill", headers=headers)
     assert r4.status_code == 200
     assert starred_calls == 3
+
+
+def test_radio_ratios_discover_100pct_and_cached_mode_switch(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    headers = _auth_headers(test_client)
+    nav = test_client.app.state.navidrome  # type: ignore[attr-defined]
+    cat = test_client.app.state.catalog  # type: ignore[attr-defined]
+    engine = test_client.app.state.engine  # type: ignore[attr-defined]
+
+    # Add an UNSTARRED library song matching external "A fleur de toi" (accent-folded dedupe check!)
+    nav.library_songs.append(
+        {
+            "id": "lib-5",
+            "title": "A fleur de toi",
+            "artist": "Vitaa",
+            "album": "A fleur de toi",
+            "duration": 235,
+            "genre": "R&B",
+        }
+    )
+    engine.invalidate_user("tester")
+
+    catalog_calls = 0
+    orig_get_artist_top = cat.get_artist_top_tracks
+
+    async def tracked_top_tracks(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal catalog_calls
+        catalog_calls += 1
+        return await orig_get_artist_top(*args, **kwargs)
+
+    monkeypatch.setattr(cat, "get_artist_top_tracks", tracked_top_tracks)
+
+    start = test_client.post(
+        "/api/v1/radio/start",
+        headers=headers,
+        json={"mode": "balanced", "count": 6},
+    )
+    assert start.status_code == 200
+    sdata = start.json()
+    assert set(sdata["mode_tracks"].keys()) == {"familiar", "balanced", "discover"}
+
+    # Discover must be 100% discovery tracks and exclude accent-matched "À fleur de toi"
+    discover_tracks = sdata["mode_tracks"]["discover"]
+    assert len(discover_tracks) >= 4
+    assert all(not t["in_library"] and t["source"] == "discovery" for t in discover_tracks)
+    assert all(t["id"] != "ext:deezer:2002" for t in discover_tracks)
+
+    # Balanced splits library and discovery tracks ~50/50
+    balanced_tracks = sdata["mode_tracks"]["balanced"]
+    bal_lib = sum(1 for t in balanced_tracks if t["in_library"])
+    bal_disc = sum(1 for t in balanced_tracks if not t["in_library"])
+    assert bal_lib >= 2
+    assert bal_disc >= 2
+
+    # Familiar weights heavily (~80%) toward library tracks
+    familiar_tracks = sdata["mode_tracks"]["familiar"]
+    fam_lib = sum(1 for t in familiar_tracks if t["in_library"])
+    assert fam_lib > bal_lib or fam_lib >= 4
+
+    # Switching Balanced -> Discover via replace=True reuses cached radio pool (0 catalog calls!)
+    calls_before_switch = catalog_calls
+    switched = test_client.post(
+        "/api/v1/radio/next",
+        headers=headers,
+        json={
+            "session_id": sdata["session_id"],
+            "mode": "discover",
+            "count": 6,
+            "replace": True,
+        },
+    )
+    assert switched.status_code == 200
+    sw_data = switched.json()
+    assert catalog_calls == calls_before_switch
+    assert sw_data["mode"] == "discover"
+    assert len(sw_data["tracks"]) >= 4
+    assert all(not t["in_library"] and t["source"] == "discovery" for t in sw_data["tracks"])

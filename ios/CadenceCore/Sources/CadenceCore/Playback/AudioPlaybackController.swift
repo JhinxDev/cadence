@@ -11,6 +11,59 @@ import MediaPlayer
 import UIKit
 #endif
 
+public enum AudioRouteChangeKind: Sendable, Equatable {
+    case oldDeviceUnavailable
+    case newDeviceAvailable
+    case override
+    case categoryChange
+    case noSuitableRouteForCategory
+    case other
+
+    #if os(iOS)
+    init(avReason: AVAudioSession.RouteChangeReason) {
+        switch avReason {
+        case .oldDeviceUnavailable: self = .oldDeviceUnavailable
+        case .newDeviceAvailable: self = .newDeviceAvailable
+        case .override: self = .override
+        case .categoryChange: self = .categoryChange
+        case .noSuitableRouteForCategory: self = .noSuitableRouteForCategory
+        default: self = .other
+        }
+    }
+    #endif
+}
+
+public enum AudioRoutePolicy {
+    public static let externalOutputPortTypes: Set<String> = [
+        "BluetoothA2DPOutput",
+        "BluetoothHFP",
+        "BluetoothLE",
+        "Headphones",
+        "CarAudio",
+        "USBAudio",
+        "AirPlay",
+        "HDMIOutput",
+        "HDMI",
+        "LineOut",
+    ]
+
+    public static func shouldPause(
+        reason: AudioRouteChangeKind,
+        previousOutputs: [String],
+        currentOutputs: [String]
+    ) -> Bool {
+        if reason == .oldDeviceUnavailable || reason == .noSuitableRouteForCategory {
+            return true
+        }
+        guard reason != .override else {
+            return false
+        }
+        let hadExternal = previousOutputs.contains { externalOutputPortTypes.contains($0) }
+        let hasExternal = currentOutputs.contains { externalOutputPortTypes.contains($0) }
+        return hadExternal && !hasExternal
+    }
+}
+
 @MainActor
 @Observable
 public final class AudioPlaybackController {
@@ -216,6 +269,7 @@ public final class AudioPlaybackController {
         #endif
         pausedAt = Date()
         isPlaying = false
+        isBuffering = false
         updateNowPlayingInfo()
         notifyPersistSession(force: true)
     }
@@ -498,20 +552,27 @@ public final class AudioPlaybackController {
         if let routeChangeObserver { NotificationCenter.default.removeObserver(routeChangeObserver) }
         routeChangeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
-            object: session,
+            object: nil,
             queue: .main
         ) { [weak self] notification in
-            guard
-                let info = notification.userInfo,
-                let rawReason = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
-                let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason)
-            else { return }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if reason == .oldDeviceUnavailable {
+            let info = notification.userInfo
+            let rawReason = info?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            let prevRoute = info?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+            let previousOutputs = prevRoute?.outputs.map(\.portType.rawValue) ?? []
+            MainActor.assumeIsolated {
+                guard let self,
+                      let rawReason,
+                      let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason) else {
+                    return
+                }
+                let currentOutputs = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue)
+                let kind = AudioRouteChangeKind(avReason: reason)
+                if AudioRoutePolicy.shouldPause(
+                    reason: kind,
+                    previousOutputs: previousOutputs,
+                    currentOutputs: currentOutputs
+                ), (self.isPlaying || self.player?.timeControlStatus != .paused) {
                     self.pause()
-                } else if reason == .newDeviceAvailable, self.isPlaying {
-                    self.resume()
                 }
             }
         }

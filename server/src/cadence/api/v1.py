@@ -189,6 +189,7 @@ async def next_radio(
         session_id=payload.session_id,
         mode_override=payload.mode,
         count=payload.count,
+        replace=payload.replace,
     )
     _schedule_provider_prefetch(
         _get_provider(request),

@@ -80,20 +80,37 @@ async def build_taste_profile(
     newest_task = navidrome.get_album_list(username, password, "newest", size=14)
     playlists_task = navidrome.get_playlists(username, password)
     random_task = navidrome.get_random_songs(username, password, size=60)
+    all_songs_task = navidrome.get_all_library_songs(username, password)
 
-    starred, recent_albs, freq_albs, newest_albs, playlists, random_songs = await asyncio.gather(
+    (
+        starred,
+        recent_albs,
+        freq_albs,
+        newest_albs,
+        playlists,
+        random_songs,
+        all_library_songs,
+    ) = await asyncio.gather(
         starred_task,
         recent_task,
         frequent_task,
         newest_task,
         playlists_task,
         random_task,
+        all_songs_task,
     )
 
     artist_scores: Counter[str] = Counter()
     genre_scores: Counter[str] = Counter()
     library_keys: set[str] = set()
     library_artists_lower: set[str] = set()
+
+    for song in all_library_songs:
+        title = str(song.get("title") or "").strip()
+        artist = str(song.get("artist") or "").strip()
+        if title and artist:
+            library_keys.add(normalize_key(artist, title))
+            library_artists_lower.add(artist.lower())
 
     starred_songs = [
         navidrome.song_to_dto(s, reason="From your Liked songs") for s in starred.get("song", [])

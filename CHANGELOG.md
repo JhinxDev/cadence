@@ -2,6 +2,13 @@
 
 All notable changes to Cadence will be documented in this file.
 
+## [0.1.6] - 2026-11-30
+
+### Fixed & Improved
+- Automatically pause audio immediately on AirPods or Bluetooth disconnect (`AudioRoutePolicy`) even when Automatic Ear Detection is disabled on the headphones or iOS fires non-`oldDeviceUnavailable` route changes.
+- Enforced strict radio mode ratios (`Discover` = 100% new tracks outside your Navidrome library with zero library backfill, `Balanced` = 50/50 library and discovery, `Familiar` = 80/20 library and discovery) backed by accent-insensitive `normalize_key` and full Navidrome song deduplication (`get_all_library_songs`).
+- Eliminated the 1 to 2 second delay when switching between `Familiar`, `Balanced`, and `Discover` by pre-blending all three `mode_tracks` in `/api/v1/radio/start` and `/api/v1/radio/next?replace=true`, caching the backend radio candidate pool, and performing instant `0 ms` optimistic queue swaps on iOS.
+
 ## [0.1.5] - 2026-11-29
 
 ### Added & Improved

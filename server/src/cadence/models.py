@@ -118,6 +118,7 @@ class RadioNextRequest(BaseModel):
     session_id: str
     mode: RadioMode | None = None
     count: int = Field(default=15, ge=5, le=50)
+    replace: bool = False
 
 
 class RadioResponse(BaseModel):
@@ -125,6 +126,7 @@ class RadioResponse(BaseModel):
     mode: RadioMode
     seed_label: str
     tracks: list[TrackDTO]
+    mode_tracks: dict[RadioMode, list[TrackDTO]] = Field(default_factory=dict)
 
 
 class SearchResponse(BaseModel):

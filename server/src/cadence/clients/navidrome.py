@@ -197,6 +197,41 @@ class NavidromeClient:
         )
         return data.get("searchResult3", {})
 
+    async def get_all_library_songs(
+        self,
+        username: str,
+        password: str,
+        page_size: int = 1000,
+        max_songs: int = 5000,
+    ) -> list[dict[str, Any]]:
+        """Page through search3 with an empty query to index owned library tracks."""
+        songs: list[dict[str, Any]] = []
+        offset = 0
+        try:
+            while offset < max_songs:
+                data = await self._call(
+                    "search3.view",
+                    username,
+                    password,
+                    {
+                        "query": "",
+                        "songCount": page_size,
+                        "songOffset": offset,
+                        "albumCount": 0,
+                        "artistCount": 0,
+                    },
+                )
+                batch = data.get("searchResult3", {}).get("song", [])
+                if not batch:
+                    break
+                songs.extend(batch)
+                if len(batch) < page_size:
+                    break
+                offset += page_size
+        except Exception:
+            return songs
+        return songs
+
     async def star(self, username: str, password: str, item_id: str, starred: bool = True) -> None:
         endpoint = "star.view" if starred else "unstar.view"
         await self._call(endpoint, username, password, {"id": item_id})
