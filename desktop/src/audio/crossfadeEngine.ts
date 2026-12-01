@@ -25,10 +25,9 @@ export interface PlayerStatusSnapshot {
 
 interface DeckSlot {
   audio: HTMLAudioElement;
-  source: MediaElementAudioSourceNode | null;
-  gain: GainNode | null;
   trackId: string | null;
   ready: boolean;
+  fadeLevel: number;
 }
 
 export interface CrossfadeControllerCallbacks {
@@ -39,14 +38,13 @@ export interface CrossfadeControllerCallbacks {
   onScrobble: (track: Track, submission: boolean) => void;
   onRequestMoreRadio: () => void;
   onEndedNoNext: () => void;
+  onPlaybackError?: (message: string) => void;
   onControlNext: () => void;
   onControlPrev: () => void;
   onControlToggle: () => void;
 }
 
 export class CrossfadeAudioEngine {
-  private ctx: AudioContext | null = null;
-  private masterGain: GainNode | null = null;
   private deckA: DeckSlot | null = null;
   private deckB: DeckSlot | null = null;
   private activeKey: "a" | "b" = "a";
@@ -58,6 +56,7 @@ export class CrossfadeAudioEngine {
   private activeTrack: Track | null = null;
   private volume = 0.9;
   private crossfadeDuration = 4;
+  private consecutiveErrors = 0;
   private callbacks: CrossfadeControllerCallbacks;
   private isBrowserDom: boolean;
 
@@ -68,10 +67,9 @@ export class CrossfadeAudioEngine {
 
   setVolume(vol: number): void {
     this.volume = Math.min(Math.max(vol, 0), 1);
-    if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setValueAtTime(this.volume, this.ctx.currentTime);
-    } else if (!this.isCrossfading && this.deckA && this.deckB) {
-      this.activeDeck().audio.volume = this.volume;
+    if (this.deckA && this.deckB) {
+      this.applyDeckVolume(this.deckA);
+      this.applyDeckVolume(this.deckB);
     }
   }
 
@@ -91,46 +89,23 @@ export class CrossfadeAudioEngine {
     if (!this.deckB) {
       this.deckB = this.createDeck("b");
     }
-    if (!this.ctx && typeof AudioContext !== "undefined") {
-      try {
-        const ctx = new AudioContext();
-        const master = ctx.createGain();
-        master.gain.value = this.volume;
-        master.connect(ctx.destination);
-        this.ctx = ctx;
-        this.masterGain = master;
-        this.connectDeckWebAudio(this.deckA, ctx, master);
-        this.connectDeckWebAudio(this.deckB, ctx, master);
-      } catch {
-        this.ctx = null;
-        this.masterGain = null;
-      }
-    }
-  }
-
-  private connectDeckWebAudio(slot: DeckSlot, ctx: AudioContext, master: GainNode): void {
-    try {
-      const source = ctx.createMediaElementSource(slot.audio);
-      const gain = ctx.createGain();
-      gain.gain.value = slot === this.deckA ? 1 : 0;
-      source.connect(gain);
-      gain.connect(master);
-      slot.source = source;
-      slot.gain = gain;
-    } catch {
-      slot.source = null;
-      slot.gain = null;
-    }
   }
 
   private createDeck(key: "a" | "b"): DeckSlot {
     const audio = new Audio();
-    audio.crossOrigin = "anonymous";
     audio.preload = "auto";
-    const slot: DeckSlot = { audio, source: null, gain: null, trackId: null, ready: false };
+    const slot: DeckSlot = { audio, trackId: null, ready: false, fadeLevel: key === "a" ? 1 : 0 };
+    audio.volume = slot.fadeLevel * this.volume;
 
     audio.addEventListener("canplay", () => {
       slot.ready = true;
+      if (key === this.activeKey) {
+        this.consecutiveErrors = 0;
+        this.emitStatus();
+      }
+    });
+
+    audio.addEventListener("loadedmetadata", () => {
       if (key === this.activeKey) {
         this.emitStatus();
       }
@@ -144,6 +119,7 @@ export class CrossfadeAudioEngine {
 
     audio.addEventListener("playing", () => {
       if (key === this.activeKey) {
+        this.consecutiveErrors = 0;
         this.emitStatus(false);
       }
     });
@@ -165,21 +141,32 @@ export class CrossfadeAudioEngine {
     });
 
     audio.addEventListener("error", () => {
+      // Clearing src="" triggers a benign error event on reset; ignore unless a track was loaded
+      if (!audio.getAttribute("src") || !slot.trackId) {
+        return;
+      }
       if (key !== this.activeKey) {
-        // Invalid standby prep; reset cleanly
         slot.trackId = null;
         slot.ready = false;
         this.preparingTrackId = null;
         if (this.standbyKey === key) this.standbyKey = null;
         return;
       }
-      const next = this.callbacks.onAdvanceFromAuto();
-      if (next) {
-        void this.playTrack(next);
-      } else {
-        this.emitStatus(false);
-        this.callbacks.onEndedNoNext();
+      const mediaErr = audio.error;
+      this.consecutiveErrors += 1;
+      if (this.consecutiveErrors <= 2) {
+        const next = this.callbacks.onAdvanceFromAuto();
+        if (next) {
+          void this.playTrack(next, 0, true);
+          return;
+        }
       }
+      this.emitStatus(false);
+      this.callbacks.onEndedNoNext();
+      const reason = mediaErr?.message || `Audio error (code ${mediaErr?.code ?? 4})`;
+      this.callbacks.onPlaybackError?.(
+        `Could not play ${this.activeTrack?.title ?? "track"}: ${reason}`
+      );
     });
 
     return slot;
@@ -197,13 +184,22 @@ export class CrossfadeAudioEngine {
     return key === "a" ? (this.deckA as DeckSlot) : (this.deckB as DeckSlot);
   }
 
+  private applyDeckVolume(slot: DeckSlot): void {
+    slot.audio.volume = Math.min(Math.max(slot.fadeLevel * this.volume, 0), 1);
+  }
+
   private setDeckGain(slot: DeckSlot, value: number): void {
-    const g = Math.min(Math.max(value, 0), 1);
-    if (slot.gain && this.ctx) {
-      slot.gain.gain.setValueAtTime(g, this.ctx.currentTime);
-    } else {
-      slot.audio.volume = g * this.volume;
-    }
+    slot.fadeLevel = Math.min(Math.max(value, 0), 1);
+    this.applyDeckVolume(slot);
+  }
+
+  private clearDeck(slot: DeckSlot): void {
+    slot.trackId = null;
+    slot.ready = false;
+    slot.audio.pause();
+    slot.audio.removeAttribute("src");
+    slot.audio.load();
+    this.setDeckGain(slot, 0);
   }
 
   cancelCrossfadeAndStandby(): void {
@@ -214,36 +210,26 @@ export class CrossfadeAudioEngine {
     this.isCrossfading = false;
     this.preparingTrackId = null;
     if (this.deckA && this.deckB) {
-      const inactive = this.deckFor(this.otherKey());
-      inactive.audio.pause();
-      inactive.audio.removeAttribute("src");
-      inactive.audio.load();
-      inactive.trackId = null;
-      inactive.ready = false;
-      this.setDeckGain(inactive, 0);
+      this.clearDeck(this.deckFor(this.otherKey()));
       this.setDeckGain(this.activeDeck(), 1);
     }
     this.standbyKey = null;
   }
 
-  async playTrack(track: Track, startSeconds = 0): Promise<void> {
+  async playTrack(track: Track, startSeconds = 0, preserveErrorStreak = false): Promise<void> {
     this.ensureDecks();
     this.cancelCrossfadeAndStandby();
+    if (!preserveErrorStreak) {
+      this.consecutiveErrors = 0;
+    }
     this.activeTrack = track;
     this.scrobbleSubmittedId = null;
 
     const url = this.callbacks.resolveUrl(track);
     if (!url || !this.deckA || !this.deckB) {
       this.emitStatus(false);
+      this.callbacks.onPlaybackError?.(`No playable audio source for ${track.title}`);
       return;
-    }
-
-    if (this.ctx && this.ctx.state === "suspended") {
-      try {
-        await this.ctx.resume();
-      } catch {
-        // Continue with native audio if suspended
-      }
     }
 
     const active = this.activeDeck();
@@ -254,12 +240,14 @@ export class CrossfadeAudioEngine {
       active.audio.currentTime = startSeconds;
     }
     this.setDeckGain(active, 1);
+    this.emitStatus(true);
 
     try {
       await active.audio.play();
       this.callbacks.onScrobble(track, false);
-    } catch {
-      // Autoplay blocked or transient network hiccup
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Playback blocked";
+      this.callbacks.onPlaybackError?.(`Playback could not start: ${msg}`);
     }
     this.syncMediaSession(track, false);
     this.emitStatus();
@@ -268,15 +256,17 @@ export class CrossfadeAudioEngine {
   async resume(): Promise<void> {
     this.ensureDecks();
     if (!this.deckA) return;
-    if (this.ctx && this.ctx.state === "suspended") {
-      await this.ctx.resume().catch(() => {});
-    }
     const active = this.activeDeck();
-    if (!active.audio.src && this.activeTrack) {
+    if (!active.audio.getAttribute("src") && this.activeTrack) {
       await this.playTrack(this.activeTrack);
       return;
     }
-    await active.audio.play().catch(() => {});
+    try {
+      await active.audio.play();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Unable to resume playback";
+      this.callbacks.onPlaybackError?.(msg);
+    }
     if (this.activeTrack) this.syncMediaSession(this.activeTrack, false);
     this.emitStatus();
   }
@@ -314,7 +304,7 @@ export class CrossfadeAudioEngine {
       isPlaying: false,
       isBuffering: false,
       currentTime,
-      duration,
+      duration: Math.max(0, duration),
       isCrossfading: false,
     });
     this.syncMediaSession(track, true);
@@ -345,9 +335,10 @@ export class CrossfadeAudioEngine {
   private onActiveTimeUpdate(): void {
     const active = this.activeDeck();
     const current = active.audio.currentTime || 0;
-    const dur = Number.isFinite(active.audio.duration) && active.audio.duration > 0
-      ? active.audio.duration
-      : this.activeTrack?.duration_sec ?? 0;
+    const dur =
+      Number.isFinite(active.audio.duration) && active.audio.duration > 0
+        ? active.audio.duration
+        : this.activeTrack?.duration_sec ?? 0;
 
     if (dur > 0) {
       const remaining = dur - current;
@@ -444,24 +435,14 @@ export class CrossfadeAudioEngine {
             window.clearInterval(this.fadeTimer);
             this.fadeTimer = null;
           }
-          outgoing.audio.pause();
-          outgoing.audio.removeAttribute("src");
-          outgoing.audio.load();
-          outgoing.trackId = null;
-          outgoing.ready = false;
-          this.setDeckGain(outgoing, 0);
+          this.clearDeck(outgoing);
           this.setDeckGain(incoming, 1);
           this.isCrossfading = false;
           this.emitStatus();
         }
       }, 33);
     } else {
-      outgoing.audio.pause();
-      outgoing.audio.removeAttribute("src");
-      outgoing.audio.load();
-      outgoing.trackId = null;
-      outgoing.ready = false;
-      this.setDeckGain(outgoing, 0);
+      this.clearDeck(outgoing);
       this.setDeckGain(incoming, 1);
       void incoming.audio.play().catch(() => {});
     }
@@ -486,7 +467,7 @@ export class CrossfadeAudioEngine {
           ? forcedBuffering
           : !active.audio.paused && active.audio.readyState < 3,
       currentTime: Number.isFinite(active.audio.currentTime) ? active.audio.currentTime : 0,
-      duration: Math.max(1, dur),
+      duration: Math.max(0, dur),
       isCrossfading: this.isCrossfading,
     });
   }

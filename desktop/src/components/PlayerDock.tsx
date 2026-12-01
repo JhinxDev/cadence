@@ -12,7 +12,9 @@ import {
   SkipForward,
   Trash2,
   Volume2,
+  VolumeX,
 } from "lucide-react";
+import { useRef } from "react";
 import { useCadence } from "../state/CadenceContext";
 import { Artwork } from "./Artwork";
 import { formatDuration } from "./TrackRow";
@@ -41,6 +43,10 @@ export function PlayerDock() {
   } = useCadence();
 
   const currentTrack = queueSnapshot.tracks[queueSnapshot.currentIndex] ?? null;
+  const lastNonZeroVolumeRef = useRef(0.9);
+  if (settings.volume > 0.02) {
+    lastNonZeroVolumeRef.current = settings.volume;
+  }
   const cachedOffline = currentTrack ? isDownloaded(currentTrack.id) : false;
   const canDelete =
     Boolean(currentTrack?.in_library) &&
@@ -146,7 +152,7 @@ export function PlayerDock() {
             type="button"
             className="play-pill-btn"
             aria-label={playerStatus.isPlaying ? "Pause" : "Play"}
-            disabled={!currentTrack}
+            disabled={!currentTrack && !account}
             onClick={togglePlayPause}
           >
             {playerStatus.isPlaying ? (
@@ -214,11 +220,23 @@ export function PlayerDock() {
           <ListMusic size={17} />
         </button>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 6, width: 112 }}>
-          <Volume2 size={16} color="var(--ink-secondary)" />
+        <div className="volume-control">
+          <button
+            type="button"
+            className="icon-btn volume-mute-btn"
+            aria-label={settings.volume === 0 ? "Unmute" : "Mute"}
+            title={settings.volume === 0 ? "Unmute" : "Mute"}
+            onClick={() =>
+              updateSettings({
+                volume: settings.volume === 0 ? lastNonZeroVolumeRef.current : 0,
+              })
+            }
+          >
+            {settings.volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+          </button>
           <input
             type="range"
-            className="range-slider"
+            className="range-slider volume-slider"
             aria-label="Volume"
             min={0}
             max={1}

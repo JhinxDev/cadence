@@ -2,6 +2,13 @@
 
 All notable changes to Cadence will be documented in this file.
 
+## [0.2.1] - 2026-12-01
+
+### Fixed
+- Fixed Windows audio playback in `CrossfadeAudioEngine` by removing Web Audio `createMediaElementSource` + forced `crossOrigin="anonymous"` (which muted or blocked cross-origin/redirected streams in WebView2), adding deck reset guards against spurious error events, limiting error auto-skipping, and surfacing clear playback error messages.
+- Fixed the clipped bottom-right volume bar in `PlayerDock` (`min-width: 0` on range sliders, dedicated `volume-control` layout with Mute/Unmute button, and responsive grid column bounds) so the volume icon and slider stay crisp inside any window width (`>= 960px`).
+- Fixed an infinite re-fetch loop in `MixDetailView`, `AlbumDetailView`, and `PlaylistDetailView` caused by un-memoized cache getters in `CadenceContext`, and wired the bottom-center Play button to launch the active view or Quick Picks cleanly even when clicked with an empty queue.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added

@@ -41,7 +41,7 @@ export function MixDetailView({ mix }: { mix: MixCard }) {
     return () => {
       active = false;
     };
-  }, [mix.id, selectedMood, getCachedMixTracks, loadMixTracks]);
+  }, [mix.id, selectedMood, loadMixTracks]);
 
   const displayed = tracks.filter((t) => !deletedTrackIds.has(t.id));
 
@@ -156,7 +156,7 @@ export function AlbumDetailView({ album }: { album: AlbumCard }) {
     return () => {
       active = false;
     };
-  }, [album.id, getCachedAlbumTracks, loadAlbumTracks]);
+  }, [album.id, loadAlbumTracks]);
 
   const displayed = tracks.filter((t) => !deletedTrackIds.has(t.id));
 
@@ -261,7 +261,7 @@ export function PlaylistDetailView({ playlist }: { playlist: PlaylistSummary }) 
     return () => {
       active = false;
     };
-  }, [playlist.id, getCachedPlaylistTracks, loadPlaylistTracks]);
+  }, [playlist.id, loadPlaylistTracks]);
 
   const displayed = tracks.filter((t) => !deletedTrackIds.has(t.id));
 

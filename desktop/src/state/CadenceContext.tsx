@@ -233,7 +233,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     isPlaying: false,
     isBuffering: false,
     currentTime: 0,
-    duration: 1,
+    duration: 0,
     isCrossfading: false,
   });
 
@@ -245,6 +245,13 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   settingsRef.current = settings;
   const capabilitiesRef = useRef(capabilities);
   capabilitiesRef.current = capabilities;
+  const playerStatusRef = useRef(playerStatus);
+  playerStatusRef.current = playerStatus;
+  const routeRef = useRef(route);
+  routeRef.current = route;
+  const homeFeedRef = useRef(homeFeed);
+  homeFeedRef.current = homeFeed;
+  const togglePlayPauseRef = useRef<() => void>(() => {});
 
   const mixCacheRef = useRef<Record<string, Track[]>>({});
   const albumCacheRef = useRef<Record<string, Track[]>>({});
@@ -268,12 +275,12 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     try {
       localStorage.setItem(
         STORAGE_KEYS.session,
-        JSON.stringify({ ...snap, currentTime: playerStatus.currentTime })
+        JSON.stringify({ ...snap, currentTime: playerStatusRef.current.currentTime })
       );
     } catch {
       // Ignore storage quota issues
     }
-  }, [playerStatus.currentTime]);
+  }, []);
 
   const appendMoreRadioRef = useRef<() => Promise<void>>(async () => {});
 
@@ -307,6 +314,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
       onEndedNoNext: () => {
         setPlayerStatus((prev) => ({ ...prev, isPlaying: false }));
       },
+      onPlaybackError: (msg) => showToast(msg),
       onControlNext: () => {
         const next = queueRef.current.advance();
         if (next) {
@@ -316,7 +324,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         }
       },
       onControlPrev: () => {
-        if (playerStatus.currentTime > 4) {
+        if (playerStatusRef.current.currentTime > 4) {
           audioEngineRef.current?.seek(0);
           return;
         }
@@ -327,7 +335,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         }
       },
       onControlToggle: () => {
-        audioEngineRef.current?.toggle();
+        togglePlayPauseRef.current();
       },
     });
   }
@@ -564,7 +572,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
       }
       if (!isInput && e.code === "Space" && !isSettingsOpen && !trackPendingDeletion) {
         e.preventDefault();
-        audioEngineRef.current?.toggle();
+        togglePlayPauseRef.current();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -1164,6 +1172,77 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const getCachedMixTracks = useCallback(
+    (mixId: string, mood = selectedMood): Track[] | null => {
+      const list = mixCacheRef.current[`${mixId}|${mood}`];
+      return list ? list.filter((t) => !deletedTrackIds.has(t.id)) : null;
+    },
+    [deletedTrackIds, selectedMood]
+  );
+
+  const getCachedAlbumTracks = useCallback(
+    (albumId: string): Track[] | null => {
+      const list = albumCacheRef.current[albumId];
+      return list ? list.filter((t) => !deletedTrackIds.has(t.id)) : null;
+    },
+    [deletedTrackIds]
+  );
+
+  const getCachedPlaylistTracks = useCallback(
+    (playlistId: string): Track[] | null => {
+      const list = playlistCacheRef.current[playlistId];
+      return list ? list.filter((t) => !deletedTrackIds.has(t.id)) : null;
+    },
+    [deletedTrackIds]
+  );
+
+  const togglePlayPause = useCallback(() => {
+    if (queueRef.current.currentTrack) {
+      audioEngineRef.current?.toggle();
+      return;
+    }
+    const r = routeRef.current;
+    if (r.view === "mix") {
+      const cached = mixCacheRef.current[`${r.mix.id}|${selectedMood}`];
+      if (cached?.length) {
+        playTracks(cached, 0, { contextTitle: r.mix.title });
+      } else {
+        void loadMixTracks(r.mix.id, selectedMood).then((list) => {
+          if (list.length) playTracks(list, 0, { contextTitle: r.mix.title });
+        });
+      }
+      return;
+    }
+    if (r.view === "album") {
+      const cached = albumCacheRef.current[r.album.id];
+      if (cached?.length) {
+        playTracks(cached, 0, { contextTitle: r.album.title });
+      } else {
+        void loadAlbumTracks(r.album.id).then((list) => {
+          if (list.length) playTracks(list, 0, { contextTitle: r.album.title });
+        });
+      }
+      return;
+    }
+    if (r.view === "playlist") {
+      const cached = playlistCacheRef.current[r.playlist.id];
+      if (cached?.length) {
+        playTracks(cached, 0, { contextTitle: r.playlist.name });
+      } else {
+        void loadPlaylistTracks(r.playlist.id).then((list) => {
+          if (list.length) playTracks(list, 0, { contextTitle: r.playlist.name });
+        });
+      }
+      return;
+    }
+    if (homeFeedRef.current?.quick_picks?.length) {
+      playTracks(homeFeedRef.current.quick_picks, 0, { contextTitle: "Quick Picks" });
+      return;
+    }
+    void playMoodMix(selectedMood);
+  }, [loadAlbumTracks, loadMixTracks, loadPlaylistTracks, playMoodMix, playTracks, selectedMood]);
+  togglePlayPauseRef.current = togglePlayPause;
+
   const visibleMoods = ["All", ...(settings.enabledMoods.length ? settings.enabledMoods : DEFAULT_SETTINGS.enabledMoods)];
 
   return (
@@ -1215,7 +1294,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         playArtistRadio,
         playMoodMix,
         switchRadioMode,
-        togglePlayPause: () => audioEngineRef.current?.toggle(),
+        togglePlayPause,
         nextTrack: () => {
           const next = queueRef.current.advance();
           if (next) {
@@ -1227,7 +1306,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
           }
         },
         prevTrack: () => {
-          if (playerStatus.currentTime > 4) {
+          if (playerStatusRef.current.currentTime > 4) {
             audioEngineRef.current?.seek(0);
             return;
           }
@@ -1262,20 +1341,11 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         isDownloaded: (trackId) => cachedIdsRef.current.has(trackId),
         removeTrackFromPlaylist,
         loadMixTracks,
-        getCachedMixTracks: (mixId, mood = selectedMood) => {
-          const list = mixCacheRef.current[`${mixId}|${mood}`];
-          return list ? list.filter((t) => !deletedTrackIds.has(t.id)) : null;
-        },
+        getCachedMixTracks,
         loadAlbumTracks,
-        getCachedAlbumTracks: (albumId) => {
-          const list = albumCacheRef.current[albumId];
-          return list ? list.filter((t) => !deletedTrackIds.has(t.id)) : null;
-        },
+        getCachedAlbumTracks,
         loadPlaylistTracks,
-        getCachedPlaylistTracks: (playlistId) => {
-          const list = playlistCacheRef.current[playlistId];
-          return list ? list.filter((t) => !deletedTrackIds.has(t.id)) : null;
-        },
+        getCachedPlaylistTracks,
         fetchLyricsForTrack,
         getCachedRadioTracks: (mode) => {
           const sid = queueRef.current.radioSessionId;

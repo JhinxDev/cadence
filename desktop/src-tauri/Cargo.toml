@@ -1,6 +1,6 @@
 [package]
 name = "cadence-desktop"
-version = "0.2.0"
+version = "0.2.1"
 description = "Self-hosted YouTube Music style Windows client for Navidrome & Cadence"
 authors = ["Yassine Barhoumi"]
 license = "MIT"
