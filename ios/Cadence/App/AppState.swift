@@ -795,7 +795,8 @@ public final class AppState {
             mixDetailCache[key] = demo
             return demo.filter { !deletedTrackIds.contains($0.id) }
         }
-        if let fetched = try? await apiClient.fetchMix(account: account, mixId: mixId, mood: mood).tracks {
+        if let detail = try? await apiClient.fetchMix(account: account, mixId: mixId, mood: mood ?? "All") {
+            let fetched = detail.tracks
             mixDetailCache[key] = fetched
             return fetched.filter { !deletedTrackIds.contains($0.id) }
         }
@@ -849,7 +850,7 @@ public final class AppState {
         if !account.isDemo {
             do {
                 let res = try await apiClient.deleteTrack(account: account, trackId: track.id)
-                deletedTrackIds.insert(res.deletedId)
+                deletedTrackIds.insert(res.trackId)
             } catch {
                 showToast(error.localizedDescription)
                 return
@@ -904,8 +905,7 @@ public final class AppState {
                     name: current.name,
                     songCount: max(0, current.songCount - 1),
                     durationSec: max(0, current.durationSec - track.durationSec),
-                    artworkURL: current.artworkURL,
-                    comment: current.comment
+                    artworkURL: current.artworkURL
                 )
             }
             showToast("Removed \(track.title) from playlist")
