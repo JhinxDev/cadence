@@ -289,7 +289,7 @@ final class CadenceCoreTests: XCTestCase {
         let t2 = Track(id: "t2", title: "Two", artist: "Artist", album: "Album", durationSec: 120)
         let t3 = Track(id: "t3", title: "Three", artist: "Artist", album: "Album", durationSec: 120)
 
-        let engine = QueueEngine()
+        var engine = QueueEngine()
         engine.load(tracks: [t1, t2, t3], startAt: 2)
         XCTAssertEqual(engine.currentTrack?.id, "t3")
 
