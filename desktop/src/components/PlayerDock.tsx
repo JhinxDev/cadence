@@ -1,0 +1,233 @@
+import {
+  Heart,
+  ListMusic,
+  Pause,
+  Play,
+  PlusCircle,
+  Radio,
+  Repeat,
+  Repeat1,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Trash2,
+  Volume2,
+} from "lucide-react";
+import { useCadence } from "../state/CadenceContext";
+import { Artwork } from "./Artwork";
+import { formatDuration } from "./TrackRow";
+
+export function PlayerDock() {
+  const {
+    queueSnapshot,
+    playerStatus,
+    settings,
+    capabilities,
+    account,
+    isDrawerOpen,
+    setIsDrawerOpen,
+    togglePlayPause,
+    nextTrack,
+    prevTrack,
+    seekTo,
+    toggleShuffle,
+    cycleRepeat,
+    saveToLibrary,
+    toggleStar,
+    playTrackAndStartRadio,
+    requestDeleteFromNavidrome,
+    updateSettings,
+    isDownloaded,
+  } = useCadence();
+
+  const currentTrack = queueSnapshot.tracks[queueSnapshot.currentIndex] ?? null;
+  const cachedOffline = currentTrack ? isDownloaded(currentTrack.id) : false;
+  const canDelete =
+    Boolean(currentTrack?.in_library) &&
+    (capabilities.save_to_library_enabled || account?.isDemo === true);
+
+  return (
+    <footer className="player-dock" aria-label="Playback controls">
+      <div className="dock-left">
+        {currentTrack ? (
+          <>
+            <button
+              type="button"
+              className="dock-track-btn"
+              onClick={() => setIsDrawerOpen(!isDrawerOpen)}
+              title="Open queue, lyrics, and radio tuner"
+            >
+              <Artwork src={currentTrack.artwork_url} alt={currentTrack.title} size={48} radius={8} />
+              <div className="track-row-text">
+                <div className="track-row-title-line">
+                  <span className="track-row-title">{currentTrack.title}</span>
+                  {!currentTrack.in_library && <span className="badge badge-new">NEW</span>}
+                  {cachedOffline && <span className="badge badge-offline">OFFLINE</span>}
+                </div>
+                <div className="track-row-sub">
+                  {currentTrack.artist}
+                  {queueSnapshot.contextTitle ? ` · ${queueSnapshot.contextTitle}` : ""}
+                </div>
+              </div>
+            </button>
+
+            {!currentTrack.in_library && capabilities.save_to_library_enabled && (
+              <button
+                type="button"
+                className="icon-btn"
+                title="Save permanently to Navidrome"
+                aria-label="Save permanently to Navidrome"
+                onClick={() => void saveToLibrary(currentTrack, false)}
+              >
+                <PlusCircle size={17} />
+              </button>
+            )}
+
+            <button
+              type="button"
+              className={`icon-btn${currentTrack.is_starred ? " active" : ""}`}
+              title={currentTrack.is_starred ? "Remove like" : "Like song"}
+              aria-label="Like current song"
+              onClick={() => void toggleStar(currentTrack)}
+            >
+              <Heart size={16} fill={currentTrack.is_starred ? "currentColor" : "none"} />
+            </button>
+
+            <button
+              type="button"
+              className="icon-btn"
+              title="Start Mix from this song"
+              aria-label="Start Mix from current song"
+              onClick={() => void playTrackAndStartRadio(currentTrack)}
+            >
+              <Radio size={16} />
+            </button>
+
+            {canDelete && (
+              <button
+                type="button"
+                className="icon-btn"
+                title="Delete from Navidrome"
+                aria-label="Delete current song from Navidrome"
+                onClick={() => requestDeleteFromNavidrome(currentTrack)}
+              >
+                <Trash2 size={15} />
+              </button>
+            )}
+          </>
+        ) : (
+          <div style={{ color: "var(--ink-muted)", fontSize: 13 }}>
+            Pick any mix, quick pick, or song to start listening
+          </div>
+        )}
+      </div>
+
+      <div className="dock-center">
+        <div className="dock-transport">
+          <button
+            type="button"
+            className={`icon-btn${queueSnapshot.isShuffled ? " active" : ""}`}
+            aria-label="Toggle shuffle"
+            onClick={toggleShuffle}
+          >
+            <Shuffle size={15} />
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Previous track"
+            onClick={prevTrack}
+          >
+            <SkipBack size={17} fill="currentColor" />
+          </button>
+
+          <button
+            type="button"
+            className="play-pill-btn"
+            aria-label={playerStatus.isPlaying ? "Pause" : "Play"}
+            disabled={!currentTrack}
+            onClick={togglePlayPause}
+          >
+            {playerStatus.isPlaying ? (
+              <Pause size={18} fill="currentColor" />
+            ) : (
+              <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Next track"
+            onClick={nextTrack}
+          >
+            <SkipForward size={17} fill="currentColor" />
+          </button>
+
+          <button
+            type="button"
+            className={`icon-btn${queueSnapshot.repeatMode !== "off" ? " active" : ""}`}
+            aria-label={`Repeat mode: ${queueSnapshot.repeatMode}`}
+            onClick={cycleRepeat}
+          >
+            {queueSnapshot.repeatMode === "one" ? <Repeat1 size={15} /> : <Repeat size={15} />}
+          </button>
+        </div>
+
+        <div className="scrubber-row">
+          <span className="timecode">{formatDuration(playerStatus.currentTime)}</span>
+          <input
+            type="range"
+            className="range-slider"
+            aria-label="Seek position"
+            min={0}
+            max={Math.max(1, Math.floor(playerStatus.duration))}
+            value={Math.min(playerStatus.currentTime, playerStatus.duration)}
+            onChange={(e) => seekTo(Number(e.target.value))}
+          />
+          <span className="timecode" style={{ textAlign: "right" }}>
+            {formatDuration(playerStatus.duration)}
+          </span>
+        </div>
+      </div>
+
+      <div className="dock-right">
+        <span
+          className={`crossfade-pill${playerStatus.isCrossfading ? " active" : ""}`}
+          title="Equal-power crossfade duration (configurable in Settings)"
+        >
+          {settings.crossfadeDuration === 0
+            ? "Gapless"
+            : playerStatus.isCrossfading
+              ? "Crossfading"
+              : `${settings.crossfadeDuration}s Fade`}
+        </span>
+
+        <button
+          type="button"
+          className={`icon-btn${isDrawerOpen ? " active" : ""}`}
+          aria-label="Toggle queue, lyrics, and radio drawer"
+          title="Queue, Lyrics & Radio"
+          onClick={() => setIsDrawerOpen(!isDrawerOpen)}
+        >
+          <ListMusic size={17} />
+        </button>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 6, width: 112 }}>
+          <Volume2 size={16} color="var(--ink-secondary)" />
+          <input
+            type="range"
+            className="range-slider"
+            aria-label="Volume"
+            min={0}
+            max={1}
+            step={0.02}
+            value={settings.volume}
+            onChange={(e) => updateSettings({ volume: Number(e.target.value) })}
+          />
+        </div>
+      </div>
+    </footer>
+  );
+}

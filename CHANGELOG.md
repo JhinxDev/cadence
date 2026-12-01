@@ -2,6 +2,14 @@
 
 All notable changes to Cadence will be documented in this file.
 
+## [0.2.0] - 2026-12-01
+
+### Added
+- Built **Cadence Desktop for Windows** (`desktop/`) with **Tauri 2 + React 19 + TypeScript**, using a decluttered Apple Music x YouTube Music desktop hybrid layout in Cadence Obsidian (`Sidebar`, blurred Featured Hero Banner, Speed Dial, Quick Picks, Horizontal Mix Shelves, Slide-Over Queue/Lyrics/Related Drawer, Bottom Player Dock, `Ctrl+K` Search, and a slim 4-section Settings dialog).
+- Added Web Audio API **equal-power crossfade** (`cos`/`sin`, configurable `Off`, `2s`, `4s`, `6s`, `8s`) with 15-second standby pre-buffering, Windows SMTC media key controls (`navigator.mediaSession`), and Windows System Tray playback controls with configurable close-to-tray behavior.
+- Added **Windows Local Offline Cache** backed by Tauri IPC (`cache_download`, `cache_list`, `cache_remove`, `cache_clear`) and a `cadence-cache` HTTP `206` byte-range custom protocol server for instant seeking.
+- Enabled FastAPI `CORSMiddleware` in `server/src/cadence/main.py` exposing `Content-Range`, `Accept-Ranges`, and `Content-Length` headers for Tauri desktop clients, plus Windows NSIS `.exe` CI packaging (`.github/workflows/desktop-windows.yml`).
+
 ## [0.1.7] - 2026-12-01
 
 ### Added & Improved

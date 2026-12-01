@@ -161,3 +161,23 @@ async def test_prefetch_endpoint_and_inflight_dedupe(
     assert calls == 1
     assert r1.file_path == r2.file_path
     assert provider.is_cached("ext:deezer:9999") is True
+
+
+def test_cors_headers_for_desktop_clients(test_client: TestClient) -> None:
+    preflight = test_client.options(
+        "/api/v1/capabilities",
+        headers={
+            "Origin": "http://tauri.localhost",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "authorization,range",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") == "*"
+
+    resp = test_client.get("/api/v1/capabilities", headers={"Origin": "http://tauri.localhost"})
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") == "*"
+    exposed = resp.headers.get("access-control-expose-headers", "").lower()
+    assert "content-range" in exposed
+    assert "accept-ranges" in exposed

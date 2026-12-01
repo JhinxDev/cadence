@@ -27,3 +27,8 @@ ios/Cadence.xcodeproj/
 !ios/Cadence.xcodeproj/project.pbxproj
 ios/.build/
 cadence-ios-evidence/
+
+# Desktop / Node / Rust
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/

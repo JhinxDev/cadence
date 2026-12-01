@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from cadence import __version__
 from cadence.api.subsonic_proxy import router as subsonic_router
@@ -64,6 +65,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="Cadence Discovery Companion",
         version=__version__,
         lifespan=lifespan,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["Content-Range", "Accept-Ranges", "Content-Length"],
     )
     app.include_router(v1_router)
     app.include_router(subsonic_router)

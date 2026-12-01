@@ -8,9 +8,11 @@
 
 [![MIT License](https://img.shields.io/badge/license-MIT-FF3B5C?style=flat-square)](LICENSE)
 [![iOS 17+](https://img.shields.io/badge/iOS-17%2B%20SwiftUI-7C5CFF?style=flat-square)](ios/project.yml)
+[![Windows](https://img.shields.io/badge/Windows-Tauri%202%20Desktop-FF3B5C?style=flat-square)](desktop/package.json)
 [![Python 3.12+](https://img.shields.io/badge/backend-Python%203.12%20%2F%20FastAPI-2BD984?style=flat-square)](server/pyproject.toml)
 [![Backend CI](https://github.com/JhinxDev/cadence/actions/workflows/ci.yml/badge.svg)](https://github.com/JhinxDev/cadence/actions/workflows/ci.yml)
 [![iOS CI](https://github.com/JhinxDev/cadence/actions/workflows/ios-simulator.yml/badge.svg)](https://github.com/JhinxDev/cadence/actions/workflows/ios-simulator.yml)
+[![Windows CI](https://github.com/JhinxDev/cadence/actions/workflows/desktop-windows.yml/badge.svg)](https://github.com/JhinxDev/cadence/actions/workflows/desktop-windows.yml)
 
 [Quick Start](#quick-start) · [Full Setup Guide](docs/SETUP.md) · [CarPlay Guide](docs/CARPLAY.md) · [Design System](DESIGN.md) · [Changelog](CHANGELOG.md)
 
@@ -103,6 +105,7 @@ For reverse proxy setup, GitHub Actions TestFlight deployment, CarPlay entitleme
 | Path | Description |
 | --- | --- |
 | `server/` | Python 3.12 / FastAPI Discovery Companion, taste engine, SQLite TTL cache, and `/rest/*` OpenSubsonic proxy |
+| `desktop/` | Tauri 2 + React 19 + TypeScript Windows desktop app with Web Audio crossfade, local offline cache, tray, and SMTC media keys |
 | `ios/CadenceCore/` | SwiftPM networking, queue engine, offline cache manager, Keychain store, and `AudioPlaybackController` |
 | `ios/Cadence/` | Native SwiftUI iOS 17+ views (`HomeView`, `ExploreRadioView`, `LibraryView`, `SearchView`, `NowPlayingView`, `CarPlaySceneDelegate`) |
 | `ios/CadenceUITests/` | Automated `XCUIApplication` smoke and screenshot verification suite (`--demo-mode`) |
@@ -119,6 +122,16 @@ uv sync --dev
 uv run ruff check src tests
 uv run ruff format --check src tests
 uv run pytest -v
+```
+
+**Windows Desktop App (Tauri 2 + Node 22+ + Rust):**
+
+```bash
+cd desktop
+npm ci
+npm test
+npm run typecheck
+npm run tauri build
 ```
 
 **iOS Core & Simulator Qualification (macOS + Xcode 16+ + XcodeGen):**

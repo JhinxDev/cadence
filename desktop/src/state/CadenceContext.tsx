@@ -1,0 +1,1299 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import * as cadenceApi from "../api/cadenceClient";
+import * as subsonicApi from "../api/subsonicClient";
+import * as offlineApi from "../api/offlineCache";
+import {
+  DEMO_ALBUMS,
+  DEMO_ARTISTS,
+  DEMO_DISCOVERY_TRACKS,
+  DEMO_HOME_FEED,
+  DEMO_LIBRARY_TRACKS,
+  DEMO_LYRICS,
+  DEMO_PLAYLISTS,
+} from "../api/demoCatalog";
+import { CrossfadeAudioEngine, type PlayerStatusSnapshot } from "../audio/crossfadeEngine";
+import { QueueEngine, type QueueStateSnapshot } from "../audio/queueEngine";
+import {
+  STANDALONE_CAPABILITIES,
+  type AlbumCard,
+  type ArtistCard,
+  type CacheStats,
+  type CachedTrackRecord,
+  type HomeFeed,
+  type LyricsResponse,
+  type MixCard,
+  type PlaylistSummary,
+  type RadioBatch,
+  type RadioMode,
+  type ServerCapabilities,
+  type Track,
+  type UserAccount,
+} from "../types/cadence";
+
+export type AppRoute =
+  | { view: "home" }
+  | { view: "mixes" }
+  | { view: "library" }
+  | { view: "search" }
+  | { view: "mix"; mix: MixCard }
+  | { view: "album"; album: AlbumCard }
+  | { view: "playlist"; playlist: PlaylistSummary };
+
+export const ALL_OPTIONAL_MOODS = [
+  "Chill",
+  "Energize",
+  "Discover",
+  "Focus",
+  "Late Night",
+  "Workout",
+  "Rap & Street",
+] as const;
+
+const STORAGE_KEYS = {
+  account: "cadence.desktop.account.v1",
+  content: "cadence.desktop.content.v1",
+  session: "cadence.desktop.playback.v1",
+  settings: "cadence.desktop.settings.v1",
+};
+
+interface StoredSettings {
+  crossfadeDuration: number;
+  autoSaveOnLike: boolean;
+  preferredRadioMode: RadioMode;
+  enabledMoods: string[];
+  closeToTray: boolean;
+  volume: number;
+}
+
+interface StoredContentSnapshot {
+  capabilities: ServerCapabilities;
+  homeFeedsByMood: Record<string, HomeFeed>;
+  playlists: PlaylistSummary[];
+  albums: AlbumCard[];
+  artists: ArtistCard[];
+  starredTracks: Track[];
+  savedAt: number;
+}
+
+const DEFAULT_SETTINGS: StoredSettings = {
+  crossfadeDuration: 4,
+  autoSaveOnLike: true,
+  preferredRadioMode: "balanced",
+  enabledMoods: ["Chill", "Energize", "Discover"],
+  closeToTray: true,
+  volume: 0.9,
+};
+
+interface CadenceContextValue {
+  account: UserAccount | null;
+  capabilities: ServerCapabilities;
+  isCheckingAuth: boolean;
+  authError: string | null;
+  route: AppRoute;
+  setRoute: (next: AppRoute) => void;
+  selectedMood: string;
+  visibleMoods: string[];
+  selectMood: (mood: string) => void;
+  homeFeed: HomeFeed | null;
+  isLoadingHome: boolean;
+  playlists: PlaylistSummary[];
+  albums: AlbumCard[];
+  artists: ArtistCard[];
+  starredTracks: Track[];
+  isLoadingLibrary: boolean;
+  cachedTracks: CachedTrackRecord[];
+  cacheStats: CacheStats;
+  queueSnapshot: QueueStateSnapshot;
+  playerStatus: PlayerStatusSnapshot;
+  isDrawerOpen: boolean;
+  setIsDrawerOpen: (open: boolean) => void;
+  isSettingsOpen: boolean;
+  setIsSettingsOpen: (open: boolean) => void;
+  trackPendingDeletion: Track | null;
+  requestDeleteFromNavidrome: (track: Track) => void;
+  cancelDeleteFromNavidrome: () => void;
+  confirmDeleteFromNavidrome: (track: Track) => Promise<void>;
+  deletedTrackIds: Set<string>;
+  savingTrackIds: Set<string>;
+  downloadingTrackIds: Set<string>;
+  isSwitchingRadioMode: boolean;
+  activeToast: string | null;
+  showToast: (msg: string) => void;
+  settings: StoredSettings;
+  updateSettings: (patch: Partial<StoredSettings>) => void;
+  signIn: (serverUrl: string, username: string, password: string) => Promise<void>;
+  loadDemoSession: () => void;
+  signOut: () => void;
+  refreshAll: (force?: boolean) => Promise<void>;
+  playTracks: (
+    tracks: Track[],
+    startAt?: number,
+    options?: { radioSessionId?: string | null; radioMode?: RadioMode; contextTitle?: string | null }
+  ) => void;
+  playSpeedDial: (item: HomeFeed["speed_dial"][number]) => Promise<void>;
+  playTrackAndStartRadio: (
+    track: Track,
+    mode?: RadioMode,
+    contextTitle?: string
+  ) => Promise<void>;
+  playArtistRadio: (artistName: string, mode?: RadioMode) => Promise<void>;
+  playMoodMix: (mood: string) => Promise<void>;
+  switchRadioMode: (mode: RadioMode) => Promise<void>;
+  togglePlayPause: () => void;
+  nextTrack: () => void;
+  prevTrack: () => void;
+  jumpToQueueIndex: (idx: number) => void;
+  seekTo: (seconds: number) => void;
+  toggleShuffle: () => void;
+  cycleRepeat: () => void;
+  saveToLibrary: (track: Track, star?: boolean) => Promise<void>;
+  toggleStar: (track: Track) => Promise<void>;
+  downloadOffline: (tracks: Track[]) => Promise<void>;
+  removeOfflineDownload: (track: Track) => Promise<void>;
+  clearOfflineDownloads: () => Promise<void>;
+  isDownloaded: (trackId: string) => boolean;
+  removeTrackFromPlaylist: (playlistId: string, songIndex: number, track: Track) => Promise<boolean>;
+  loadMixTracks: (mixId: string, mood?: string) => Promise<Track[]>;
+  getCachedMixTracks: (mixId: string, mood?: string) => Track[] | null;
+  loadAlbumTracks: (albumId: string) => Promise<Track[]>;
+  getCachedAlbumTracks: (albumId: string) => Track[] | null;
+  loadPlaylistTracks: (playlistId: string) => Promise<Track[]>;
+  getCachedPlaylistTracks: (playlistId: string) => Track[] | null;
+  fetchLyricsForTrack: (track: Track) => Promise<LyricsResponse | null>;
+  getCachedRadioTracks: (mode: RadioMode) => Track[] | null;
+  artworkUrlFor: (raw?: string | null) => string | null;
+  searchTriggerTick: number;
+  triggerSearchFocus: () => void;
+}
+
+const CadenceContext = createContext<CadenceContextValue | null>(null);
+
+function readJsonStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function CadenceProvider({ children }: { children: React.ReactNode }) {
+  const initialAccount = readJsonStorage<UserAccount | null>(STORAGE_KEYS.account, null);
+  const initialSettings = {
+    ...DEFAULT_SETTINGS,
+    ...readJsonStorage<Partial<StoredSettings>>(STORAGE_KEYS.settings, {}),
+  };
+  const initialContent = readJsonStorage<StoredContentSnapshot | null>(STORAGE_KEYS.content, null);
+
+  const [account, setAccount] = useState<UserAccount | null>(initialAccount);
+  const [capabilities, setCapabilities] = useState<ServerCapabilities>(
+    initialContent?.capabilities ?? STANDALONE_CAPABILITIES
+  );
+  const [isCheckingAuth, setIsCheckingAuth] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [route, setRoute] = useState<AppRoute>({ view: "home" });
+  const [selectedMood, setSelectedMood] = useState("All");
+  const [settings, setSettings] = useState<StoredSettings>(initialSettings);
+
+  const [homeFeedsByMood, setHomeFeedsByMood] = useState<Record<string, HomeFeed>>(
+    initialContent?.homeFeedsByMood ?? {}
+  );
+  const [homeFeed, setHomeFeed] = useState<HomeFeed | null>(
+    initialContent?.homeFeedsByMood?.["All"] ?? null
+  );
+  const [isLoadingHome, setIsLoadingHome] = useState(false);
+  const [playlists, setPlaylists] = useState<PlaylistSummary[]>(initialContent?.playlists ?? []);
+  const [albums, setAlbums] = useState<AlbumCard[]>(initialContent?.albums ?? []);
+  const [artists, setArtists] = useState<ArtistCard[]>(initialContent?.artists ?? []);
+  const [starredTracks, setStarredTracks] = useState<Track[]>(initialContent?.starredTracks ?? []);
+  const [isLoadingLibrary, setIsLoadingLibrary] = useState(false);
+
+  const [cachedTracks, setCachedTracks] = useState<CachedTrackRecord[]>([]);
+  const [cacheStats, setCacheStats] = useState<CacheStats>({
+    count: 0,
+    totalBytes: 0,
+    cacheDir: "",
+  });
+
+  const [deletedTrackIds, setDeletedTrackIds] = useState<Set<string>>(new Set());
+  const [savingTrackIds, setSavingTrackIds] = useState<Set<string>>(new Set());
+  const [downloadingTrackIds, setDownloadingTrackIds] = useState<Set<string>>(new Set());
+  const [trackPendingDeletion, setTrackPendingDeletion] = useState<Track | null>(null);
+  const [isSwitchingRadioMode, setIsSwitchingRadioMode] = useState(false);
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [activeToast, setActiveToast] = useState<string | null>(null);
+  const [searchTriggerTick, setSearchTriggerTick] = useState(0);
+
+  const queueRef = useRef(new QueueEngine());
+  const [queueSnapshot, setQueueSnapshot] = useState<QueueStateSnapshot>(queueRef.current.snapshot());
+  const [playerStatus, setPlayerStatus] = useState<PlayerStatusSnapshot>({
+    isPlaying: false,
+    isBuffering: false,
+    currentTime: 0,
+    duration: 1,
+    isCrossfading: false,
+  });
+
+  const accountRef = useRef(account);
+  accountRef.current = account;
+  const cachedIdsRef = useRef<Set<string>>(new Set());
+  cachedIdsRef.current = new Set(cachedTracks.map((c) => c.id));
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const capabilitiesRef = useRef(capabilities);
+  capabilitiesRef.current = capabilities;
+
+  const mixCacheRef = useRef<Record<string, Track[]>>({});
+  const albumCacheRef = useRef<Record<string, Track[]>>({});
+  const playlistCacheRef = useRef<Record<string, Track[]>>({});
+  const radioModeCacheRef = useRef<Record<string, Partial<Record<RadioMode, Track[]>>>>({});
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((message: string) => {
+    setActiveToast(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setActiveToast((cur) => (cur === message ? null : cur));
+    }, 3000);
+  }, []);
+
+  const syncQueueState = useCallback(() => {
+    const snap = queueRef.current.snapshot();
+    setQueueSnapshot(snap);
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.session,
+        JSON.stringify({ ...snap, currentTime: playerStatus.currentTime })
+      );
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [playerStatus.currentTime]);
+
+  const appendMoreRadioRef = useRef<() => Promise<void>>(async () => {});
+
+  const audioEngineRef = useRef<CrossfadeAudioEngine | null>(null);
+  if (!audioEngineRef.current) {
+    audioEngineRef.current = new CrossfadeAudioEngine({
+      resolveUrl: (track) => {
+        if (cachedIdsRef.current.has(track.id)) {
+          return offlineApi.offlineStreamUrl(track.id);
+        }
+        return cadenceApi.resolveStreamUrl(accountRef.current, track);
+      },
+      peekNextTrack: () => queueRef.current.peekNextTrack(),
+      onAdvanceFromAuto: () => {
+        const next = queueRef.current.advance();
+        setQueueSnapshot(queueRef.current.snapshot());
+        return next;
+      },
+      onStatusChange: (status) => setPlayerStatus(status),
+      onScrobble: (track, submission) => {
+        const acct = accountRef.current;
+        if (!acct || acct.isDemo || !track.in_library) return;
+        const navId = track.navidrome_id ?? track.id;
+        void subsonicApi.scrobbleTrack(acct, navId, submission);
+      },
+      onRequestMoreRadio: () => {
+        if (queueRef.current.shouldFetchMoreRadio()) {
+          void appendMoreRadioRef.current();
+        }
+      },
+      onEndedNoNext: () => {
+        setPlayerStatus((prev) => ({ ...prev, isPlaying: false }));
+      },
+      onControlNext: () => {
+        const next = queueRef.current.advance();
+        if (next) {
+          setQueueSnapshot(queueRef.current.snapshot());
+          void audioEngineRef.current?.playTrack(next);
+          if (queueRef.current.shouldFetchMoreRadio()) void appendMoreRadioRef.current();
+        }
+      },
+      onControlPrev: () => {
+        if (playerStatus.currentTime > 4) {
+          audioEngineRef.current?.seek(0);
+          return;
+        }
+        const prev = queueRef.current.previous();
+        if (prev) {
+          setQueueSnapshot(queueRef.current.snapshot());
+          void audioEngineRef.current?.playTrack(prev);
+        }
+      },
+      onControlToggle: () => {
+        audioEngineRef.current?.toggle();
+      },
+    });
+  }
+
+  useEffect(() => {
+    audioEngineRef.current?.setCrossfadeDuration(settings.crossfadeDuration);
+    audioEngineRef.current?.setVolume(settings.volume);
+    void offlineApi.setCloseToTrayPreference(settings.closeToTray);
+    localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
+  }, [settings]);
+
+  const refreshOfflineCache = useCallback(async () => {
+    const [list, stats] = await Promise.all([
+      offlineApi.listOfflineTracks(),
+      offlineApi.getOfflineCacheStats(),
+    ]);
+    setCachedTracks(list);
+    setCacheStats(stats);
+  }, []);
+
+  const cacheRadioBatch = useCallback((batch: RadioBatch) => {
+    if (!batch.mode_tracks) return;
+    radioModeCacheRef.current[batch.session_id] = {
+      ...(radioModeCacheRef.current[batch.session_id] ?? {}),
+      ...batch.mode_tracks,
+      [batch.mode]: batch.tracks,
+    };
+  }, []);
+
+  appendMoreRadioRef.current = async () => {
+    const acct = accountRef.current;
+    if (!acct || acct.isDemo) return;
+    const sessionId = queueRef.current.radioSessionId;
+    const mode = queueRef.current.radioMode;
+    try {
+      if (sessionId) {
+        const batch = await cadenceApi.nextRadio(acct, sessionId, mode, false, 15);
+        cacheRadioBatch(batch);
+        queueRef.current.appendRadioTracks(batch.tracks);
+        setQueueSnapshot(queueRef.current.snapshot());
+        void cadenceApi.prefetchStreams(
+          acct,
+          batch.tracks.filter((t) => !t.in_library).map((t) => t.id)
+        );
+        return;
+      }
+      const seed = queueRef.current.currentTrack;
+      if (seed) {
+        const batch = await cadenceApi.startRadio(acct, { seedTrack: seed, mode });
+        cacheRadioBatch(batch);
+        queueRef.current.attachRadio(batch.session_id, batch.mode, batch.tracks);
+        setQueueSnapshot(queueRef.current.snapshot());
+      }
+    } catch {
+      // Ignore transient background fetch issues
+    }
+  };
+
+  const loadHome = useCallback(
+    async (acct: UserAccount, caps: ServerCapabilities, mood: string, refresh = false) => {
+      if (acct.isDemo) {
+        setHomeFeed(DEMO_HOME_FEED);
+        setHomeFeedsByMood({ All: DEMO_HOME_FEED });
+        return;
+      }
+      setIsLoadingHome(true);
+      try {
+        if (caps.discovery_enabled && acct.bearerToken) {
+          const feed = await cadenceApi.fetchHome(acct, mood, refresh);
+          setHomeFeed(feed);
+          setHomeFeedsByMood((prev) => ({ ...prev, [mood]: feed }));
+        } else {
+          const [recent, newest] = await Promise.all([
+            subsonicApi.fetchAlbums(acct, "recent", 16),
+            subsonicApi.fetchAlbums(acct, "newest", 16),
+          ]);
+          const fallbackFeed: HomeFeed = {
+            mood,
+            moods: ["All"],
+            speed_dial: recent.slice(0, 9).map((a) => ({
+              id: a.id,
+              kind: "album",
+              title: a.title,
+              subtitle: a.artist,
+              artwork_url: a.artwork_url,
+              target_id: a.id,
+              tracks: [],
+            })),
+            quick_picks: [],
+            made_for_you: [],
+            listen_again: recent,
+            recommended_artists: [],
+            new_in_library: newest,
+          };
+          setHomeFeed(fallbackFeed);
+        }
+      } finally {
+        setIsLoadingHome(false);
+      }
+    },
+    []
+  );
+
+  const loadLibrary = useCallback(async (acct: UserAccount) => {
+    if (acct.isDemo) {
+      setPlaylists(DEMO_PLAYLISTS);
+      setAlbums(DEMO_ALBUMS);
+      setArtists(DEMO_ARTISTS);
+      setStarredTracks(DEMO_LIBRARY_TRACKS.filter((t) => t.is_starred));
+      return;
+    }
+    setIsLoadingLibrary(true);
+    try {
+      const [pls, albs, arts, stars] = await Promise.all([
+        subsonicApi.fetchPlaylists(acct),
+        subsonicApi.fetchAlbums(acct, "alphabeticalByName", 60),
+        subsonicApi.fetchArtists(acct),
+        subsonicApi.fetchStarredTracks(acct),
+      ]);
+      setPlaylists(pls);
+      setAlbums(albs);
+      setArtists(arts);
+      setStarredTracks(stars);
+    } catch {
+      // Preserve existing cached library views on offline hiccup
+    } finally {
+      setIsLoadingLibrary(false);
+    }
+  }, []);
+
+  const refreshAll = useCallback(
+    async (force = false) => {
+      const acct = accountRef.current;
+      if (!acct) return;
+      if (acct.isDemo) {
+        setHomeFeed(DEMO_HOME_FEED);
+        await loadLibrary(acct);
+        return;
+      }
+      let nextCaps = capabilitiesRef.current;
+      if (acct.bearerToken) {
+        const probed = await cadenceApi.probeCapabilities(acct.serverUrl);
+        if (probed) {
+          nextCaps = probed;
+          setCapabilities(probed);
+        }
+      }
+      await Promise.all([loadHome(acct, nextCaps, selectedMood, force), loadLibrary(acct)]);
+    },
+    [loadHome, loadLibrary, selectedMood]
+  );
+
+  useEffect(() => {
+    try {
+      const snap: StoredContentSnapshot = {
+        capabilities,
+        homeFeedsByMood,
+        playlists,
+        albums,
+        artists,
+        starredTracks,
+        savedAt: Date.now(),
+      };
+      if (Object.keys(homeFeedsByMood).length || playlists.length) {
+        localStorage.setItem(STORAGE_KEYS.content, JSON.stringify(snap));
+      }
+    } catch {
+      // Ignore quota errors
+    }
+  }, [capabilities, homeFeedsByMood, playlists, albums, artists, starredTracks]);
+
+  // Initial mount: restore offline cache, persisted playback metadata, and silent background sync
+  useEffect(() => {
+    void refreshOfflineCache();
+    const savedPlayback = readJsonStorage<QueueStateSnapshot | null>(STORAGE_KEYS.session, null);
+    if (savedPlayback && savedPlayback.tracks?.length) {
+      queueRef.current.load(savedPlayback);
+      setQueueSnapshot(queueRef.current.snapshot());
+      if (queueRef.current.currentTrack) {
+        audioEngineRef.current?.restoreMetadataOnly(
+          queueRef.current.currentTrack,
+          0,
+          queueRef.current.currentTrack.duration_sec
+        );
+      }
+    }
+    if (accountRef.current) {
+      void refreshAll(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Tauri tray events & desktop keyboard shortcuts
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    if (offlineApi.isTauriRuntime()) {
+      void listen<string>("cadence://media-control", (event) => {
+        if (event.payload === "play_pause") audioEngineRef.current?.toggle();
+        else if (event.payload === "next") {
+          const next = queueRef.current.advance();
+          if (next) {
+            setQueueSnapshot(queueRef.current.snapshot());
+            void audioEngineRef.current?.playTrack(next);
+          }
+        } else if (event.payload === "previous") {
+          const prev = queueRef.current.previous();
+          if (prev) {
+            setQueueSnapshot(queueRef.current.snapshot());
+            void audioEngineRef.current?.playTrack(prev);
+          }
+        }
+      }).then((fn) => {
+        unlisten = fn;
+      });
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT" ||
+        target?.isContentEditable;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setRoute({ view: "search" });
+        setSearchTriggerTick((n) => n + 1);
+        return;
+      }
+      if (e.key === "Escape" && isDrawerOpen) {
+        setIsDrawerOpen(false);
+        return;
+      }
+      if (!isInput && e.code === "Space" && !isSettingsOpen && !trackPendingDeletion) {
+        e.preventDefault();
+        audioEngineRef.current?.toggle();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (unlisten) unlisten();
+    };
+  }, [isDrawerOpen, isSettingsOpen, trackPendingDeletion]);
+
+  const playTracks = useCallback(
+    (
+      tracks: Track[],
+      startAt = 0,
+      options?: { radioSessionId?: string | null; radioMode?: RadioMode; contextTitle?: string | null }
+    ) => {
+      const filtered = tracks.filter((t) => !deletedTrackIds.has(t.id));
+      if (!filtered.length) return;
+      queueRef.current.load({
+        tracks: filtered,
+        startAt,
+        radioSessionId: options?.radioSessionId ?? null,
+        radioMode: options?.radioMode ?? settingsRef.current.preferredRadioMode,
+        contextTitle: options?.contextTitle ?? null,
+      });
+      syncQueueState();
+      const first = queueRef.current.currentTrack;
+      if (first) {
+        void audioEngineRef.current?.playTrack(first);
+      }
+    },
+    [deletedTrackIds, syncQueueState]
+  );
+
+  const signIn = useCallback(
+    async (serverUrl: string, username: string, password: string) => {
+      setIsCheckingAuth(true);
+      setAuthError(null);
+      const normalized = cadenceApi.normalizeBaseUrl(serverUrl);
+      try {
+        const caps = await cadenceApi.probeCapabilities(normalized);
+        if (caps) {
+          const loginRes = await cadenceApi.login(normalized, username, password);
+          const acct: UserAccount = {
+            serverUrl: normalized,
+            username: loginRes.username,
+            password,
+            bearerToken: loginRes.token,
+            isDemo: false,
+          };
+          setCapabilities(loginRes.capabilities);
+          setAccount(acct);
+          localStorage.setItem(STORAGE_KEYS.account, JSON.stringify(acct));
+          await Promise.all([
+            loadHome(acct, loginRes.capabilities, "All", true),
+            loadLibrary(acct),
+          ]);
+          return;
+        }
+
+        const subAcct: UserAccount = {
+          serverUrl: normalized,
+          username,
+          password,
+          bearerToken: null,
+          isDemo: false,
+        };
+        await subsonicApi.pingSubsonic(subAcct);
+        setCapabilities(STANDALONE_CAPABILITIES);
+        setAccount(subAcct);
+        localStorage.setItem(STORAGE_KEYS.account, JSON.stringify(subAcct));
+        await Promise.all([loadHome(subAcct, STANDALONE_CAPABILITIES, "All", true), loadLibrary(subAcct)]);
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : "Unable to connect to server");
+      } finally {
+        setIsCheckingAuth(false);
+      }
+    },
+    [loadHome, loadLibrary]
+  );
+
+  const loadDemoSession = useCallback(() => {
+    const demoAcct: UserAccount = {
+      serverUrl: "demo",
+      username: "Demo Listener",
+      password: "",
+      bearerToken: null,
+      isDemo: true,
+    };
+    const demoCaps: ServerCapabilities = {
+      service: "cadence",
+      version: "0.2.0",
+      discovery_enabled: true,
+      full_discovery_streaming: true,
+      save_to_library_enabled: true,
+      lyrics_enabled: true,
+      subsonic_proxy_enabled: true,
+    };
+    setAccount(demoAcct);
+    setCapabilities(demoCaps);
+    setHomeFeed(DEMO_HOME_FEED);
+    setPlaylists(DEMO_PLAYLISTS);
+    setAlbums(DEMO_ALBUMS);
+    setArtists(DEMO_ARTISTS);
+    setStarredTracks(DEMO_LIBRARY_TRACKS.filter((t) => t.is_starred));
+    queueRef.current.load({
+      tracks: [...DEMO_LIBRARY_TRACKS, ...DEMO_DISCOVERY_TRACKS],
+      startAt: 0,
+      radioSessionId: "demo-radio",
+      radioMode: "balanced",
+      contextTitle: "My Supermix",
+    });
+    setQueueSnapshot(queueRef.current.snapshot());
+    audioEngineRef.current?.restoreMetadataOnly(
+      DEMO_LIBRARY_TRACKS[0],
+      0,
+      DEMO_LIBRARY_TRACKS[0].duration_sec
+    );
+  }, []);
+
+  const signOut = useCallback(() => {
+    audioEngineRef.current?.pause();
+    localStorage.removeItem(STORAGE_KEYS.account);
+    localStorage.removeItem(STORAGE_KEYS.content);
+    localStorage.removeItem(STORAGE_KEYS.session);
+    mixCacheRef.current = {};
+    albumCacheRef.current = {};
+    playlistCacheRef.current = {};
+    radioModeCacheRef.current = {};
+    setAccount(null);
+    setHomeFeed(null);
+    setHomeFeedsByMood({});
+    setPlaylists([]);
+    setAlbums([]);
+    setArtists([]);
+    setStarredTracks([]);
+    setDeletedTrackIds(new Set());
+    setTrackPendingDeletion(null);
+  }, []);
+
+  const selectMood = useCallback(
+    (mood: string) => {
+      setSelectedMood(mood);
+      if (homeFeedsByMood[mood]) {
+        setHomeFeed(homeFeedsByMood[mood]);
+      } else if (accountRef.current) {
+        void loadHome(accountRef.current, capabilitiesRef.current, mood, false);
+      }
+    },
+    [homeFeedsByMood, loadHome]
+  );
+
+  const playTrackAndStartRadio = useCallback(
+    async (track: Track, mode?: RadioMode, contextTitle?: string) => {
+      const targetMode = mode ?? settingsRef.current.preferredRadioMode;
+      const acct = accountRef.current;
+      if (!acct) return;
+      if (acct.isDemo || !capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+        playTracks([track, ...DEMO_DISCOVERY_TRACKS], 0, {
+          radioSessionId: "demo-radio",
+          radioMode: targetMode,
+          contextTitle: contextTitle ?? `${track.title} Mix`,
+        });
+        return;
+      }
+
+      playTracks([track], 0, {
+        radioMode: targetMode,
+        contextTitle: contextTitle ?? `${track.title} Mix`,
+      });
+      try {
+        const batch = await cadenceApi.startRadio(acct, {
+          seedTrack: track,
+          mood: selectedMood,
+          mode: targetMode,
+          count: 22,
+        });
+        cacheRadioBatch(batch);
+        const upcoming = batch.tracks.filter((t) => t.id !== track.id);
+        queueRef.current.attachRadio(batch.session_id, batch.mode, upcoming);
+        syncQueueState();
+        void cadenceApi.prefetchStreams(
+          acct,
+          upcoming.filter((t) => !t.in_library).map((t) => t.id)
+        );
+      } catch {
+        // Keep playing the seed track cleanly
+      }
+    },
+    [cacheRadioBatch, playTracks, selectedMood, syncQueueState]
+  );
+
+  const playArtistRadio = useCallback(
+    async (artistName: string, mode?: RadioMode) => {
+      const targetMode = mode ?? settingsRef.current.preferredRadioMode;
+      const acct = accountRef.current;
+      if (!acct) return;
+      if (acct.isDemo || !capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+        playTracks([...DEMO_DISCOVERY_TRACKS, ...DEMO_LIBRARY_TRACKS], 0, {
+          radioSessionId: "demo-artist-radio",
+          radioMode: targetMode,
+          contextTitle: `${artistName} Mix`,
+        });
+        return;
+      }
+      try {
+        const batch = await cadenceApi.startRadio(acct, {
+          seedArtist: artistName,
+          mood: selectedMood,
+          mode: targetMode,
+          count: 22,
+        });
+        cacheRadioBatch(batch);
+        playTracks(batch.tracks, 0, {
+          radioSessionId: batch.session_id,
+          radioMode: batch.mode,
+          contextTitle: batch.seed_label || `${artistName} Mix`,
+        });
+        void cadenceApi.prefetchStreams(
+          acct,
+          batch.tracks.filter((t) => !t.in_library).map((t) => t.id)
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed starting artist mix");
+      }
+    },
+    [cacheRadioBatch, playTracks, selectedMood, showToast]
+  );
+
+  const playMoodMix = useCallback(
+    async (mood: string) => {
+      const acct = accountRef.current;
+      if (!acct) return;
+      const targetMode = settingsRef.current.preferredRadioMode;
+      if (acct.isDemo || !capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+        playTracks([...DEMO_LIBRARY_TRACKS, ...DEMO_DISCOVERY_TRACKS], 0, {
+          radioSessionId: "demo-radio",
+          radioMode: targetMode,
+          contextTitle: mood === "All" ? "Personal Radio" : `${mood} Radio`,
+        });
+        return;
+      }
+      try {
+        const batch = await cadenceApi.startRadio(acct, {
+          mood,
+          mode: targetMode,
+          count: 24,
+        });
+        cacheRadioBatch(batch);
+        playTracks(batch.tracks, 0, {
+          radioSessionId: batch.session_id,
+          radioMode: batch.mode,
+          contextTitle: batch.seed_label,
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Unable to start radio");
+      }
+    },
+    [cacheRadioBatch, playTracks, showToast]
+  );
+
+  const playSpeedDial = useCallback(
+    async (item: HomeFeed["speed_dial"][number]) => {
+      const acct = accountRef.current;
+      if (item.tracks.length > 0 && item.kind !== "track") {
+        playTracks(item.tracks, 0, { contextTitle: item.title });
+        return;
+      }
+      if (item.tracks.length > 0 && item.kind === "track") {
+        await playTrackAndStartRadio(item.tracks[0], settingsRef.current.preferredRadioMode, `${item.title} Mix`);
+        return;
+      }
+      if (acct && !acct.isDemo) {
+        if (item.kind === "album") {
+          const tracks = await subsonicApi.fetchAlbumTracks(acct, item.target_id);
+          if (tracks.length) {
+            playTracks(tracks, 0, { contextTitle: item.title });
+            return;
+          }
+        }
+        if (item.kind === "playlist") {
+          const tracks = await subsonicApi.fetchPlaylistTracks(acct, item.target_id);
+          if (tracks.length) {
+            playTracks(tracks, 0, { contextTitle: item.title });
+            return;
+          }
+        }
+      }
+      await playMoodMix(selectedMood);
+    },
+    [playMoodMix, playTrackAndStartRadio, playTracks, selectedMood]
+  );
+
+  const switchRadioMode = useCallback(
+    async (mode: RadioMode) => {
+      const sessionId = queueRef.current.radioSessionId;
+      const acct = accountRef.current;
+      queueRef.current.radioMode = mode;
+
+      // Instant 0 ms optimistic swap when cached mode_tracks exist
+      const cached = sessionId ? radioModeCacheRef.current[sessionId]?.[mode] : undefined;
+      if (cached && cached.length) {
+        queueRef.current.replaceUpcoming(cached, mode);
+        syncQueueState();
+        return;
+      }
+
+      if (!acct || acct.isDemo) {
+        const pool =
+          mode === "discover"
+            ? DEMO_DISCOVERY_TRACKS
+            : mode === "familiar"
+              ? DEMO_LIBRARY_TRACKS
+              : [...DEMO_DISCOVERY_TRACKS, ...DEMO_LIBRARY_TRACKS];
+        queueRef.current.replaceUpcoming(pool, mode);
+        syncQueueState();
+        return;
+      }
+
+      setIsSwitchingRadioMode(true);
+      try {
+        if (sessionId) {
+          const batch = await cadenceApi.nextRadio(acct, sessionId, mode, true, 18);
+          cacheRadioBatch(batch);
+          if (queueRef.current.radioMode === mode) {
+            queueRef.current.replaceUpcoming(batch.tracks, mode);
+            syncQueueState();
+          }
+          return;
+        }
+        const cur = queueRef.current.currentTrack;
+        if (cur) {
+          await playTrackAndStartRadio(cur, mode, queueRef.current.contextTitle ?? undefined);
+        }
+      } finally {
+        setIsSwitchingRadioMode(false);
+      }
+    },
+    [cacheRadioBatch, playTrackAndStartRadio, syncQueueState]
+  );
+
+  const saveToLibrary = useCallback(
+    async (track: Track, star = false) => {
+      const acct = accountRef.current;
+      if (!acct || savingTrackIds.has(track.id)) return;
+      setSavingTrackIds((prev) => new Set(prev).add(track.id));
+      try {
+        if (acct.isDemo) {
+          queueRef.current.markTrackSaved(track.id, `demo-saved-${track.id}`);
+          syncQueueState();
+          showToast(`Saved ${track.title} to Navidrome`);
+          return;
+        }
+        const res = await cadenceApi.saveTrack(acct, track.id, star);
+        if (res.navidrome_id) {
+          queueRef.current.markTrackSaved(track.id, res.navidrome_id);
+          syncQueueState();
+        }
+        showToast(`Saved ${track.title} to Navidrome`);
+        void loadLibrary(acct);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to save track");
+      } finally {
+        setSavingTrackIds((prev) => {
+          const next = new Set(prev);
+          next.delete(track.id);
+          return next;
+        });
+      }
+    },
+    [loadLibrary, savingTrackIds, showToast, syncQueueState]
+  );
+
+  const toggleStar = useCallback(
+    async (track: Track) => {
+      const acct = accountRef.current;
+      if (!acct) return;
+      const newStar = !track.is_starred;
+      queueRef.current.setStarred(track.id, newStar);
+      syncQueueState();
+      if (acct.isDemo) {
+        if (newStar && !track.in_library && settingsRef.current.autoSaveOnLike) {
+          queueRef.current.markTrackSaved(track.id, `demo-saved-${track.id}`);
+          syncQueueState();
+          showToast("Liked & saved to Navidrome");
+        }
+        return;
+      }
+      if (capabilitiesRef.current.discovery_enabled && acct.bearerToken) {
+        try {
+          const res = await cadenceApi.starTrack(
+            acct,
+            track.id,
+            newStar,
+            settingsRef.current.autoSaveOnLike
+          );
+          if (res.saved_navidrome_id) {
+            queueRef.current.markTrackSaved(track.id, res.saved_navidrome_id);
+            syncQueueState();
+            showToast("Saved & liked in Navidrome");
+          }
+        } catch {
+          // Ignore transient error
+        }
+      }
+    },
+    [showToast, syncQueueState]
+  );
+
+  const downloadOffline = useCallback(
+    async (tracks: Track[]) => {
+      const acct = accountRef.current;
+      if (!acct || acct.isDemo) {
+        showToast("Sign in to a live server to cache songs offline on Windows");
+        return;
+      }
+      for (const track of tracks) {
+        const streamUrl = cadenceApi.resolveStreamUrl(acct, track);
+        if (!streamUrl) continue;
+        setDownloadingTrackIds((prev) => new Set(prev).add(track.id));
+        try {
+          await offlineApi.downloadTrackOffline(track, streamUrl, acct.bearerToken);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : `Failed caching ${track.title}`);
+        } finally {
+          setDownloadingTrackIds((prev) => {
+            const next = new Set(prev);
+            next.delete(track.id);
+            return next;
+          });
+        }
+      }
+      await refreshOfflineCache();
+      showToast(`Cached ${tracks.length} track${tracks.length === 1 ? "" : "s"} offline on Windows`);
+    },
+    [refreshOfflineCache, showToast]
+  );
+
+  const removeOfflineDownload = useCallback(
+    async (track: Track) => {
+      await offlineApi.removeOfflineTrack(track.id);
+      await refreshOfflineCache();
+      showToast("Removed offline cache");
+    },
+    [refreshOfflineCache, showToast]
+  );
+
+  const clearOfflineDownloads = useCallback(async () => {
+    await offlineApi.clearOfflineCache();
+    await refreshOfflineCache();
+    showToast("Cleared Windows offline cache");
+  }, [refreshOfflineCache, showToast]);
+
+  const confirmDeleteFromNavidrome = useCallback(
+    async (track: Track) => {
+      setTrackPendingDeletion(null);
+      const acct = accountRef.current;
+      if (!acct) return;
+      const idsToHide = new Set([track.id]);
+
+      if (!acct.isDemo) {
+        try {
+          const res = await cadenceApi.deleteTrack(acct, track.id);
+          idsToHide.add(res.track_id);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : "Delete failed");
+          return;
+        }
+      }
+
+      setDeletedTrackIds((prev) => new Set([...prev, ...idsToHide]));
+      const wasCurrent = queueRef.current.currentTrack?.id === track.id;
+      queueRef.current.removeTrack(track.id);
+      syncQueueState();
+      if (wasCurrent) {
+        const replacement = queueRef.current.currentTrack;
+        if (!replacement) {
+          audioEngineRef.current?.pause();
+        } else if (playerStatus.isPlaying) {
+          void audioEngineRef.current?.playTrack(replacement);
+        }
+      }
+
+      setStarredTracks((prev) => prev.filter((t) => t.id !== track.id));
+      for (const k of Object.keys(mixCacheRef.current)) {
+        mixCacheRef.current[k] = mixCacheRef.current[k].filter((t) => t.id !== track.id);
+      }
+      for (const k of Object.keys(albumCacheRef.current)) {
+        albumCacheRef.current[k] = albumCacheRef.current[k].filter((t) => t.id !== track.id);
+      }
+      for (const k of Object.keys(playlistCacheRef.current)) {
+        playlistCacheRef.current[k] = playlistCacheRef.current[k].filter((t) => t.id !== track.id);
+      }
+      await offlineApi.removeOfflineTrack(track.id);
+      await refreshOfflineCache();
+      showToast(`Deleted ${track.title} from Navidrome`);
+      if (!acct.isDemo) {
+        void refreshAll(true);
+      }
+    },
+    [playerStatus.isPlaying, refreshAll, refreshOfflineCache, showToast, syncQueueState]
+  );
+
+  const removeTrackFromPlaylist = useCallback(
+    async (playlistId: string, songIndex: number, track: Track) => {
+      const acct = accountRef.current;
+      if (!acct) return false;
+      if (acct.isDemo) {
+        playlistCacheRef.current[playlistId] = (playlistCacheRef.current[playlistId] ?? []).filter(
+          (t) => t.id !== track.id
+        );
+        showToast(`Removed ${track.title} from playlist`);
+        return true;
+      }
+      try {
+        await subsonicApi.removeFromPlaylist(acct, playlistId, songIndex);
+        if (playlistCacheRef.current[playlistId]) {
+          playlistCacheRef.current[playlistId] = playlistCacheRef.current[playlistId].filter(
+            (t) => t.id !== track.id
+          );
+        }
+        setPlaylists((prev) =>
+          prev.map((p) =>
+            p.id === playlistId ? { ...p, songCount: Math.max(0, p.songCount - 1) } : p
+          )
+        );
+        showToast(`Removed ${track.title} from playlist`);
+        return true;
+      } catch {
+        showToast("Smart playlists update automatically. Use Delete from Navidrome.");
+        return false;
+      }
+    },
+    [showToast]
+  );
+
+  const loadMixTracks = useCallback(
+    async (mixId: string, mood = selectedMood): Promise<Track[]> => {
+      const key = `${mixId}|${mood}`;
+      const acct = accountRef.current;
+      if (!acct) return mixCacheRef.current[key] ?? [];
+      if (acct.isDemo || !capabilitiesRef.current.discovery_enabled) {
+        const list =
+          mixId === "discover-mix" || mixId === "new-releases"
+            ? DEMO_DISCOVERY_TRACKS
+            : mixId === "replay-mix"
+              ? DEMO_LIBRARY_TRACKS
+              : [...DEMO_LIBRARY_TRACKS, ...DEMO_DISCOVERY_TRACKS];
+        mixCacheRef.current[key] = list;
+        return list.filter((t) => !deletedTrackIds.has(t.id));
+      }
+      const detail = await cadenceApi.fetchMix(acct, mixId, mood);
+      mixCacheRef.current[key] = detail.tracks;
+      return detail.tracks.filter((t) => !deletedTrackIds.has(t.id));
+    },
+    [deletedTrackIds, selectedMood]
+  );
+
+  const loadAlbumTracks = useCallback(
+    async (albumId: string): Promise<Track[]> => {
+      const acct = accountRef.current;
+      if (!acct) return albumCacheRef.current[albumId] ?? [];
+      if (acct.isDemo) {
+        albumCacheRef.current[albumId] = DEMO_LIBRARY_TRACKS;
+        return DEMO_LIBRARY_TRACKS;
+      }
+      const fetched = await subsonicApi.fetchAlbumTracks(acct, albumId);
+      albumCacheRef.current[albumId] = fetched;
+      return fetched.filter((t) => !deletedTrackIds.has(t.id));
+    },
+    [deletedTrackIds]
+  );
+
+  const loadPlaylistTracks = useCallback(
+    async (playlistId: string): Promise<Track[]> => {
+      const acct = accountRef.current;
+      if (!acct) return playlistCacheRef.current[playlistId] ?? [];
+      if (acct.isDemo) {
+        playlistCacheRef.current[playlistId] = DEMO_LIBRARY_TRACKS;
+        return DEMO_LIBRARY_TRACKS;
+      }
+      const fetched = await subsonicApi.fetchPlaylistTracks(acct, playlistId);
+      playlistCacheRef.current[playlistId] = fetched;
+      return fetched.filter((t) => !deletedTrackIds.has(t.id));
+    },
+    [deletedTrackIds]
+  );
+
+  const fetchLyricsForTrack = useCallback(async (track: Track): Promise<LyricsResponse | null> => {
+    const acct = accountRef.current;
+    if (!acct) return null;
+    if (acct.isDemo) return DEMO_LYRICS;
+    if (!capabilitiesRef.current.lyrics_enabled || !acct.bearerToken) return null;
+    try {
+      return await cadenceApi.fetchLyrics(acct, track);
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const visibleMoods = ["All", ...(settings.enabledMoods.length ? settings.enabledMoods : DEFAULT_SETTINGS.enabledMoods)];
+
+  return (
+    <CadenceContext.Provider
+      value={{
+        account,
+        capabilities,
+        isCheckingAuth,
+        authError,
+        route,
+        setRoute,
+        selectedMood,
+        visibleMoods,
+        selectMood,
+        homeFeed,
+        isLoadingHome,
+        playlists,
+        albums,
+        artists,
+        starredTracks,
+        isLoadingLibrary,
+        cachedTracks,
+        cacheStats,
+        queueSnapshot,
+        playerStatus,
+        isDrawerOpen,
+        setIsDrawerOpen,
+        isSettingsOpen,
+        setIsSettingsOpen,
+        trackPendingDeletion,
+        requestDeleteFromNavidrome: (track) => setTrackPendingDeletion(track),
+        cancelDeleteFromNavidrome: () => setTrackPendingDeletion(null),
+        confirmDeleteFromNavidrome,
+        deletedTrackIds,
+        savingTrackIds,
+        downloadingTrackIds,
+        isSwitchingRadioMode,
+        activeToast,
+        showToast,
+        settings,
+        updateSettings: (patch) => setSettings((prev) => ({ ...prev, ...patch })),
+        signIn,
+        loadDemoSession,
+        signOut,
+        refreshAll,
+        playTracks,
+        playSpeedDial,
+        playTrackAndStartRadio,
+        playArtistRadio,
+        playMoodMix,
+        switchRadioMode,
+        togglePlayPause: () => audioEngineRef.current?.toggle(),
+        nextTrack: () => {
+          const next = queueRef.current.advance();
+          if (next) {
+            syncQueueState();
+            void audioEngineRef.current?.playTrack(next);
+            if (queueRef.current.shouldFetchMoreRadio()) void appendMoreRadioRef.current();
+          } else {
+            audioEngineRef.current?.pause();
+          }
+        },
+        prevTrack: () => {
+          if (playerStatus.currentTime > 4) {
+            audioEngineRef.current?.seek(0);
+            return;
+          }
+          const prev = queueRef.current.previous();
+          if (prev) {
+            syncQueueState();
+            void audioEngineRef.current?.playTrack(prev);
+          }
+        },
+        jumpToQueueIndex: (idx) => {
+          const target = queueRef.current.jump(idx);
+          if (target) {
+            syncQueueState();
+            void audioEngineRef.current?.playTrack(target);
+            if (queueRef.current.shouldFetchMoreRadio()) void appendMoreRadioRef.current();
+          }
+        },
+        seekTo: (sec) => audioEngineRef.current?.seek(sec),
+        toggleShuffle: () => {
+          queueRef.current.toggleShuffle();
+          syncQueueState();
+        },
+        cycleRepeat: () => {
+          queueRef.current.cycleRepeat();
+          syncQueueState();
+        },
+        saveToLibrary,
+        toggleStar,
+        downloadOffline,
+        removeOfflineDownload,
+        clearOfflineDownloads,
+        isDownloaded: (trackId) => cachedIdsRef.current.has(trackId),
+        removeTrackFromPlaylist,
+        loadMixTracks,
+        getCachedMixTracks: (mixId, mood = selectedMood) => {
+          const list = mixCacheRef.current[`${mixId}|${mood}`];
+          return list ? list.filter((t) => !deletedTrackIds.has(t.id)) : null;
+        },
+        loadAlbumTracks,
+        getCachedAlbumTracks: (albumId) => {
+          const list = albumCacheRef.current[albumId];
+          return list ? list.filter((t) => !deletedTrackIds.has(t.id)) : null;
+        },
+        loadPlaylistTracks,
+        getCachedPlaylistTracks: (playlistId) => {
+          const list = playlistCacheRef.current[playlistId];
+          return list ? list.filter((t) => !deletedTrackIds.has(t.id)) : null;
+        },
+        fetchLyricsForTrack,
+        getCachedRadioTracks: (mode) => {
+          const sid = queueRef.current.radioSessionId;
+          if (!sid) return null;
+          return radioModeCacheRef.current[sid]?.[mode] ?? null;
+        },
+        artworkUrlFor: (raw) => cadenceApi.resolveArtworkUrl(account, raw),
+        searchTriggerTick,
+        triggerSearchFocus: () => setSearchTriggerTick((n) => n + 1),
+      }}
+    >
+      {children}
+    </CadenceContext.Provider>
+  );
+}
+
+export function useCadence(): CadenceContextValue {
+  const ctx = useContext(CadenceContext);
+  if (!ctx) throw new Error("useCadence must be used inside CadenceProvider");
+  return ctx;
+}

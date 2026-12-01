@@ -62,6 +62,14 @@ Native Apple **SF Pro** (`Font.system(..., design: .default)`) plus **SF Mono** 
 - **Tap targets & Accessibility:** Minimum `40pt` to `44pt` hit areas on action controls; respects `@Environment(\.accessibilityReduceMotion)` (falls back to crisp `0.15s` opacity transitions and disables ambient skeleton pulsing).
 - **Maintenance Checklist:** Every new UI screen must adopt `.cadenceScrollEdgeEffects()`, isolate time-varying playback readers from static headers/art grids, gate iOS 26 modifiers behind `#available(iOS 26, *)`, and verify snapshot tests in `CadenceSnapshotTests`.
 
+## Desktop Windows Hybrid (`2026-12-01`)
+
+The Tauri 2 Windows client (`desktop/`) adapts the Cadence Obsidian tokens into an Apple Music x YouTube Music widescreen workspace without extra toolbar clutter:
+
+- **Decluttered Left Rail (`236px`):** Compact `Search (Ctrl+K)` trigger, primary navigation (`Home`, `Mixes & Radio`, `Library`), scrollable Navidrome `Playlists` list, and one 4-section `Settings` modal (`<dialog>`).
+- **Widescreen Stage (`max-width: 1200px`):** Dynamic mood `--ambient-tint` wash behind a blurred Featured Hero Banner (`Open Mix` + `Play Radio`), Speed Dial grid, 2-column Quick Picks, and horizontal Mix/Artist/Album shelves with scroll chevrons.
+- **Slide-Over Right Drawer (`420px`) & Bottom Dock (`82px`):** Persistent bottom player bar with equal-power crossfade status badge (`Gapless` or `2s/4s/6s/8s Fade`), Windows SMTC media key sync, and a slide-over drawer switching cleanly across `Up Next` (with instant `Familiar` / `Balanced` / `Discover` pills), synced `Lyrics`, and `Related` tracks.
+
 ## Source & License Provenance
 
 - Design system authored for **Cadence** (`2026-11-27`, Liquid Glass & performance update `2026-11-29`), MIT licensed.
