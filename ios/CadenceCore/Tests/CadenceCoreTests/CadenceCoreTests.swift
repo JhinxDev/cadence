@@ -264,4 +264,45 @@ final class CadenceCoreTests: XCTestCase {
         XCTAssertNil(decodedLegacy.modeTracks)
         XCTAssertNil(decodedLegacy.tracks(for: .discover))
     }
+
+    func testCrossfadeCurveEqualPowerAndBounds() {
+        let start = CrossfadeCurve.gains(progress: 0.0)
+        XCTAssertEqual(start.outgoing, 1.0, accuracy: 0.001)
+        XCTAssertEqual(start.incoming, 0.0, accuracy: 0.001)
+
+        let mid = CrossfadeCurve.gains(progress: 0.5)
+        let powerSum = mid.outgoing * mid.outgoing + mid.incoming * mid.incoming
+        XCTAssertEqual(powerSum, 1.0, accuracy: 0.001)
+
+        let end = CrossfadeCurve.gains(progress: 1.0)
+        XCTAssertEqual(end.outgoing, 0.0, accuracy: 0.001)
+        XCTAssertEqual(end.incoming, 1.0, accuracy: 0.001)
+
+        let clampedLow = CrossfadeCurve.gains(progress: -0.5)
+        XCTAssertEqual(clampedLow.outgoing, 1.0, accuracy: 0.001)
+        let clampedHigh = CrossfadeCurve.gains(progress: 2.0)
+        XCTAssertEqual(clampedHigh.incoming, 1.0, accuracy: 0.001)
+    }
+
+    func testQueueEngineRemoveTrackAdjustsCurrentIndex() {
+        let t1 = Track(id: "t1", title: "One", artist: "Artist", album: "Album", durationSec: 120)
+        let t2 = Track(id: "t2", title: "Two", artist: "Artist", album: "Album", durationSec: 120)
+        let t3 = Track(id: "t3", title: "Three", artist: "Artist", album: "Album", durationSec: 120)
+
+        let engine = QueueEngine()
+        engine.load(tracks: [t1, t2, t3], startAt: 2)
+        XCTAssertEqual(engine.currentTrack?.id, "t3")
+
+        // Removing a track before currentIndex shifts currentIndex down to keep pointing at t3.
+        engine.removeTrack(id: "t1")
+        XCTAssertEqual(engine.tracks.map(\.id), ["t2", "t3"])
+        XCTAssertEqual(engine.currentIndex, 1)
+        XCTAssertEqual(engine.currentTrack?.id, "t3")
+
+        // Removing the current track keeps the clamped index valid.
+        engine.removeTrack(id: "t3")
+        XCTAssertEqual(engine.tracks.map(\.id), ["t2"])
+        XCTAssertEqual(engine.currentIndex, 0)
+        XCTAssertEqual(engine.currentTrack?.id, "t2")
+    }
 }

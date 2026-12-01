@@ -2,6 +2,14 @@
 
 All notable changes to Cadence will be documented in this file.
 
+## [0.1.7] - 2026-12-01
+
+### Added & Improved
+- Added Apple Music-style equal-power crossfade and 15-second track pre-buffering in `AudioPlaybackController` (`CrossfadeCurve`), configurable via Settings (`Off`, `2 seconds`, `4 seconds` default, `6 seconds`, `8 seconds`) with clean gapless fallback when standby buffering finishes near track end.
+- Added **Remove from Playlist** and **Delete from Navidrome** (with confirmation alert) inside track row menus (`TrackRowView`) and **Delete from Navidrome** inside the **Now Playing** sheet menu (`NowPlayingView`), backed by `DELETE /api/v1/library/tracks/{track_id}` (`delete_library_track`) with path-traversal protection, empty-folder pruning, and automatic Navidrome rescanning.
+- Cleaned up stale **Fascinating Earthbound Objects** and **KAVver.** tracks and normalized `/data/music` ownership on the live server so smart playlists such as `New in Navidrome` reflect deletions immediately.
+- Optimized end-to-end loading speed across server and iOS: stable cacheable cover art URLs (replacing randomized salts), a 256-entry / 20 MB server-side artwork LRU cache, a shared pooled `httpx.AsyncClient` for upstream streaming and artwork proxying, stale-while-revalidate caching on `/api/v1/mixes/{mix_id}`, batched SQLite discovery upserts, and in-memory detail caches on iOS for Mix, Album, and Playlist views.
+
 ## [0.1.6] - 2026-11-30
 
 ### Fixed & Improved

@@ -505,6 +505,7 @@ struct TrackRowView: View {
     let track: Track
     let onTap: () -> Void
     var onStartRadio: (() -> Void)? = nil
+    var onRemoveFromPlaylist: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 10) {
@@ -591,12 +592,24 @@ struct TrackRowView: View {
                 }
 
                 if appState.isDownloaded(track.id) {
-                    Button("Remove Offline Download", systemImage: "trash", role: .destructive) {
+                    Button("Remove Offline Download", systemImage: "icloud.slash", role: .destructive) {
                         Task { await appState.removeOfflineDownload(track) }
                     }
                 } else {
                     Button("Download Offline", systemImage: "arrow.down.circle") {
                         Task { await appState.downloadOffline([track]) }
+                    }
+                }
+
+                if let onRemoveFromPlaylist {
+                    Button("Remove from Playlist", systemImage: "minus.circle", role: .destructive) {
+                        onRemoveFromPlaylist()
+                    }
+                }
+
+                if track.inLibrary && (appState.capabilities.saveToLibraryEnabled || appState.account?.isDemo == true) {
+                    Button("Delete from Navidrome", systemImage: "trash", role: .destructive) {
+                        appState.requestDeleteFromNavidrome(track)
                     }
                 }
             } label: {

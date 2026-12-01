@@ -44,6 +44,23 @@ struct MainTabView: View {
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(32)
         }
+        .alert(
+            "Delete from Navidrome?",
+            isPresented: Binding(
+                get: { appState.trackPendingDeletion != nil && !appState.isNowPlayingPresented },
+                set: { if !$0 { appState.trackPendingDeletion = nil } }
+            ),
+            presenting: appState.trackPendingDeletion
+        ) { track in
+            Button("Delete File", role: .destructive) {
+                Task { await appState.confirmDeleteFromNavidrome(track) }
+            }
+            Button("Cancel", role: .cancel) {
+                appState.trackPendingDeletion = nil
+            }
+        } message: { track in
+            Text("This permanently deletes \"\(track.title)\" by \(track.artist) from your Navidrome music library.")
+        }
     }
 
     @ViewBuilder

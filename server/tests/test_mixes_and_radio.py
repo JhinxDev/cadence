@@ -217,3 +217,30 @@ def test_radio_ratios_discover_100pct_and_cached_mode_switch(
     assert sw_data["mode"] == "discover"
     assert len(sw_data["tracks"]) >= 4
     assert all(not t["in_library"] and t["source"] == "discovery" for t in sw_data["tracks"])
+
+
+def test_mix_detail_swr_cache_hit(test_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    headers = _auth_headers(test_client)
+    nav = test_client.app.state.navidrome  # type: ignore[attr-defined]
+    engine = test_client.app.state.engine  # type: ignore[attr-defined]
+
+    starred_calls = 0
+    orig_get_starred = nav.get_starred
+
+    async def tracked_get_starred(username: str, password: str):  # type: ignore[no-untyped-def]
+        nonlocal starred_calls
+        starred_calls += 1
+        return await orig_get_starred(username, password)
+
+    monkeypatch.setattr(nav, "get_starred", tracked_get_starred)
+    engine.invalidate_user("tester")
+
+    m1 = test_client.get("/api/v1/mixes/supermix?mood=All", headers=headers)
+    assert m1.status_code == 200
+    assert starred_calls == 1
+
+    # Second hit uses cached mix detail + taste profile with 0 extra Navidrome calls
+    m2 = test_client.get("/api/v1/mixes/supermix?mood=All", headers=headers)
+    assert m2.status_code == 200
+    assert m2.json() == m1.json()
+    assert starred_calls == 1

@@ -64,6 +64,14 @@ public enum AudioRoutePolicy {
     }
 }
 
+public enum CrossfadeCurve {
+    public static func gains(progress: Double) -> (outgoing: Float, incoming: Float) {
+        let clamped = min(max(progress, 0.0), 1.0)
+        let angle = clamped * (Double.pi / 2.0)
+        return (outgoing: Float(cos(angle)), incoming: Float(sin(angle)))
+    }
+}
+
 @MainActor
 @Observable
 public final class AudioPlaybackController {
@@ -72,6 +80,7 @@ public final class AudioPlaybackController {
     public private(set) var currentTime: TimeInterval = 0
     public private(set) var duration: TimeInterval = 0
     public private(set) var isBuffering: Bool = false
+    public var crossfadeDuration: TimeInterval = 4.0
 
     public var onRequestMoreRadio: (@MainActor () async -> Void)?
     public var onScrobble: (@MainActor (Track, Bool) async -> Void)?
@@ -85,6 +94,12 @@ public final class AudioPlaybackController {
     private var endObserver: NSObjectProtocol?
     private var failedObserver: NSObjectProtocol?
     private var stalledObserver: NSObjectProtocol?
+    private var nextPlayer: AVPlayer?
+    private var nextTrackId: String?
+    private var isPreparingNext: Bool = false
+    private var outgoingPlayer: AVPlayer?
+    private var crossfadeTimer: Timer?
+    private var isCrossfading: Bool = false
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
     private var mediaResetObserver: NSObjectProtocol?
@@ -129,6 +144,7 @@ public final class AudioPlaybackController {
         radioMode: RadioMode = .balanced,
         contextTitle: String? = nil
     ) {
+        cancelCrossfadeAndStandby()
         queue.load(
             tracks: tracks,
             startAt: index,
@@ -140,6 +156,7 @@ public final class AudioPlaybackController {
     }
 
     public func restoreSession(_ snapshot: PlaybackSessionSnapshot) {
+        cancelCrossfadeAndStandby()
         #if canImport(AVFoundation)
         cleanupItemObservers()
         player?.pause()
@@ -225,6 +242,7 @@ public final class AudioPlaybackController {
     }
 
     public func next() {
+        cancelCrossfadeAndStandby()
         guard queue.advance() != nil else {
             pause()
             return
@@ -236,6 +254,7 @@ public final class AudioPlaybackController {
     }
 
     public func previous() {
+        cancelCrossfadeAndStandby()
         if currentTime > 4 {
             seek(to: 0)
             return
@@ -245,6 +264,7 @@ public final class AudioPlaybackController {
     }
 
     public func jump(to index: Int) {
+        cancelCrossfadeAndStandby()
         guard queue.jump(to: index) != nil else { return }
         startCurrentTrack()
         if queue.shouldFetchMoreRadio() {
@@ -253,6 +273,7 @@ public final class AudioPlaybackController {
     }
 
     public func seek(to seconds: TimeInterval) {
+        cancelCrossfadeAndStandby()
         let clamped = max(0, seconds)
         #if canImport(AVFoundation)
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
@@ -264,6 +285,7 @@ public final class AudioPlaybackController {
     }
 
     public func pause() {
+        cancelCrossfadeAndStandby()
         #if canImport(AVFoundation)
         player?.pause()
         #endif
@@ -349,19 +371,7 @@ public final class AudioPlaybackController {
         prefetchUpcoming(limit: 3)
         runWithBackgroundTask(name: "CadenceTrackTransition") { [weak self] in
             guard let self else { return }
-            let localURL = await self.cacheManager.localFileURL(for: track.id)
-            let streamURL: URL?
-            if let localURL {
-                streamURL = localURL
-            } else if let account = self.activeAccount {
-                streamURL = self.apiClient.streamURL(account: account, track: track, subsonic: self.subsonicClient)
-            } else if let preview = track.previewURL {
-                streamURL = URL(string: preview)
-            } else {
-                streamURL = nil
-            }
-
-            guard let streamURL else {
+            guard let streamURL = await self.resolveStreamURL(for: track) else {
                 self.isBuffering = false
                 self.isPlaying = false
                 return
@@ -369,6 +379,74 @@ public final class AudioPlaybackController {
 
             await self.loadAndPlay(url: streamURL, track: track, seekTo: startSeconds)
         }
+    }
+
+    private func resolveStreamURL(for track: Track) async -> URL? {
+        if let localURL = await cacheManager.localFileURL(for: track.id) {
+            return localURL
+        }
+        if let account = activeAccount {
+            return apiClient.streamURL(account: account, track: track, subsonic: subsonicClient)
+        }
+        if let preview = track.previewURL {
+            return URL(string: preview)
+        }
+        return nil
+    }
+
+    private func cancelCrossfadeAndStandby() {
+        #if canImport(AVFoundation)
+        crossfadeTimer?.invalidate()
+        crossfadeTimer = nil
+        outgoingPlayer?.pause()
+        outgoingPlayer?.volume = 1.0
+        outgoingPlayer = nil
+        isCrossfading = false
+        player?.volume = 1.0
+        nextPlayer?.pause()
+        nextPlayer = nil
+        nextTrackId = nil
+        isPreparingNext = false
+        #endif
+    }
+
+    private func peekNextTrack() -> Track? {
+        guard !queue.isShuffled, queue.repeatMode != .one else { return nil }
+        let nextIndex = queue.currentIndex + 1
+        if nextIndex < queue.tracks.count {
+            return queue.tracks[nextIndex]
+        }
+        if queue.repeatMode == .all, !queue.tracks.isEmpty {
+            return queue.tracks[0]
+        }
+        return nil
+    }
+
+    private func prepareUpcomingTrack() {
+        #if canImport(AVFoundation)
+        guard !isPreparingNext, !isCrossfading, let next = peekNextTrack(), nextTrackId != next.id else {
+            return
+        }
+        isPreparingNext = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isPreparingNext = false }
+            guard let url = await self.resolveStreamURL(for: next) else { return }
+            guard self.peekNextTrack()?.id == next.id, !self.isCrossfading else { return }
+            let item = AVPlayerItem(url: url)
+            item.preferredForwardBufferDuration = 15.0
+            let upcoming = AVPlayer(playerItem: item)
+            upcoming.automaticallyWaitsToMinimizeStalling = true
+            upcoming.allowsExternalPlayback = true
+            #if os(iOS)
+            upcoming.usesExternalPlaybackWhileExternalScreenIsActive = false
+            #endif
+            upcoming.volume = 0
+            self.nextPlayer?.pause()
+            self.nextPlayer = upcoming
+            self.nextTrackId = next.id
+        }
+        #endif
     }
 
     private func loadAndPlay(url: URL, track: Track, seekTo initialSeek: TimeInterval = 0) async {
@@ -380,7 +458,11 @@ public final class AudioPlaybackController {
 
         cleanupItemObservers()
         let item = AVPlayerItem(url: url)
-        if player == nil {
+        let activePlayer: AVPlayer
+        if let existing = player {
+            existing.replaceCurrentItem(with: item)
+            activePlayer = existing
+        } else {
             let created = AVPlayer(playerItem: item)
             created.automaticallyWaitsToMinimizeStalling = true
             created.allowsExternalPlayback = true
@@ -389,20 +471,116 @@ public final class AudioPlaybackController {
             #endif
             player = created
             attachPlayerStatusObserver(created)
-        } else {
-            player?.replaceCurrentItem(with: item)
+            activePlayer = created
         }
+        activePlayer.volume = 1.0
         if initialSeek > 0.5 {
-            player?.seek(to: CMTime(seconds: initialSeek, preferredTimescale: 600), completionHandler: { _ in })
+            activePlayer.seek(to: CMTime(seconds: initialSeek, preferredTimescale: 600), completionHandler: { _ in })
         }
 
+        attachItemAndTimeObservers(player: activePlayer, item: item, track: track)
+
+        activePlayer.play()
+        isPlaying = true
+        isBuffering = false
+        updateNowPlayingInfo()
+        await onScrobble?(track, false)
+        #endif
+    }
+
+    #if canImport(AVFoundation)
+    private func promotePreparedNext(_ upcoming: AVPlayer, fadeDuration: TimeInterval?) {
+        guard queue.advance() != nil, let newTrack = queue.currentTrack else { return }
+        let oldPlayer = self.player
+        cleanupItemObservers()
+        nextPlayer = nil
+        nextTrackId = nil
+        isPreparingNext = false
+
+        player = upcoming
+        attachPlayerStatusObserver(upcoming)
+        currentTime = 0
+        duration = TimeInterval(max(newTrack.durationSec, 1))
+        scrobbleSubmittedForId = nil
+        pausedAt = nil
+
+        if let item = upcoming.currentItem {
+            attachItemAndTimeObservers(player: upcoming, item: item, track: newTrack)
+        }
+
+        if let fadeDuration, fadeDuration > 0.2, let oldPlayer {
+            outgoingPlayer?.pause()
+            outgoingPlayer = oldPlayer
+            isCrossfading = true
+            upcoming.volume = 0
+            upcoming.play()
+            crossfadeTimer?.invalidate()
+            let startDate = Date()
+            crossfadeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] timer in
+                Task { @MainActor [weak self] in
+                    guard let self else {
+                        timer.invalidate()
+                        return
+                    }
+                    self.stepCrossfade(timer: timer, startDate: startDate, duration: fadeDuration)
+                }
+            }
+        } else {
+            oldPlayer?.pause()
+            outgoingPlayer?.pause()
+            outgoingPlayer = nil
+            isCrossfading = false
+            upcoming.volume = 1.0
+            upcoming.play()
+        }
+
+        isPlaying = true
+        isBuffering = false
+        updateNowPlayingInfo()
+        prefetchUpcoming(limit: 3)
+        if queue.shouldFetchMoreRadio() {
+            prefetchRadioInBackground()
+        }
+        notifyPersistSession(force: true)
+        Task { await self.onScrobble?(newTrack, false) }
+    }
+
+    private func stepCrossfade(timer: Timer, startDate: Date, duration fadeDuration: TimeInterval) {
+        guard isCrossfading else {
+            timer.invalidate()
+            return
+        }
+        let elapsed = Date().timeIntervalSince(startDate)
+        let progress = fadeDuration > 0 ? min(1.0, elapsed / fadeDuration) : 1.0
+        let gains = CrossfadeCurve.gains(progress: progress)
+        outgoingPlayer?.volume = gains.outgoing
+        player?.volume = gains.incoming
+        if progress >= 1.0 {
+            timer.invalidate()
+            crossfadeTimer = nil
+            outgoingPlayer?.pause()
+            outgoingPlayer?.volume = 1.0
+            outgoingPlayer = nil
+            player?.volume = 1.0
+            isCrossfading = false
+        }
+    }
+
+    private func attachItemAndTimeObservers(player targetPlayer: AVPlayer, item: AVPlayerItem, track _: Track) {
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.next()
+                guard let self else { return }
+                if let upcoming = self.nextPlayer,
+                   self.nextTrackId == self.peekNextTrack()?.id,
+                   upcoming.currentItem?.status != .failed {
+                    self.promotePreparedNext(upcoming, fadeDuration: nil)
+                } else {
+                    self.next()
+                }
             }
         }
 
@@ -442,7 +620,7 @@ public final class AudioPlaybackController {
         }
 
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
-        timeObserver = player?.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+        timeObserver = targetPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let sec = time.seconds
@@ -451,6 +629,24 @@ public final class AudioPlaybackController {
                 }
                 if let itemDur = self.player?.currentItem?.duration.seconds, itemDur.isFinite, itemDur > 0 {
                     self.duration = itemDur
+                    let remaining = itemDur - sec
+                    if remaining > 0.5 && remaining <= max(18.0, self.crossfadeDuration + 10.0) {
+                        self.prepareUpcomingTrack()
+                    }
+                    let effectiveFade = self.crossfadeDuration > 0.25 && itemDur > self.crossfadeDuration * 2.5
+                        ? min(self.crossfadeDuration, max(0, (itemDur - 6.0) / 3.0))
+                        : 0.0
+                    if effectiveFade > 0.25,
+                       self.isPlaying,
+                       !self.isCrossfading,
+                       remaining <= effectiveFade,
+                       remaining > 0.2,
+                       let upcoming = self.nextPlayer,
+                       self.nextTrackId == self.peekNextTrack()?.id,
+                       upcoming.currentItem?.status == .readyToPlay {
+                        self.promotePreparedNext(upcoming, fadeDuration: effectiveFade)
+                        return
+                    }
                 }
                 self.isBuffering = self.player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
                 if Date().timeIntervalSince(self.lastNowPlayingSync) >= 5.0 {
@@ -465,20 +661,14 @@ public final class AudioPlaybackController {
                 }
             }
         }
-
-        player?.play()
-        isPlaying = true
-        isBuffering = false
-        updateNowPlayingInfo()
-        await onScrobble?(track, false)
-        #endif
     }
+    #endif
 
     private func attachPlayerStatusObserver(_ avPlayer: AVPlayer) {
         statusObserver?.invalidate()
         statusObserver = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, player === self.player else { return }
                 switch player.timeControlStatus {
                 case .playing:
                     self.isPlaying = true
@@ -538,6 +728,7 @@ public final class AudioPlaybackController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if type == .began {
+                    self.cancelCrossfadeAndStandby()
                     self.player?.pause()
                     self.pausedAt = Date()
                     self.isPlaying = false

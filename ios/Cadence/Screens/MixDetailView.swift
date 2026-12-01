@@ -30,8 +30,8 @@ struct MixDetailView: View {
 
                         HStack(spacing: 12) {
                             Button {
-                                guard !tracks.isEmpty else { return }
-                                appState.player.play(tracks: tracks, startAt: 0, contextTitle: mix.title)
+                                guard !displayedTracks.isEmpty else { return }
+                                appState.player.play(tracks: displayedTracks, startAt: 0, contextTitle: mix.title)
                             } label: {
                                 Label("Play Mix", systemImage: "play.fill")
                                     .font(.system(size: 15, weight: .bold))
@@ -44,8 +44,8 @@ struct MixDetailView: View {
                             .buttonStyle(CadencePressStyle(pressedScale: 0.96))
 
                             Button {
-                                guard !tracks.isEmpty else { return }
-                                appState.player.play(tracks: tracks.shuffled(), startAt: 0, contextTitle: mix.title)
+                                guard !displayedTracks.isEmpty else { return }
+                                appState.player.play(tracks: displayedTracks.shuffled(), startAt: 0, contextTitle: mix.title)
                             } label: {
                                 Label("Shuffle", systemImage: "shuffle")
                                     .font(.system(size: 15, weight: .semibold))
@@ -68,11 +68,11 @@ struct MixDetailView: View {
                             .padding(.top, 30)
                     } else {
                         LazyVStack(spacing: 12) {
-                            ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                            ForEach(Array(displayedTracks.enumerated()), id: \.element.id) { index, track in
                                 TrackRowView(
                                     track: track,
                                     onTap: {
-                                        appState.player.play(tracks: tracks, startAt: index, contextTitle: mix.title)
+                                        appState.player.play(tracks: displayedTracks, startAt: index, contextTitle: mix.title)
                                     },
                                     onStartRadio: {
                                         Task { await appState.playTrackAndStartRadio(track) }
@@ -89,30 +89,24 @@ struct MixDetailView: View {
             .cadenceScrollEdgeEffects()
         }
         .toolbarTitleDisplayMode(.inline)
-        .task {
+        .task(id: "\(mix.id)|\(appState.selectedMood)") {
+            if let cached = appState.cachedMixTracks(mixId: mix.id, mood: appState.selectedMood), !cached.isEmpty {
+                tracks = cached
+                isLoading = false
+            }
             await loadMix()
         }
     }
 
+    private var displayedTracks: [Track] {
+        tracks.filter { !appState.deletedTrackIds.contains($0.id) }
+    }
+
     private func loadMix() async {
         defer { isLoading = false }
-        guard let account = appState.account else { return }
-        if account.isDemo || !appState.capabilities.discoveryEnabled {
-            if mix.id == "discover-mix" || mix.id == "new-releases" {
-                tracks = DemoCatalog.discoveryTracks
-            } else if mix.id == "replay-mix" || mix.id == "forgotten-favorites" {
-                tracks = DemoCatalog.libraryTracks
-            } else {
-                tracks = DemoCatalog.libraryTracks + DemoCatalog.discoveryTracks
-            }
-            return
-        }
-        if let detail = try? await appState.apiClient.fetchMix(
-            account: account,
-            mixId: mix.id,
-            mood: appState.selectedMood
-        ) {
-            tracks = detail.tracks
+        let fetched = await appState.loadMixTracks(mixId: mix.id, mood: appState.selectedMood)
+        if !fetched.isEmpty || tracks.isEmpty {
+            tracks = fetched
         }
     }
 }

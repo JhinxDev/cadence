@@ -56,3 +56,29 @@ def test_save_and_auto_save_star(test_client: TestClient) -> None:
     sync_resp = test_client.post("/api/v1/playlists/sync-to-navidrome", headers=headers)
     assert sync_resp.status_code == 200
     assert sync_resp.json()["synced_playlists"] >= 1
+
+    # Delete saved library track and prune empty album/artist directories
+    del_resp = test_client.delete("/api/v1/library/tracks/lib-saved-99", headers=headers)
+    assert del_resp.status_code == 200
+    assert del_resp.json()["status"] == "deleted"
+    assert not saved_files[0].exists()
+    assert not (music_dir / "Cadence" / "Shay").exists()
+
+    # Path traversal in Navidrome song path is rejected with 403
+    nav = test_client.app.state.navidrome  # type: ignore[attr-defined]
+    nav.library_songs.append(
+        {
+            "id": "lib-escape",
+            "title": "Escape",
+            "artist": "Bad",
+            "album": "Bad",
+            "duration": 100,
+            "path": "../../etc/passwd",
+        }
+    )
+    esc_resp = test_client.delete("/api/v1/library/tracks/lib-escape", headers=headers)
+    assert esc_resp.status_code == 403
+
+    # External discovery IDs cannot be deleted via library endpoint
+    ext_resp = test_client.delete("/api/v1/library/tracks/ext:deezer:2001", headers=headers)
+    assert ext_resp.status_code == 400

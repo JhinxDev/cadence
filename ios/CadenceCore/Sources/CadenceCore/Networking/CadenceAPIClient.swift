@@ -50,6 +50,18 @@ public struct StarTrackResult: Codable, Sendable {
     }
 }
 
+public struct DeleteTrackResult: Codable, Sendable {
+    public let status: String
+    public let trackId: String
+    public let deletedPath: String?
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case trackId = "track_id"
+        case deletedPath = "deleted_path"
+    }
+}
+
 public final class CadenceAPIClient: Sendable {
     private let session: URLSession
     private let decoder: JSONDecoder
@@ -215,6 +227,11 @@ public final class CadenceAPIClient: Sendable {
         )
     }
 
+    public func deleteTrack(account: UserAccount, trackId: String) async throws -> DeleteTrackResult {
+        let encodedId = trackId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trackId
+        return try await delete(account: account, path: "/api/v1/library/tracks/\(encodedId)")
+    }
+
     public func resolveURL(account: UserAccount, rawPathOrURL: String?) -> URL? {
         guard let rawPathOrURL, !rawPathOrURL.isEmpty else { return nil }
         if rawPathOrURL.hasPrefix("http://") || rawPathOrURL.hasPrefix("https://") {
@@ -279,6 +296,23 @@ public final class CadenceAPIClient: Sendable {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         req.httpBody = try JSONEncoder().encode(body)
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw CadenceAPIError.serverError("No response") }
+        if http.statusCode == 401 { throw CadenceAPIError.unauthorized }
+        guard http.statusCode < 400 else {
+            throw CadenceAPIError.serverError("HTTP \(http.statusCode)")
+        }
+        return try decoder.decode(T.self, from: data)
+    }
+
+    private func delete<T: Decodable>(account: UserAccount, path: String) async throws -> T {
+        let base = Self.normalizedBaseURL(account.serverURL)
+        guard let url = URL(string: "\(base)\(path)") else { throw CadenceAPIError.invalidURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = "DELETE"
+        if let token = account.bearerToken {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw CadenceAPIError.serverError("No response") }
         if http.statusCode == 401 { throw CadenceAPIError.unauthorized }

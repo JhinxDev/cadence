@@ -22,7 +22,9 @@ async def proxy_subsonic(subpath: str, request: Request) -> Response:
     headers["accept-encoding"] = "identity"
     body = await request.body()
 
-    client = httpx.AsyncClient(timeout=30.0, follow_redirects=True)
+    shared_client: httpx.AsyncClient | None = getattr(request.app.state, "http_client", None)
+    owns_client = shared_client is None
+    client = shared_client or httpx.AsyncClient(timeout=30.0, follow_redirects=True)
     req = client.build_request(
         method=request.method,
         url=target,
@@ -43,7 +45,8 @@ async def proxy_subsonic(subpath: str, request: Request) -> Response:
                 yield chunk
         finally:
             await upstream.aclose()
-            await client.aclose()
+            if owns_client:
+                await client.aclose()
 
     return StreamingResponse(
         stream_body(),

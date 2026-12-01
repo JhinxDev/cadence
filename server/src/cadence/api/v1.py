@@ -1,6 +1,7 @@
 """Core /api/v1 REST routes for the Cadence iOS client."""
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -15,9 +16,10 @@ from cadence.clients.navidrome import NavidromeClient
 from cadence.config import Settings
 from cadence.db import Database
 from cadence.engine.mixes import DiscoveryEngine
-from cadence.engine.saver import save_discovery_track
+from cadence.engine.saver import delete_library_track, save_discovery_track
 from cadence.models import (
     CapabilitiesResponse,
+    DeleteTrackResponse,
     HomeFeedResponse,
     LoginRequest,
     LoginResponse,
@@ -39,6 +41,45 @@ from cadence.models import (
 from cadence.providers.base import AudioProvider
 
 router = APIRouter(prefix="/api/v1", tags=["cadence"])
+
+
+class _ArtworkCache:
+    def __init__(self, max_entries: int = 256, max_bytes: int = 20 * 1024 * 1024) -> None:
+        self._max_entries = max_entries
+        self._max_bytes = max_bytes
+        self._entries: OrderedDict[tuple[str, int], tuple[bytes, str]] = OrderedDict()
+        self._total_bytes = 0
+
+    def get(self, key: tuple[str, int]) -> tuple[bytes, str] | None:
+        val = self._entries.get(key)
+        if val is None:
+            return None
+        self._entries.move_to_end(key)
+        return val
+
+    def put(self, key: tuple[str, int], content: bytes, media_type: str) -> None:
+        if len(content) > self._max_bytes // 4:
+            return
+        old = self._entries.pop(key, None)
+        if old is not None:
+            self._total_bytes -= len(old[0])
+        self._entries[key] = (content, media_type)
+        self._total_bytes += len(content)
+        while len(self._entries) > self._max_entries or self._total_bytes > self._max_bytes:
+            _, evicted = self._entries.popitem(last=False)
+            self._total_bytes -= len(evicted[0])
+
+
+def _get_artwork_cache(request: Request) -> _ArtworkCache:
+    cache: _ArtworkCache | None = getattr(request.app.state, "artwork_cache", None)
+    if cache is None:
+        cache = _ArtworkCache()
+        request.app.state.artwork_cache = cache
+    return cache
+
+
+def _get_http_client(request: Request) -> httpx.AsyncClient | None:
+    return getattr(request.app.state, "http_client", None)
 
 
 def _capabilities(settings: Settings) -> CapabilitiesResponse:
@@ -398,7 +439,9 @@ async def stream_track(
         url = navidrome.build_url(
             "stream.view", session.username, session.password, {"id": track_id}
         )
-        return await _proxy_upstream_stream(url, request.headers.get("range"))
+        return await _proxy_upstream_stream(
+            url, request.headers.get("range"), http_client=_get_http_client(request)
+        )
 
     track = await db.get_discovery_track(track_id)
     if track is None:
@@ -408,7 +451,9 @@ async def stream_track(
         url = navidrome.build_url(
             "stream.view", session.username, session.password, {"id": track.navidrome_id}
         )
-        return await _proxy_upstream_stream(url, request.headers.get("range"))
+        return await _proxy_upstream_stream(
+            url, request.headers.get("range"), http_client=_get_http_client(request)
+        )
 
     resolved = await provider.resolve_stream(track)
     if resolved.file_path is not None and resolved.file_path.exists():
@@ -442,17 +487,26 @@ async def stream_track(
         )
 
     if resolved.remote_url:
-        return await _proxy_upstream_stream(resolved.remote_url, request.headers.get("range"))
+        return await _proxy_upstream_stream(
+            resolved.remote_url,
+            request.headers.get("range"),
+            http_client=_get_http_client(request),
+        )
 
     raise HTTPException(status_code=502, detail="Unable to resolve discovery stream")
 
 
-async def _proxy_upstream_stream(url: str, range_header: str | None) -> Response:
+async def _proxy_upstream_stream(
+    url: str,
+    range_header: str | None,
+    http_client: httpx.AsyncClient | None = None,
+) -> Response:
     req_headers: dict[str, str] = {}
     if range_header:
         req_headers["Range"] = range_header
 
-    client = httpx.AsyncClient(timeout=30.0, follow_redirects=True)
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=30.0, follow_redirects=True)
     req = client.build_request("GET", url, headers=req_headers)
     upstream = await client.send(req, stream=True)
 
@@ -467,7 +521,8 @@ async def _proxy_upstream_stream(url: str, range_header: str | None) -> Response
                 yield chunk
         finally:
             await upstream.aclose()
-            await client.aclose()
+            if owns_client:
+                await client.aclose()
 
     return StreamingResponse(
         body_iter(),
@@ -484,6 +539,16 @@ async def get_artwork(
     size: int = Query(default=600, ge=64, le=1200),
     session: UserSession = Depends(require_session),
 ) -> Response:
+    art_cache = _get_artwork_cache(request)
+    cache_key = (art_id, size)
+    cached = art_cache.get(cache_key)
+    if cached is not None:
+        return Response(
+            content=cached[0],
+            media_type=cached[1],
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
     navidrome = _get_navidrome(request)
     url = navidrome.build_url(
         "getCoverArt.view",
@@ -491,13 +556,19 @@ async def get_artwork(
         session.password,
         {"id": art_id, "size": size},
     )
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(url)
+    shared_client = _get_http_client(request)
+    if shared_client is not None:
+        resp = await shared_client.get(url, timeout=10.0)
+    else:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(url)
     if resp.status_code != 200:
         raise HTTPException(status_code=404, detail="Artwork not found")
+    media_type = resp.headers.get("content-type", "image/jpeg")
+    art_cache.put(cache_key, resp.content, media_type)
     return Response(
         content=resp.content,
-        media_type=resp.headers.get("content-type", "image/jpeg"),
+        media_type=media_type,
         headers={"Cache-Control": "public, max-age=86400"},
     )
 
@@ -605,6 +676,39 @@ async def star_track(
         )
 
     return StarTrackResponse(track_id=payload.track_id, starred=payload.starred)
+
+
+@router.delete("/library/tracks/{track_id}", response_model=DeleteTrackResponse)
+async def delete_track(
+    track_id: str,
+    request: Request,
+    session: UserSession = Depends(require_session),
+) -> DeleteTrackResponse:
+    if track_id.startswith("ext:"):
+        raise HTTPException(status_code=400, detail="Only Navidrome library tracks can be deleted")
+    settings = _get_settings(request)
+    if not settings.cadence_music_dir.exists():
+        raise HTTPException(
+            status_code=501,
+            detail="Music directory is unavailable on this server.",
+        )
+    db = _get_db(request)
+    navidrome = _get_navidrome(request)
+    try:
+        result = await delete_library_track(
+            track_id=track_id,
+            username=session.username,
+            password=session.password,
+            db=db,
+            navidrome=navidrome,
+            music_dir=settings.cadence_music_dir,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    _get_engine(request).invalidate_user(session.username)
+    return result
 
 
 @router.post("/playlists/sync-to-navidrome")

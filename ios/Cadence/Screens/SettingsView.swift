@@ -31,6 +31,20 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Picker("Crossfade", selection: $bindableState.crossfadeDuration) {
+                        Text("Off").tag(0.0)
+                        Text("2 seconds").tag(2.0)
+                        Text("4 seconds").tag(4.0)
+                        Text("6 seconds").tag(6.0)
+                        Text("8 seconds").tag(8.0)
+                    }
+                } header: {
+                    Text("Playback")
+                } footer: {
+                    Text("Smoothly fades out the ending track as the next mix or queue track fades in.")
+                }
+
+                Section {
                     ForEach(AppState.allOptionalMoods, id: \.self) { mood in
                         Toggle(
                             mood,

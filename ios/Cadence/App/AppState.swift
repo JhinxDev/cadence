@@ -41,13 +41,26 @@ public final class AppState {
     private var isRefreshingSession: Bool = false
     private var radioModeCache: [String: [RadioMode: [Track]]] = [:]
     private var radioSessionOrder: [String] = []
+    private var mixDetailCache: [String: [Track]] = [:]
+    private var albumTracksCache: [String: [Track]] = [:]
+    private var playlistTracksCache: [String: [Track]] = [:]
 
     public var isSwitchingRadioMode: Bool = false
     public var savingTrackIds: Set<String> = []
+    public var deletedTrackIds: Set<String> = []
+    public var trackPendingDeletion: Track?
     public var activeToast: String?
     public var isNowPlayingPresented: Bool = false
     public var autoSaveOnLike: Bool = true
     public var preferredRadioMode: RadioMode = .balanced
+
+    private static let crossfadeDurationKey = "cadence.crossfadeDuration"
+    public var crossfadeDuration: TimeInterval = 4.0 {
+        didSet {
+            UserDefaults.standard.set(crossfadeDuration, forKey: Self.crossfadeDurationKey)
+            player.crossfadeDuration = crossfadeDuration
+        }
+    }
 
     public static let allOptionalMoods = [
         "Chill",
@@ -72,9 +85,18 @@ public final class AppState {
         let validMoods = savedMoods.filter { Self.allOptionalMoods.contains($0) }
         self.enabledMoods = validMoods.isEmpty ? Self.defaultEnabledMoods : validMoods
 
+        let savedCrossfade: TimeInterval
+        if UserDefaults.standard.object(forKey: Self.crossfadeDurationKey) != nil {
+            savedCrossfade = UserDefaults.standard.double(forKey: Self.crossfadeDurationKey)
+        } else {
+            savedCrossfade = 4.0
+        }
+        self.crossfadeDuration = savedCrossfade
+
         let cache = OfflineCacheManager()
         self.cacheManager = cache
         self.player = AudioPlaybackController(cacheManager: cache, apiClient: apiClient, subsonicClient: subsonicClient)
+        self.player.crossfadeDuration = savedCrossfade
         wirePlayerCallbacks()
 
         if ProcessInfo.processInfo.arguments.contains("--demo-mode") {
@@ -161,7 +183,7 @@ public final class AppState {
         account = DemoCatalog.demoAccount
         capabilities = ServerCapabilities(
             service: "cadence",
-            version: "0.1.6",
+            version: "0.1.7",
             discoveryEnabled: true,
             fullDiscoveryStreaming: true,
             saveToLibraryEnabled: true,
@@ -237,6 +259,11 @@ public final class AppState {
         lastCacheSavedAt = nil
         radioModeCache = [:]
         radioSessionOrder = []
+        mixDetailCache = [:]
+        albumTracksCache = [:]
+        playlistTracksCache = [:]
+        deletedTrackIds = []
+        trackPendingDeletion = nil
         playlists = []
         albums = []
         artists = []
@@ -746,6 +773,147 @@ public final class AppState {
         await cacheManager.remove(trackId: track.id)
         downloadedRecords = await cacheManager.allDownloaded()
         showToast("Removed offline download")
+    }
+
+    public func cachedMixTracks(mixId: String, mood: String?) -> [Track]? {
+        let key = "\(mixId)|\(mood ?? "All")"
+        return mixDetailCache[key]?.filter { !deletedTrackIds.contains($0.id) }
+    }
+
+    public func loadMixTracks(mixId: String, mood: String?) async -> [Track] {
+        let key = "\(mixId)|\(mood ?? "All")"
+        guard let account else { return mixDetailCache[key] ?? [] }
+        if account.isDemo || !capabilities.discoveryEnabled {
+            let demo: [Track]
+            if mixId == "discover-mix" || mixId == "new-releases" {
+                demo = DemoCatalog.discoveryTracks
+            } else if mixId == "replay-mix" || mixId == "forgotten-favorites" {
+                demo = DemoCatalog.libraryTracks
+            } else {
+                demo = DemoCatalog.libraryTracks + DemoCatalog.discoveryTracks
+            }
+            mixDetailCache[key] = demo
+            return demo.filter { !deletedTrackIds.contains($0.id) }
+        }
+        if let fetched = try? await apiClient.fetchMix(account: account, mixId: mixId, mood: mood).tracks {
+            mixDetailCache[key] = fetched
+            return fetched.filter { !deletedTrackIds.contains($0.id) }
+        }
+        return (mixDetailCache[key] ?? []).filter { !deletedTrackIds.contains($0.id) }
+    }
+
+    public func cachedAlbumTracks(albumId: String) -> [Track]? {
+        albumTracksCache[albumId]?.filter { !deletedTrackIds.contains($0.id) }
+    }
+
+    public func loadAlbumTracks(albumId: String) async -> [Track] {
+        guard let account else { return albumTracksCache[albumId] ?? [] }
+        if account.isDemo {
+            let demo = DemoCatalog.libraryTracks
+            albumTracksCache[albumId] = demo
+            return demo.filter { !deletedTrackIds.contains($0.id) }
+        }
+        if let fetched = try? await subsonicClient.fetchAlbumTracks(account: account, albumId: albumId) {
+            albumTracksCache[albumId] = fetched
+            return fetched.filter { !deletedTrackIds.contains($0.id) }
+        }
+        return (albumTracksCache[albumId] ?? []).filter { !deletedTrackIds.contains($0.id) }
+    }
+
+    public func cachedPlaylistTracks(playlistId: String) -> [Track]? {
+        playlistTracksCache[playlistId]?.filter { !deletedTrackIds.contains($0.id) }
+    }
+
+    public func loadPlaylistTracks(playlistId: String) async -> [Track] {
+        guard let account else { return playlistTracksCache[playlistId] ?? [] }
+        if account.isDemo {
+            let demo = DemoCatalog.libraryTracks
+            playlistTracksCache[playlistId] = demo
+            return demo.filter { !deletedTrackIds.contains($0.id) }
+        }
+        if let fetched = try? await subsonicClient.fetchPlaylistTracks(account: account, playlistId: playlistId) {
+            playlistTracksCache[playlistId] = fetched
+            return fetched.filter { !deletedTrackIds.contains($0.id) }
+        }
+        return (playlistTracksCache[playlistId] ?? []).filter { !deletedTrackIds.contains($0.id) }
+    }
+
+    public func requestDeleteFromNavidrome(_ track: Track) {
+        trackPendingDeletion = track
+    }
+
+    public func confirmDeleteFromNavidrome(_ track: Track) async {
+        trackPendingDeletion = nil
+        guard let account else { return }
+
+        if !account.isDemo {
+            do {
+                let res = try await apiClient.deleteTrack(account: account, trackId: track.id)
+                deletedTrackIds.insert(res.deletedId)
+            } catch {
+                showToast(error.localizedDescription)
+                return
+            }
+        }
+
+        deletedTrackIds.insert(track.id)
+        let wasCurrent = player.queue.currentTrack?.id == track.id
+        player.queue.removeTrack(id: track.id)
+        if wasCurrent {
+            if player.queue.tracks.isEmpty {
+                player.pause()
+            } else if player.isPlaying {
+                player.jump(to: player.queue.currentIndex)
+            }
+        }
+        starredTracks.removeAll { $0.id == track.id }
+        mixDetailCache = mixDetailCache.mapValues { $0.filter { $0.id != track.id } }
+        albumTracksCache = albumTracksCache.mapValues { $0.filter { $0.id != track.id } }
+        playlistTracksCache = playlistTracksCache.mapValues { $0.filter { $0.id != track.id } }
+        await cacheManager.remove(trackId: track.id)
+        downloadedRecords = await cacheManager.allDownloaded()
+        persistPlaybackSession()
+        showToast("Deleted \(track.title) from Navidrome")
+
+        if !account.isDemo {
+            Task {
+                await refreshSessionAndHome(force: true)
+            }
+        }
+    }
+
+    public func removeTrackFromPlaylist(playlistId: String, songIndex: Int, track: Track) async -> Bool {
+        guard let account else { return false }
+        if account.isDemo {
+            playlistTracksCache[playlistId]?.removeAll { $0.id == track.id }
+            showToast("Removed from playlist")
+            return true
+        }
+        do {
+            try await subsonicClient.removeFromPlaylist(account: account, playlistId: playlistId, songIndex: songIndex)
+            if var cached = playlistTracksCache[playlistId], cached.indices.contains(songIndex), cached[songIndex].id == track.id {
+                cached.remove(at: songIndex)
+                playlistTracksCache[playlistId] = cached
+            } else {
+                playlistTracksCache[playlistId]?.removeAll { $0.id == track.id }
+            }
+            if let pIdx = playlists.firstIndex(where: { $0.id == playlistId }) {
+                let current = playlists[pIdx]
+                playlists[pIdx] = PlaylistSummary(
+                    id: current.id,
+                    name: current.name,
+                    songCount: max(0, current.songCount - 1),
+                    durationSec: max(0, current.durationSec - track.durationSec),
+                    artworkURL: current.artworkURL,
+                    comment: current.comment
+                )
+            }
+            showToast("Removed \(track.title) from playlist")
+            return true
+        } catch {
+            showToast("Smart playlists cannot be edited directly. Use Delete from Navidrome.")
+            return false
+        }
     }
 
     public func artworkURL(for raw: String?) -> URL? {

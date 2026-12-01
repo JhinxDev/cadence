@@ -36,7 +36,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         db = Database(cfg.db_path)
         await db.connect()
-        http_client = httpx.AsyncClient(timeout=12.0)
+        http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(12.0, read=30.0),
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=24),
+            follow_redirects=True,
+        )
         navidrome = NavidromeClient(cfg.navidrome_url, http_client=http_client)
         catalog = ExternalCatalogClient(db=db, http_client=http_client)
         engine = DiscoveryEngine(db=db, navidrome=navidrome, catalog=catalog)

@@ -236,6 +236,24 @@ class NavidromeClient:
         endpoint = "star.view" if starred else "unstar.view"
         await self._call(endpoint, username, password, {"id": item_id})
 
+    async def get_song(self, username: str, password: str, song_id: str) -> dict[str, Any] | None:
+        try:
+            data = await self._call("getSong.view", username, password, {"id": song_id})
+            song = data.get("song")
+            return song if isinstance(song, dict) else None
+        except Exception:
+            return None
+
+    async def remove_from_playlist(
+        self, username: str, password: str, playlist_id: str, song_index: int
+    ) -> None:
+        await self._call(
+            "updatePlaylist.view",
+            username,
+            password,
+            {"playlistId": playlist_id, "songIndexToRemove": song_index},
+        )
+
     async def start_scan(self, username: str, password: str) -> None:
         await self._call("startScan.view", username, password)
 

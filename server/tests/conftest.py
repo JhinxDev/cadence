@@ -164,18 +164,26 @@ class FakeNavidromeClient(NavidromeClient):
     async def star(self, username: str, password: str, item_id: str, starred: bool = True) -> None:
         self.starred_calls.append((item_id, starred))
 
+    async def get_song(self, username: str, password: str, song_id: str) -> dict[str, Any] | None:
+        for song in self.library_songs:
+            if str(song.get("id")) == song_id:
+                return dict(song)
+        return None
+
     async def start_scan(self, username: str, password: str) -> None:
         self.scans += 1
-        self.library_songs.append(
-            {
-                "id": "lib-saved-99",
-                "title": "Nuit Blanche",
-                "artist": "Shay",
-                "album": "Pourvu qu'il pleuve",
-                "duration": 190,
-                "coverArt": "cov-99",
-            }
-        )
+        if not any(s.get("id") == "lib-saved-99" for s in self.library_songs):
+            self.library_songs.append(
+                {
+                    "id": "lib-saved-99",
+                    "title": "Nuit Blanche",
+                    "artist": "Shay",
+                    "album": "Pourvu qu'il pleuve",
+                    "duration": 190,
+                    "coverArt": "cov-99",
+                    "path": "Cadence/Shay/Pourvu qu'il pleuve/Nuit Blanche.m4a",
+                }
+            )
 
     async def get_scan_status(self, username: str, password: str) -> bool:
         return False

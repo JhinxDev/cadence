@@ -149,9 +149,50 @@ class Database:
         await self.conn.commit()
 
     async def upsert_discovery_tracks(self, tracks: list[TrackDTO]) -> None:
-        for track in tracks:
-            if track.source == "discovery":
-                await self.upsert_discovery_track(track)
+        discovery = [t for t in tracks if t.source == "discovery"]
+        if not discovery:
+            return
+        now = int(time.time())
+        rows = [
+            (
+                track.id,
+                track.title,
+                track.artist,
+                track.album,
+                track.duration_sec,
+                track.artwork_url,
+                track.preview_url,
+                track.deezer_id,
+                track.isrc,
+                track.bpm,
+                json.dumps([track.genre] if track.genre else []),
+                track.navidrome_id,
+                now,
+            )
+            for track in discovery
+        ]
+        await self.conn.executemany(
+            """
+            INSERT INTO discovery_tracks(
+                ext_id, title, artist, album, duration_sec, artwork_url,
+                preview_url, deezer_id, isrc, bpm, genres_json, navidrome_id, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(ext_id) DO UPDATE SET
+                title = excluded.title,
+                artist = excluded.artist,
+                album = excluded.album,
+                duration_sec = excluded.duration_sec,
+                artwork_url = COALESCE(excluded.artwork_url, discovery_tracks.artwork_url),
+                preview_url = COALESCE(excluded.preview_url, discovery_tracks.preview_url),
+                deezer_id = COALESCE(excluded.deezer_id, discovery_tracks.deezer_id),
+                isrc = COALESCE(excluded.isrc, discovery_tracks.isrc),
+                bpm = COALESCE(excluded.bpm, discovery_tracks.bpm),
+                navidrome_id = COALESCE(excluded.navidrome_id, discovery_tracks.navidrome_id),
+                updated_at = excluded.updated_at
+            """,
+            rows,
+        )
+        await self.conn.commit()
 
     async def get_discovery_track(self, ext_id: str) -> TrackDTO | None:
         async with self.conn.execute(
@@ -186,6 +227,15 @@ class Database:
         await self.conn.execute(
             "UPDATE discovery_tracks SET navidrome_id = ?, updated_at = ? WHERE ext_id = ?",
             (navidrome_id, now, ext_id),
+        )
+        await self.conn.commit()
+
+    async def clear_navidrome_link(self, navidrome_id: str) -> None:
+        now = int(time.time())
+        await self.conn.execute(
+            "UPDATE discovery_tracks SET navidrome_id = NULL, updated_at = ? "
+            "WHERE navidrome_id = ?",
+            (now, navidrome_id),
         )
         await self.conn.commit()
 

@@ -297,6 +297,8 @@ class DiscoveryEngine:
     _TASTE_STALE_TTL_SEC = 600.0
     _HOME_FRESH_TTL_SEC = 120.0
     _HOME_STALE_TTL_SEC = 1800.0
+    _MIX_FRESH_TTL_SEC = 180.0
+    _MIX_STALE_TTL_SEC = 1800.0
 
     def __init__(
         self,
@@ -309,8 +311,10 @@ class DiscoveryEngine:
         self.catalog = catalog
         self._taste_cache: dict[str, tuple[float, TasteProfile]] = {}
         self._home_cache: dict[tuple[str, str], tuple[float, HomeFeedResponse]] = {}
+        self._mix_cache: dict[tuple[str, str, str], tuple[float, MixDetailResponse]] = {}
         self._inflight_taste: dict[str, asyncio.Task[TasteProfile]] = {}
         self._inflight_home: dict[tuple[str, str], asyncio.Task[HomeFeedResponse]] = {}
+        self._inflight_mix: dict[tuple[str, str, str], asyncio.Task[MixDetailResponse]] = {}
         self._radio_pools: dict[str, _RadioPool] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
 
@@ -323,6 +327,9 @@ class DiscoveryEngine:
         stale_keys = [key for key in self._home_cache if key[0] == username]
         for key in stale_keys:
             self._home_cache.pop(key, None)
+        stale_mixes = [key for key in self._mix_cache if key[0] == username]
+        for key in stale_mixes:
+            self._mix_cache.pop(key, None)
         stale_pools = [sid for sid, pool in self._radio_pools.items() if pool.username == username]
         for sid in stale_pools:
             self._radio_pools.pop(sid, None)
@@ -632,15 +639,66 @@ class DiscoveryEngine:
             new_in_library=profile.newest_albums[:10],
         )
 
+    def _get_or_start_mix_task(
+        self,
+        username: str,
+        password: str,
+        mix_id: str,
+        active_mood: str,
+    ) -> asyncio.Task[MixDetailResponse]:
+        key = (username, mix_id, active_mood)
+        existing = self._inflight_mix.get(key)
+        if existing is not None and not existing.done():
+            return existing
+
+        async def _run() -> MixDetailResponse:
+            try:
+                detail = await self._compute_mix(
+                    username=username,
+                    password=password,
+                    mix_id=mix_id,
+                    active_mood=active_mood,
+                )
+                self._mix_cache[key] = (time.monotonic(), detail)
+                return detail
+            finally:
+                self._inflight_mix.pop(key, None)
+
+        task = asyncio.create_task(_run())
+        self._inflight_mix[key] = task
+        return task
+
     async def build_mix(
         self,
         username: str,
         password: str,
         mix_id: str,
         mood: str = "All",
+        force_refresh: bool = False,
+    ) -> MixDetailResponse:
+        active_mood = mood if mood in SUPPORTED_MOODS else "All"
+        key = (username, mix_id, active_mood)
+        now = time.monotonic()
+        cached = self._mix_cache.get(key)
+        if not force_refresh and cached is not None:
+            age = now - cached[0]
+            if age < self._MIX_FRESH_TTL_SEC:
+                return cached[1]
+            if age < self._MIX_STALE_TTL_SEC:
+                task = self._get_or_start_mix_task(username, password, mix_id, active_mood)
+                self._track_background_task(task)
+                return cached[1]
+
+        return await self._get_or_start_mix_task(username, password, mix_id, active_mood)
+
+    async def _compute_mix(
+        self,
+        username: str,
+        password: str,
+        mix_id: str,
+        active_mood: str,
     ) -> MixDetailResponse:
         meta = MIX_CATALOG.get(mix_id, MIX_CATALOG["supermix"])
-        active_mood = mood if mood in SUPPORTED_MOODS else "All"
         profile = await self.get_taste_profile(username, password)
         vibe_seed_artists = (
             profile.vibe_artists.get(active_mood)

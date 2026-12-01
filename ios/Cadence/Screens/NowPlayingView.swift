@@ -70,12 +70,18 @@ struct NowPlayingView: View {
                             }
 
                             if appState.isDownloaded(track.id) {
-                                Button("Remove Offline Download", systemImage: "trash", role: .destructive) {
+                                Button("Remove Offline Download", systemImage: "icloud.slash", role: .destructive) {
                                     Task { await appState.removeOfflineDownload(track) }
                                 }
                             } else {
                                 Button("Download Offline", systemImage: "arrow.down.circle") {
                                     Task { await appState.downloadOffline([track]) }
+                                }
+                            }
+
+                            if track.inLibrary && (appState.capabilities.saveToLibraryEnabled || appState.account?.isDemo == true) {
+                                Button("Delete from Navidrome", systemImage: "trash", role: .destructive) {
+                                    appState.requestDeleteFromNavidrome(track)
                                 }
                             }
                         } label: {
@@ -279,6 +285,23 @@ struct NowPlayingView: View {
                         .foregroundStyle(CadencePalette.inkSecondary)
                 }
             }
+        }
+        .alert(
+            "Delete from Navidrome?",
+            isPresented: Binding(
+                get: { appState.trackPendingDeletion != nil && appState.isNowPlayingPresented },
+                set: { if !$0 { appState.trackPendingDeletion = nil } }
+            ),
+            presenting: appState.trackPendingDeletion
+        ) { pendingTrack in
+            Button("Delete File", role: .destructive) {
+                Task { await appState.confirmDeleteFromNavidrome(pendingTrack) }
+            }
+            Button("Cancel", role: .cancel) {
+                appState.trackPendingDeletion = nil
+            }
+        } message: { pendingTrack in
+            Text("This permanently deletes \"\(pendingTrack.title)\" by \(pendingTrack.artist) from your Navidrome music library.")
         }
     }
 

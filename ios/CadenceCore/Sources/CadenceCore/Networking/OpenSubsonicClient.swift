@@ -37,13 +37,14 @@ public final class OpenSubsonicClient: Sendable {
         endpoint: String,
         username: String,
         password: String,
-        extra: [String: String] = [:]
+        extra: [String: String] = [:],
+        saltOverride: String? = nil
     ) throws -> URL {
         let trimmed = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         guard var components = URLComponents(string: "\(trimmed)/rest/\(endpoint)") else {
             throw SubsonicError.invalidURL
         }
-        let salt = Self.randomSalt()
+        let salt = saltOverride ?? Self.randomSalt()
         let token = Self.makeAuthToken(password: password, salt: salt)
         var items = [
             URLQueryItem(name: "u", value: username),
@@ -59,6 +60,22 @@ public final class OpenSubsonicClient: Sendable {
         components.queryItems = items
         guard let url = components.url else { throw SubsonicError.invalidURL }
         return url
+    }
+
+    private func coverArtworkURL(account: UserAccount, coverId: String, size: Int = 600) -> String? {
+        if account.bearerToken != nil {
+            return "/api/v1/artwork/\(coverId)?size=\(size)"
+        }
+        let cleanSalt = String(coverId.filter(\.isLetter).prefix(6))
+        let stableSalt = "cadence\(cleanSalt)"
+        return try? buildURL(
+            serverURL: account.serverURL,
+            endpoint: "getCoverArt.view",
+            username: account.username,
+            password: account.password,
+            extra: ["id": coverId, "size": "\(size)"],
+            saltOverride: stableSalt
+        ).absoluteString
     }
 
     private func call(
@@ -104,13 +121,7 @@ public final class OpenSubsonicClient: Sendable {
                 return nil
             }
             let coverId = (row["coverArt"] as? String) ?? id
-            let artURL = try? buildURL(
-                serverURL: account.serverURL,
-                endpoint: "getCoverArt.view",
-                username: account.username,
-                password: account.password,
-                extra: ["id": coverId, "size": "600"]
-            ).absoluteString
+            let artURL = coverArtworkURL(account: account, coverId: coverId, size: 600)
             return PlaylistSummary(
                 id: id,
                 name: (row["name"] as? String) ?? "Playlist",
@@ -139,13 +150,7 @@ public final class OpenSubsonicClient: Sendable {
                 return nil
             }
             let coverId = (row["coverArt"] as? String) ?? id
-            let artURL = try? buildURL(
-                serverURL: account.serverURL,
-                endpoint: "getCoverArt.view",
-                username: account.username,
-                password: account.password,
-                extra: ["id": coverId, "size": "600"]
-            ).absoluteString
+            let artURL = coverArtworkURL(account: account, coverId: coverId, size: 600)
             return AlbumCard(
                 id: id,
                 title: (row["name"] as? String) ?? (row["title"] as? String) ?? "Album",
@@ -174,15 +179,7 @@ public final class OpenSubsonicClient: Sendable {
                     continue
                 }
                 let coverId = row["coverArt"] as? String
-                let artURL = coverId.flatMap {
-                    try? buildURL(
-                        serverURL: account.serverURL,
-                        endpoint: "getCoverArt.view",
-                        username: account.username,
-                        password: account.password,
-                        extra: ["id": $0, "size": "400"]
-                    ).absoluteString
-                }
+                let artURL = coverId.flatMap { coverArtworkURL(account: account, coverId: $0, size: 400) }
                 let albumCount = (row["albumCount"] as? Int) ?? 0
                 cards.append(
                     ArtistCard(
@@ -243,6 +240,14 @@ public final class OpenSubsonicClient: Sendable {
         )
     }
 
+    public func removeFromPlaylist(account: UserAccount, playlistId: String, songIndex: Int) async throws {
+        _ = try await call(
+            account: account,
+            endpoint: "updatePlaylist.view",
+            extra: ["playlistId": playlistId, "songIndexToRemove": "\(songIndex)"]
+        )
+    }
+
     public func scrobble(account: UserAccount, songId: String, submission: Bool) async {
         _ = try? await call(
             account: account,
@@ -256,13 +261,7 @@ public final class OpenSubsonicClient: Sendable {
             return nil
         }
         let coverId = (row["coverArt"] as? String) ?? id
-        let artURL = try? buildURL(
-            serverURL: account.serverURL,
-            endpoint: "getCoverArt.view",
-            username: account.username,
-            password: account.password,
-            extra: ["id": coverId, "size": "600"]
-        ).absoluteString
+        let artURL = coverArtworkURL(account: account, coverId: coverId, size: 600)
 
         return Track(
             id: id,

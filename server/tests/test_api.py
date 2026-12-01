@@ -3,7 +3,6 @@
 import asyncio
 import gzip
 from pathlib import Path
-from unittest.mock import patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -99,17 +98,15 @@ def test_subsonic_proxy_strips_gzip_headers_after_decompression(test_client: Tes
         )
 
     transport = httpx.MockTransport(handler)
-    real_async_client = httpx.AsyncClient
-
-    def patched_async_client(*args, **kwargs):  # type: ignore[no-untyped-def]
-        kwargs["transport"] = transport
-        return real_async_client(*args, **kwargs)
-
-    with patch("cadence.api.subsonic_proxy.httpx.AsyncClient", side_effect=patched_async_client):
+    orig_client = test_client.app.state.http_client  # type: ignore[attr-defined]
+    test_client.app.state.http_client = httpx.AsyncClient(transport=transport)  # type: ignore[attr-defined]
+    try:
         resp = test_client.get(
             "/rest/ping.view?v=1.16.1&c=Cadence&f=json",
             headers={"Accept-Encoding": "gzip, deflate"},
         )
+    finally:
+        test_client.app.state.http_client = orig_client  # type: ignore[attr-defined]
 
     assert resp.status_code == 200
     assert seen_req_headers.get("accept-encoding") == "identity"

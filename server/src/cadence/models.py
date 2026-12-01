@@ -170,6 +170,12 @@ class SaveTrackResponse(BaseModel):
     file_path: str | None = None
 
 
+class DeleteTrackResponse(BaseModel):
+    status: Literal["deleted"] = "deleted"
+    track_id: str
+    deleted_path: str | None = None
+
+
 class StarTrackRequest(BaseModel):
     track_id: str
     starred: bool = True

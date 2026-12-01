@@ -361,6 +361,10 @@ struct AlbumDetailView: View {
     @State private var tracks: [Track] = []
     @State private var isLoading = true
 
+    private var displayedTracks: [Track] {
+        tracks.filter { !appState.deletedTrackIds.contains($0.id) }
+    }
+
     var body: some View {
         ZStack {
             AmbientObsidianBackdrop(tint: CadencePalette.accentPrimary)
@@ -388,8 +392,8 @@ struct AlbumDetailView: View {
 
                     HStack(spacing: 12) {
                         Button {
-                            guard !tracks.isEmpty else { return }
-                            appState.player.play(tracks: tracks, startAt: 0, contextTitle: album.title)
+                            guard !displayedTracks.isEmpty else { return }
+                            appState.player.play(tracks: displayedTracks, startAt: 0, contextTitle: album.title)
                         } label: {
                             Label("Play", systemImage: "play.fill")
                                 .font(.system(size: 15, weight: .bold))
@@ -401,7 +405,7 @@ struct AlbumDetailView: View {
                         .buttonStyle(CadencePressStyle(pressedScale: 0.96))
 
                         Button {
-                            Task { await appState.downloadOffline(tracks) }
+                            Task { await appState.downloadOffline(displayedTracks) }
                         } label: {
                             Label("Offline", systemImage: "arrow.down.circle")
                                 .font(.system(size: 15, weight: .semibold))
@@ -417,10 +421,10 @@ struct AlbumDetailView: View {
                         ProgressView().padding(.top, 20)
                     } else {
                         LazyVStack(spacing: 12) {
-                            ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+                            ForEach(Array(displayedTracks.enumerated()), id: \.element.id) { idx, track in
                                 TrackRowView(
                                     track: track,
-                                    onTap: { appState.player.play(tracks: tracks, startAt: idx, contextTitle: album.title) },
+                                    onTap: { appState.player.play(tracks: displayedTracks, startAt: idx, contextTitle: album.title) },
                                     onStartRadio: { Task { await appState.playTrackAndStartRadio(track) } }
                                 )
                             }
@@ -434,14 +438,16 @@ struct AlbumDetailView: View {
             .cadenceScrollEdgeEffects()
         }
         .toolbarTitleDisplayMode(.inline)
-        .task {
-            defer { isLoading = false }
-            guard let account = appState.account else { return }
-            if account.isDemo {
-                tracks = DemoCatalog.libraryTracks
-            } else {
-                tracks = (try? await appState.subsonicClient.fetchAlbumTracks(account: account, albumId: album.id)) ?? []
+        .task(id: album.id) {
+            if let cached = appState.cachedAlbumTracks(albumId: album.id), !cached.isEmpty {
+                tracks = cached
+                isLoading = false
             }
+            let fetched = await appState.loadAlbumTracks(albumId: album.id)
+            if !fetched.isEmpty || tracks.isEmpty {
+                tracks = fetched
+            }
+            isLoading = false
         }
     }
 }
@@ -452,6 +458,10 @@ struct PlaylistDetailView: View {
     @State private var tracks: [Track] = []
     @State private var isLoading = true
 
+    private var displayedTracks: [Track] {
+        tracks.filter { !appState.deletedTrackIds.contains($0.id) }
+    }
+
     var body: some View {
         ZStack {
             AmbientObsidianBackdrop(tint: CadencePalette.accentDiscovery)
@@ -460,7 +470,7 @@ struct PlaylistDetailView: View {
                     ArtworkView(
                         url: appState.artworkURL(for: playlist.artworkURL),
                         title: playlist.name,
-                        subtitle: "\(playlist.songCount) tracks",
+                        subtitle: "\(displayedTracks.isEmpty ? playlist.songCount : displayedTracks.count) tracks",
                         cornerRadius: 18
                     )
                     .frame(width: 200, height: 200)
@@ -474,8 +484,8 @@ struct PlaylistDetailView: View {
 
                     HStack(spacing: 12) {
                         Button {
-                            guard !tracks.isEmpty else { return }
-                            appState.player.play(tracks: tracks, startAt: 0, contextTitle: playlist.name)
+                            guard !displayedTracks.isEmpty else { return }
+                            appState.player.play(tracks: displayedTracks, startAt: 0, contextTitle: playlist.name)
                         } label: {
                             Label("Play", systemImage: "play.fill")
                                 .font(.system(size: 15, weight: .bold))
@@ -487,8 +497,8 @@ struct PlaylistDetailView: View {
                         .buttonStyle(CadencePressStyle(pressedScale: 0.96))
 
                         Button {
-                            guard !tracks.isEmpty else { return }
-                            appState.player.play(tracks: tracks.shuffled(), startAt: 0, contextTitle: playlist.name)
+                            guard !displayedTracks.isEmpty else { return }
+                            appState.player.play(tracks: displayedTracks.shuffled(), startAt: 0, contextTitle: playlist.name)
                         } label: {
                             Label("Shuffle", systemImage: "shuffle")
                                 .font(.system(size: 15, weight: .semibold))
@@ -504,11 +514,19 @@ struct PlaylistDetailView: View {
                         ProgressView().padding(.top, 20)
                     } else {
                         LazyVStack(spacing: 12) {
-                            ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+                            ForEach(Array(displayedTracks.enumerated()), id: \.element.id) { idx, track in
                                 TrackRowView(
                                     track: track,
-                                    onTap: { appState.player.play(tracks: tracks, startAt: idx, contextTitle: playlist.name) },
-                                    onStartRadio: { Task { await appState.playTrackAndStartRadio(track) } }
+                                    onTap: { appState.player.play(tracks: displayedTracks, startAt: idx, contextTitle: playlist.name) },
+                                    onStartRadio: { Task { await appState.playTrackAndStartRadio(track) } },
+                                    onRemoveFromPlaylist: {
+                                        let serverIdx = tracks.firstIndex(where: { $0.id == track.id }) ?? idx
+                                        Task {
+                                            if await appState.removeTrackFromPlaylist(playlistId: playlist.id, songIndex: serverIdx, track: track) {
+                                                tracks.removeAll { $0.id == track.id }
+                                            }
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -521,14 +539,16 @@ struct PlaylistDetailView: View {
             .cadenceScrollEdgeEffects()
         }
         .toolbarTitleDisplayMode(.inline)
-        .task {
-            defer { isLoading = false }
-            guard let account = appState.account else { return }
-            if account.isDemo {
-                tracks = DemoCatalog.libraryTracks
-            } else {
-                tracks = (try? await appState.subsonicClient.fetchPlaylistTracks(account: account, playlistId: playlist.id)) ?? []
+        .task(id: playlist.id) {
+            if let cached = appState.cachedPlaylistTracks(playlistId: playlist.id), !cached.isEmpty {
+                tracks = cached
+                isLoading = false
             }
+            let fetched = await appState.loadPlaylistTracks(playlistId: playlist.id)
+            if !fetched.isEmpty || tracks.isEmpty {
+                tracks = fetched
+            }
+            isLoading = false
         }
     }
 }

@@ -16,10 +16,23 @@ from mutagen.mp4 import MP4, MP4Cover
 from cadence.clients.catalog import clean_display_title
 from cadence.clients.navidrome import NavidromeClient
 from cadence.db import Database
-from cadence.models import SaveTrackResponse, TrackDTO
+from cadence.models import DeleteTrackResponse, SaveTrackResponse, TrackDTO
 from cadence.providers.base import AudioProvider
 
 INVALID_PATH_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+AUDIO_EXTENSIONS = {
+    ".mp3",
+    ".m4a",
+    ".mp4",
+    ".flac",
+    ".ogg",
+    ".opus",
+    ".wav",
+    ".aac",
+    ".alac",
+    ".wma",
+}
+SIDECAR_NAMES = {"cover.jpg", "cover.png", "folder.jpg", "source.txt", ".ds_store"}
 
 
 def sanitize_segment(value: str, fallback: str = "Unknown") -> str:
@@ -198,4 +211,59 @@ async def save_discovery_track(
         track_id=track.id,
         navidrome_id=nav_id,
         file_path=str(dest_path),
+    )
+
+
+async def delete_library_track(
+    *,
+    track_id: str,
+    username: str,
+    password: str,
+    db: Database,
+    navidrome: NavidromeClient,
+    music_dir: Path,
+) -> DeleteTrackResponse:
+    """Remove an owned audio file from /music safely and trigger a Navidrome rescan."""
+    song = await navidrome.get_song(username, password, track_id)
+    rel_path = song.get("path") if song else None
+    if not song or not rel_path:
+        raise FileNotFoundError("Track not found in Navidrome")
+
+    music_root = music_dir.resolve()
+    raw_path = Path(str(rel_path))
+    target = (raw_path if raw_path.is_absolute() else music_root / raw_path).resolve()
+    if not target.is_relative_to(music_root) or target == music_root:
+        raise PermissionError("Refusing to delete path outside music library")
+
+    if target.exists() and target.is_file():
+        target.unlink()
+
+    # Prune empty album / artist leaf folders safely without touching top-level roots
+    parent = target.parent
+    for _ in range(2):
+        if parent == music_root or not parent.exists() or not parent.is_relative_to(music_root):
+            break
+        if len(parent.relative_to(music_root).parts) < 2:
+            break
+        entries = list(parent.iterdir())
+        has_subdirs = any(e.is_dir() for e in entries)
+        has_audio = any(e.is_file() and e.suffix.lower() in AUDIO_EXTENSIONS for e in entries)
+        if has_subdirs or has_audio:
+            break
+        for entry in entries:
+            if entry.is_file() and entry.name.lower() in SIDECAR_NAMES:
+                with contextlib.suppress(OSError):
+                    entry.unlink()
+        try:
+            parent.rmdir()
+        except OSError:
+            break
+        parent = parent.parent
+
+    await db.clear_navidrome_link(track_id)
+    await navidrome.start_scan(username, password)
+    return DeleteTrackResponse(
+        status="deleted",
+        track_id=track_id,
+        deleted_path=str(rel_path),
     )

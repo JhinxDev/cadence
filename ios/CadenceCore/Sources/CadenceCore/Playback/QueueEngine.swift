@@ -173,6 +173,18 @@ public struct QueueEngine: Sendable {
         }
     }
 
+    public mutating func removeTrack(id: String) {
+        let removedBeforeCurrent = tracks.enumerated().reduce(0) { count, pair in
+            (pair.offset < currentIndex && pair.element.id == id) ? count + 1 : count
+        }
+        tracks.removeAll { $0.id == id }
+        if tracks.isEmpty {
+            currentIndex = 0
+        } else {
+            currentIndex = min(max(0, currentIndex - removedBeforeCurrent), tracks.count - 1)
+        }
+    }
+
     public func shouldFetchMoreRadio(lowWatermark: Int = 4) -> Bool {
         guard isRadioActive, radioSessionId != nil else { return false }
         let remaining = (tracks.count - 1) - currentIndex
