@@ -2,6 +2,13 @@
 
 All notable changes to Cadence will be documented in this file.
 
+## [0.2.2] - 2026-12-02
+
+### Added
+- Added an optional movable floating **Mini-Player** window (`376x126px`) to **Cadence Desktop for Windows** (`MiniPlayerApp`), toggled via the pop-out button in `PlayerDock` or the **Open Mini-Player** item in the Windows System Tray menu.
+- Configured the floating Mini-Player to auto-hide the main window when popped out and restore it cleanly on **Expand** (`Escape` or closing the mini window), keeping `CrossfadeAudioEngine` playing uninterrupted with zero gap.
+- Included full drag-anywhere card repositioning, always-on-top by default with a quick **Pin** toggle (`set_mini_always_on_top`), thin seekable scrubber, Prev / Play-Pause / Next, Like, Save to Navidrome (`+`), Mute + Volume slider, and artwork `NEW` discovery badges synchronized over Tauri IPC events (`cadence://mini-state` and `cadence://mini-action`).
+
 ## [0.2.1] - 2026-12-01
 
 ### Fixed

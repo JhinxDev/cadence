@@ -6,12 +6,81 @@ use std::sync::Arc;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, Manager, State, WindowEvent,
+    window::Color,
+    Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
+
+const MINI_WIDTH: f64 = 376.0;
+const MINI_HEIGHT: f64 = 126.0;
 
 pub struct DesktopState {
     pub cache: SharedCache,
     pub close_to_tray: AtomicBool,
+    pub mini_always_on_top: AtomicBool,
+}
+
+fn restore_main_window(app: &tauri::AppHandle) {
+    if let Some(mini) = app.get_webview_window("mini") {
+        let _ = mini.hide();
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+fn open_mini_player_impl(app: &tauri::AppHandle) -> Result<(), String> {
+    let pinned = app
+        .state::<DesktopState>()
+        .mini_always_on_top
+        .load(Ordering::Relaxed);
+
+    if let Some(mini) = app.get_webview_window("mini") {
+        let _ = mini.set_always_on_top(pinned);
+        let _ = mini.show();
+        let _ = mini.unminimize();
+        let _ = mini.set_focus();
+    } else {
+        let mut builder = WebviewWindowBuilder::new(
+            app,
+            "mini",
+            WebviewUrl::App("index.html?window=mini".into()),
+        )
+        .title("Cadence Mini")
+        .inner_size(MINI_WIDTH, MINI_HEIGHT)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .decorations(false)
+        .always_on_top(pinned)
+        .shadow(true)
+        .background_color(Color(14, 14, 22, 255));
+
+        if let Ok(Some(monitor)) = app.primary_monitor() {
+            let scale = monitor.scale_factor();
+            let work = monitor.work_area();
+            let right = (work.position.x + work.size.width as i32) as f64 / scale;
+            let bottom = (work.position.y + work.size.height as i32) as f64 / scale;
+            let x = (right - MINI_WIDTH - 24.0).max(24.0);
+            let y = (bottom - MINI_HEIGHT - 24.0).max(24.0);
+            builder = builder.position(x, y);
+        } else {
+            builder = builder.center();
+        }
+
+        let mini = builder
+            .build()
+            .map_err(|e| format!("Failed creating mini-player window: {e}"))?;
+        let _ = mini.show();
+        let _ = mini.set_focus();
+    }
+
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.hide();
+    }
+    let _ = app.emit("cadence://mini-request-state", ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -55,6 +124,34 @@ fn get_close_to_tray(state: State<'_, DesktopState>) -> bool {
 }
 
 #[tauri::command]
+fn open_mini_player(app: tauri::AppHandle) -> Result<(), String> {
+    open_mini_player_impl(&app)
+}
+
+#[tauri::command]
+fn close_mini_player(app: tauri::AppHandle) {
+    restore_main_window(&app);
+}
+
+#[tauri::command]
+fn set_mini_always_on_top(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    enabled: bool,
+) -> bool {
+    state.mini_always_on_top.store(enabled, Ordering::Relaxed);
+    if let Some(mini) = app.get_webview_window("mini") {
+        let _ = mini.set_always_on_top(enabled);
+    }
+    enabled
+}
+
+#[tauri::command]
+fn get_mini_always_on_top(state: State<'_, DesktopState>) -> bool {
+    state.mini_always_on_top.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
@@ -75,9 +172,12 @@ pub fn run() {
             app.manage(DesktopState {
                 cache,
                 close_to_tray: AtomicBool::new(true),
+                mini_always_on_top: AtomicBool::new(true),
             });
 
             let show_item = MenuItem::with_id(app, "show", "Show Cadence", true, None::<&str>)?;
+            let mini_item =
+                MenuItem::with_id(app, "mini_player", "Open Mini-Player", true, None::<&str>)?;
             let toggle_item =
                 MenuItem::with_id(app, "play_pause", "Play / Pause", true, None::<&str>)?;
             let next_item = MenuItem::with_id(app, "next", "Next Track", true, None::<&str>)?;
@@ -89,6 +189,7 @@ pub fn run() {
                 app,
                 &[
                     &show_item,
+                    &mini_item,
                     &sep,
                     &toggle_item,
                     &next_item,
@@ -104,11 +205,10 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.unminimize();
-                            let _ = win.set_focus();
-                        }
+                        restore_main_window(app);
+                    }
+                    "mini_player" => {
+                        let _ = open_mini_player_impl(app);
                     }
                     "play_pause" | "next" | "previous" => {
                         let _ = app.emit("cadence://media-control", event.id.as_ref());
@@ -125,12 +225,7 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        let app = tray.app_handle();
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.unminimize();
-                            let _ = win.set_focus();
-                        }
+                        restore_main_window(tray.app_handle());
                     }
                 });
 
@@ -143,10 +238,17 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "mini" {
+                    api.prevent_close();
+                    restore_main_window(window.app_handle());
+                    return;
+                }
                 let state = window.state::<DesktopState>();
                 if state.close_to_tray.load(Ordering::Relaxed) {
                     api.prevent_close();
                     let _ = window.hide();
+                } else {
+                    window.app_handle().exit(0);
                 }
             }
         })
@@ -158,6 +260,10 @@ pub fn run() {
             cache_clear,
             set_close_to_tray,
             get_close_to_tray,
+            open_mini_player,
+            close_mini_player,
+            set_mini_always_on_top,
+            get_mini_always_on_top,
             quit_app
         ])
         .run(tauri::generate_context!())

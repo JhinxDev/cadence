@@ -1,8 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import * as cadenceApi from "../api/cadenceClient";
 import * as subsonicApi from "../api/subsonicClient";
 import * as offlineApi from "../api/offlineCache";
+import { closeMiniPlayerWindow, openMiniPlayerWindow } from "../api/miniWindow";
 import {
   DEMO_ALBUMS,
   DEMO_ARTISTS,
@@ -30,6 +31,12 @@ import {
   type Track,
   type UserAccount,
 } from "../types/cadence";
+import {
+  buildMiniPlayerState,
+  clampMiniVolume,
+  type MiniPlayerActionPayload,
+  type MiniPlayerStatePayload,
+} from "../types/miniPlayer";
 
 export type AppRoute =
   | { view: "home" }
@@ -163,6 +170,7 @@ interface CadenceContextValue {
   fetchLyricsForTrack: (track: Track) => Promise<LyricsResponse | null>;
   getCachedRadioTracks: (mode: RadioMode) => Track[] | null;
   artworkUrlFor: (raw?: string | null) => string | null;
+  openMiniPlayer: () => Promise<void>;
   searchTriggerTick: number;
   triggerSearchFocus: () => void;
 }
@@ -243,6 +251,10 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   cachedIdsRef.current = new Set(cachedTracks.map((c) => c.id));
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const lastNonZeroVolumeRef = useRef(0.9);
+  if (settings.volume > 0.02) {
+    lastNonZeroVolumeRef.current = settings.volume;
+  }
   const capabilitiesRef = useRef(capabilities);
   capabilitiesRef.current = capabilities;
   const playerStatusRef = useRef(playerStatus);
@@ -663,7 +675,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     };
     const demoCaps: ServerCapabilities = {
       service: "cadence",
-      version: "0.2.0",
+      version: "0.2.2",
       discovery_enabled: true,
       full_discovery_streaming: true,
       save_to_library_enabled: true,
@@ -1243,6 +1255,156 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   }, [loadAlbumTracks, loadMixTracks, loadPlaylistTracks, playMoodMix, playTracks, selectedMood]);
   togglePlayPauseRef.current = togglePlayPause;
 
+  const getMiniStatePayload = useCallback((): MiniPlayerStatePayload => {
+    const currentTrack = queueSnapshot.tracks[queueSnapshot.currentIndex] ?? null;
+    return buildMiniPlayerState({
+      track: currentTrack,
+      artworkUrl: currentTrack
+        ? cadenceApi.resolveArtworkUrl(accountRef.current, currentTrack.artwork_url)
+        : null,
+      isPlaying: playerStatus.isPlaying,
+      isBuffering: playerStatus.isBuffering,
+      currentTime: playerStatus.currentTime,
+      duration: playerStatus.duration,
+      volume: settings.volume,
+      canSave:
+        capabilities.save_to_library_enabled || accountRef.current?.isDemo === true,
+      isSaving: currentTrack ? savingTrackIds.has(currentTrack.id) : false,
+      contextTitle: queueSnapshot.contextTitle,
+      hasAccount: Boolean(accountRef.current),
+    });
+  }, [
+    capabilities.save_to_library_enabled,
+    playerStatus.currentTime,
+    playerStatus.duration,
+    playerStatus.isBuffering,
+    playerStatus.isPlaying,
+    queueSnapshot,
+    savingTrackIds,
+    settings.volume,
+  ]);
+
+  const miniStateGetterRef = useRef(getMiniStatePayload);
+  miniStateGetterRef.current = getMiniStatePayload;
+
+  const handleMiniAction = useCallback(
+    (payload: MiniPlayerActionPayload) => {
+      switch (payload.action) {
+        case "toggle":
+          togglePlayPauseRef.current();
+          return;
+        case "prev": {
+          if (playerStatusRef.current.currentTime > 4) {
+            audioEngineRef.current?.seek(0);
+            return;
+          }
+          const prev = queueRef.current.previous();
+          if (prev) {
+            syncQueueState();
+            void audioEngineRef.current?.playTrack(prev);
+          }
+          return;
+        }
+        case "next": {
+          const next = queueRef.current.advance();
+          if (next) {
+            syncQueueState();
+            void audioEngineRef.current?.playTrack(next);
+            if (queueRef.current.shouldFetchMoreRadio()) void appendMoreRadioRef.current();
+          } else {
+            audioEngineRef.current?.pause();
+          }
+          return;
+        }
+        case "seek":
+          audioEngineRef.current?.seek(payload.value);
+          return;
+        case "volume":
+          setSettings((prev) => ({ ...prev, volume: clampMiniVolume(payload.value) }));
+          return;
+        case "toggle_mute":
+          setSettings((prev) => ({
+            ...prev,
+            volume: prev.volume === 0 ? lastNonZeroVolumeRef.current : 0,
+          }));
+          return;
+        case "like": {
+          const cur = queueRef.current.currentTrack;
+          if (cur) void toggleStar(cur);
+          return;
+        }
+        case "save": {
+          const cur = queueRef.current.currentTrack;
+          if (cur && !cur.in_library) void saveToLibrary(cur, false);
+          return;
+        }
+        case "expand":
+          void closeMiniPlayerWindow();
+          return;
+      }
+    },
+    [saveToLibrary, syncQueueState, toggleStar]
+  );
+
+  const miniActionRef = useRef(handleMiniAction);
+  miniActionRef.current = handleMiniAction;
+
+  const miniTimeBucket = Math.floor(playerStatus.currentTime * 4);
+  useEffect(() => {
+    if (!offlineApi.isTauriRuntime()) return;
+    void emit("cadence://mini-state", miniStateGetterRef.current());
+  }, [
+    account,
+    capabilities.save_to_library_enabled,
+    miniTimeBucket,
+    playerStatus.duration,
+    playerStatus.isBuffering,
+    playerStatus.isPlaying,
+    queueSnapshot,
+    savingTrackIds,
+    settings.volume,
+  ]);
+
+  useEffect(() => {
+    if (!offlineApi.isTauriRuntime()) return;
+    let cancelled = false;
+    let unlistenReq: (() => void) | null = null;
+    let unlistenAction: (() => void) | null = null;
+
+    void listen("cadence://mini-request-state", () => {
+      void emit("cadence://mini-state", miniStateGetterRef.current());
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenReq = fn;
+    });
+
+    void listen<MiniPlayerActionPayload>("cadence://mini-action", (event) => {
+      if (event.payload) miniActionRef.current(event.payload);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenAction = fn;
+    });
+
+    return () => {
+      cancelled = true;
+      if (unlistenReq) unlistenReq();
+      if (unlistenAction) unlistenAction();
+    };
+  }, []);
+
+  const openMiniPlayer = useCallback(async () => {
+    if (!offlineApi.isTauriRuntime()) {
+      showToast("Mini-player pop-out works in the Cadence Windows app");
+      return;
+    }
+    try {
+      await emit("cadence://mini-state", miniStateGetterRef.current());
+      await openMiniPlayerWindow();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed opening mini-player");
+    }
+  }, [showToast]);
+
   const visibleMoods = ["All", ...(settings.enabledMoods.length ? settings.enabledMoods : DEFAULT_SETTINGS.enabledMoods)];
 
   return (
@@ -1353,6 +1515,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
           return radioModeCacheRef.current[sid]?.[mode] ?? null;
         },
         artworkUrlFor: (raw) => cadenceApi.resolveArtworkUrl(account, raw),
+        openMiniPlayer,
         searchTriggerTick,
         triggerSearchFocus: () => setSearchTriggerTick((n) => n + 1),
       }}

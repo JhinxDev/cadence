@@ -2,6 +2,7 @@ import {
   Heart,
   ListMusic,
   Pause,
+  PictureInPicture2,
   Play,
   PlusCircle,
   Radio,
@@ -40,6 +41,7 @@ export function PlayerDock() {
     requestDeleteFromNavidrome,
     updateSettings,
     isDownloaded,
+    openMiniPlayer,
   } = useCadence();
 
   const currentTrack = queueSnapshot.tracks[queueSnapshot.currentIndex] ?? null;
@@ -218,6 +220,16 @@ export function PlayerDock() {
           onClick={() => setIsDrawerOpen(!isDrawerOpen)}
         >
           <ListMusic size={17} />
+        </button>
+
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Pop out mini-player"
+          title="Pop out floating mini-player"
+          onClick={() => void openMiniPlayer()}
+        >
+          <PictureInPicture2 size={16} />
         </button>
 
         <div className="volume-control">

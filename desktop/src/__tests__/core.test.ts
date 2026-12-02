@@ -3,6 +3,7 @@ import { md5 } from "../api/md5";
 import { crossfadeGains } from "../audio/crossfadeEngine";
 import { QueueEngine } from "../audio/queueEngine";
 import type { Track } from "../types/cadence";
+import { buildMiniPlayerState, clampMiniVolume } from "../types/miniPlayer";
 
 function makeTrack(id: string, inLibrary = true): Track {
   return {
@@ -70,5 +71,52 @@ describe("QueueEngine", () => {
     engine.replaceUpcoming([makeTrack("3", false), makeTrack("4", false)], "discover");
     expect(engine.tracks.map((t) => t.id)).toEqual(["2", "3", "4"]);
     expect(engine.upNextTracks.map((t) => t.id)).toEqual(["4"]);
+  });
+});
+
+describe("Mini-player state helpers", () => {
+  it("clamps volume between 0 and 1 and falls back cleanly on non-finite input", () => {
+    expect(clampMiniVolume(-0.4)).toBe(0);
+    expect(clampMiniVolume(1.5)).toBe(1);
+    expect(clampMiniVolume(0.754)).toBe(0.75);
+    expect(clampMiniVolume(Number.NaN)).toBe(0.9);
+  });
+
+  it("maps active discovery track and null track snapshots cleanly", () => {
+    const discoveryTrack = makeTrack("disc-1", false);
+    const active = buildMiniPlayerState({
+      track: discoveryTrack,
+      artworkUrl: "https://example.invalid/art.jpg",
+      isPlaying: true,
+      isBuffering: false,
+      currentTime: 42.3,
+      duration: 180,
+      volume: 1.2,
+      canSave: true,
+      isSaving: false,
+      contextTitle: "Discover Mix",
+      hasAccount: true,
+    });
+    expect(active.track?.id).toBe("disc-1");
+    expect(active.track?.inLibrary).toBe(false);
+    expect(active.track?.artworkUrl).toBe("https://example.invalid/art.jpg");
+    expect(active.volume).toBe(1);
+    expect(active.canSave).toBe(true);
+
+    const empty = buildMiniPlayerState({
+      track: null,
+      artworkUrl: null,
+      isPlaying: false,
+      isBuffering: false,
+      currentTime: -5,
+      duration: 0,
+      volume: 0,
+      canSave: false,
+      isSaving: false,
+      contextTitle: null,
+      hasAccount: false,
+    });
+    expect(empty.track).toBeNull();
+    expect(empty.currentTime).toBe(0);
   });
 });
