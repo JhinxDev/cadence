@@ -7,6 +7,7 @@
 **A self-hosted, open-source YouTube Music experience for your Navidrome & OpenSubsonic library.**
 
 [![MIT License](https://img.shields.io/badge/license-MIT-FF3B5C?style=flat-square)](LICENSE)
+![Status: Beta](https://img.shields.io/badge/status-Beta-7C5CFF?style=flat-square)
 [![iOS 17+](https://img.shields.io/badge/iOS-17%2B%20SwiftUI-7C5CFF?style=flat-square)](ios/project.yml)
 [![Windows](https://img.shields.io/badge/Windows-Tauri%202%20Desktop-FF3B5C?style=flat-square)](desktop/package.json)
 [![Python 3.12+](https://img.shields.io/badge/backend-Python%203.12%20%2F%20FastAPI-2BD984?style=flat-square)](server/pyproject.toml)
@@ -31,7 +32,7 @@
 
 ## Why Cadence?
 
-Most self-hosted mobile players only browse what you already downloaded. **Cadence** brings the streaming discovery loop to a clean-room, MIT-licensed native iOS app powered by your own **Navidrome / OpenSubsonic** library:
+Most self-hosted mobile players only browse what you already downloaded. **Cadence (Beta)** brings the streaming discovery loop to a clean-room, MIT-licensed native iOS, CarPlay, and desktop client powered by your own **Navidrome / OpenSubsonic** library:
 
 - **Vibe-Aware Home Feed:** Switch seamlessly between **`All`**, **`Chill`**, **`Energize`**, **`Discover`**, and customizable vibes (`Focus`, `Late Night`, `Workout`, `Rap & Street`). Every vibe updates Speed Dial, Quick Picks, Personalized Mixes, and Recommended Artists from your real playlists and listening history.
 - **Personalized Mixes:** *My Supermix*, *Discover Mix*, *Replay Mix*, *New Release Mix*, and *Forgotten Favorites* blend heavy rotation with new artists tailored to your taste.

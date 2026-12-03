@@ -2,6 +2,12 @@
 
 All notable changes to Cadence will be documented in this file.
 
+## Unreleased
+
+### Documentation
+
+- Added Beta status badge and wording to `README.md`.
+
 ## [0.2.4] - 2026-12-02
 
 ### Fixed
