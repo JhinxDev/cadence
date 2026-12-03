@@ -27,6 +27,7 @@ export function NowPlayingDrawer() {
     switchRadioMode,
     jumpToQueueIndex,
     saveToLibrary,
+    isTrackInLibrary,
     playTrackAndStartRadio,
     fetchLyricsForTrack,
     getCachedRadioTracks,
@@ -40,19 +41,33 @@ export function NowPlayingDrawer() {
 
   const currentTrack = queueSnapshot.tracks[queueSnapshot.currentIndex] ?? null;
   const upcoming = queueSnapshot.tracks.slice(queueSnapshot.currentIndex + 1);
+  const currentInLibrary = currentTrack ? isTrackInLibrary(currentTrack) : true;
 
   useEffect(() => {
     if (!currentTrack || !isDrawerOpen) return;
     let active = true;
     setLyrics(null);
-    const cachedDiscover = getCachedRadioTracks("discover");
-    setRelated(cachedDiscover ? cachedDiscover.slice(0, 10) : []);
-
     void fetchLyricsForTrack(currentTrack).then((res) => {
       if (active) setLyrics(res);
     });
+    return () => {
+      active = false;
+    };
+  }, [currentTrack?.id, isDrawerOpen, fetchLyricsForTrack]);
 
-    if (tab === "related" && !cachedDiscover?.length && account && !account.isDemo && capabilities.discovery_enabled) {
+  useEffect(() => {
+    if (!currentTrack || !isDrawerOpen) return;
+    let active = true;
+    const cachedDiscover = getCachedRadioTracks("discover");
+    setRelated(cachedDiscover ? cachedDiscover.slice(0, 10) : []);
+
+    if (
+      tab === "related" &&
+      !cachedDiscover?.length &&
+      account &&
+      !account.isDemo &&
+      capabilities.discovery_enabled
+    ) {
       void cadenceApi
         .startRadio(account, { seedTrack: currentTrack, mode: "discover", count: 10 })
         .then((batch) => {
@@ -72,7 +87,6 @@ export function NowPlayingDrawer() {
     tab,
     account,
     capabilities.discovery_enabled,
-    fetchLyricsForTrack,
     getCachedRadioTracks,
   ]);
 
@@ -132,7 +146,7 @@ export function NowPlayingDrawer() {
               <div style={{ fontSize: 13, color: "var(--ink-secondary)", marginTop: 2 }}>
                 {currentTrack.artist}
               </div>
-              {!currentTrack.in_library && capabilities.save_to_library_enabled && (
+              {!currentInLibrary && capabilities.save_to_library_enabled && (
                 <button
                   type="button"
                   className="btn-glass"

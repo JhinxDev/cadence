@@ -16,6 +16,16 @@ import type {
 } from "../types/cadence";
 import { subsonicStreamUrl } from "./subsonicClient";
 
+export class CadenceHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "CadenceHttpError";
+    this.status = status;
+  }
+}
+
 export function normalizeBaseUrl(raw: string): string {
   let trimmed = raw.trim();
   if (!trimmed) return "";
@@ -56,7 +66,7 @@ async function requestJson<T>(
     } catch {
       // Ignore JSON parse fallback errors
     }
-    throw new Error(detail);
+    throw new CadenceHttpError(res.status, detail);
   }
   return (await res.json()) as T;
 }

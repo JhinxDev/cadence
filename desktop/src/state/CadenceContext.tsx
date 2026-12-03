@@ -156,6 +156,8 @@ interface CadenceContextValue {
   cycleRepeat: () => void;
   saveToLibrary: (track: Track, star?: boolean) => Promise<void>;
   toggleStar: (track: Track) => Promise<void>;
+  isTrackStarred: (track: Track) => boolean;
+  isTrackInLibrary: (track: Track) => boolean;
   downloadOffline: (tracks: Track[]) => Promise<void>;
   removeOfflineDownload: (track: Track) => Promise<void>;
   clearOfflineDownloads: () => Promise<void>;
@@ -228,6 +230,8 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   const [deletedTrackIds, setDeletedTrackIds] = useState<Set<string>>(new Set());
   const [savingTrackIds, setSavingTrackIds] = useState<Set<string>>(new Set());
   const [downloadingTrackIds, setDownloadingTrackIds] = useState<Set<string>>(new Set());
+  const [starredOverrides, setStarredOverrides] = useState<Record<string, boolean>>({});
+  const [savedNavidromeMap, setSavedNavidromeMap] = useState<Record<string, string>>({});
   const [trackPendingDeletion, setTrackPendingDeletion] = useState<Track | null>(null);
   const [isSwitchingRadioMode, setIsSwitchingRadioMode] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -263,7 +267,14 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   routeRef.current = route;
   const homeFeedRef = useRef(homeFeed);
   homeFeedRef.current = homeFeed;
+  const starredOverridesRef = useRef(starredOverrides);
+  starredOverridesRef.current = starredOverrides;
+  const savedNavidromeMapRef = useRef(savedNavidromeMap);
+  savedNavidromeMapRef.current = savedNavidromeMap;
   const togglePlayPauseRef = useRef<() => void>(() => {});
+  const nextTrackRef = useRef<() => void>(() => {});
+  const prevTrackRef = useRef<() => void>(() => {});
+  const refreshSessionPromiseRef = useRef<Promise<UserAccount | null> | null>(null);
 
   const mixCacheRef = useRef<Record<string, Track[]>>({});
   const albumCacheRef = useRef<Record<string, Track[]>>({});
@@ -294,6 +305,56 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const refreshBearerSession = useCallback(async (): Promise<UserAccount | null> => {
+    const current = accountRef.current;
+    if (!current || current.isDemo || !current.password) return null;
+    if (refreshSessionPromiseRef.current) {
+      return refreshSessionPromiseRef.current;
+    }
+    const task = (async () => {
+      try {
+        const loginRes = await cadenceApi.login(
+          current.serverUrl,
+          current.username,
+          current.password
+        );
+        const updated: UserAccount = {
+          ...current,
+          username: loginRes.username,
+          bearerToken: loginRes.token,
+        };
+        accountRef.current = updated;
+        setAccount(updated);
+        setCapabilities(loginRes.capabilities);
+        localStorage.setItem(STORAGE_KEYS.account, JSON.stringify(updated));
+        return updated;
+      } catch {
+        return null;
+      } finally {
+        refreshSessionPromiseRef.current = null;
+      }
+    })();
+    refreshSessionPromiseRef.current = task;
+    return task;
+  }, []);
+
+  const withAuthRetry = useCallback(
+    async <T,>(acct: UserAccount, fn: (activeAcct: UserAccount) => Promise<T>): Promise<T> => {
+      try {
+        return await fn(acct);
+      } catch (err) {
+        if (err instanceof cadenceApi.CadenceHttpError && err.status === 401 && acct.bearerToken) {
+          const refreshed = await refreshBearerSession();
+          if (refreshed) {
+            return await fn(refreshed);
+          }
+        }
+        throw err;
+      }
+    },
+    [refreshBearerSession]
+  );
+
   const appendMoreRadioRef = useRef<() => Promise<void>>(async () => {});
 
   const audioEngineRef = useRef<CrossfadeAudioEngine | null>(null);
@@ -305,17 +366,19 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         }
         return cadenceApi.resolveStreamUrl(accountRef.current, track);
       },
+      resolveArtworkUrl: (raw) => cadenceApi.resolveArtworkUrl(accountRef.current, raw),
       peekNextTrack: () => queueRef.current.peekNextTrack(),
       onAdvanceFromAuto: () => {
         const next = queueRef.current.advance();
-        setQueueSnapshot(queueRef.current.snapshot());
+        syncQueueState();
         return next;
       },
       onStatusChange: (status) => setPlayerStatus(status),
       onScrobble: (track, submission) => {
         const acct = accountRef.current;
-        if (!acct || acct.isDemo || !track.in_library) return;
-        const navId = track.navidrome_id ?? track.id;
+        if (!acct || acct.isDemo) return;
+        const navId = track.navidrome_id ?? savedNavidromeMapRef.current[track.id] ?? (track.in_library ? track.id : null);
+        if (!navId) return;
         void subsonicApi.scrobbleTrack(acct, navId, submission);
       },
       onRequestMoreRadio: () => {
@@ -327,28 +390,17 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         setPlayerStatus((prev) => ({ ...prev, isPlaying: false }));
       },
       onPlaybackError: (msg) => showToast(msg),
-      onControlNext: () => {
-        const next = queueRef.current.advance();
-        if (next) {
-          setQueueSnapshot(queueRef.current.snapshot());
-          void audioEngineRef.current?.playTrack(next);
-          if (queueRef.current.shouldFetchMoreRadio()) void appendMoreRadioRef.current();
+      onControlNext: () => nextTrackRef.current(),
+      onControlPrev: () => prevTrackRef.current(),
+      onControlToggle: () => togglePlayPauseRef.current(),
+      onControlPlay: () => {
+        if (queueRef.current.currentTrack) {
+          void audioEngineRef.current?.resume();
+        } else {
+          togglePlayPauseRef.current();
         }
       },
-      onControlPrev: () => {
-        if (playerStatusRef.current.currentTime > 4) {
-          audioEngineRef.current?.seek(0);
-          return;
-        }
-        const prev = queueRef.current.previous();
-        if (prev) {
-          setQueueSnapshot(queueRef.current.snapshot());
-          void audioEngineRef.current?.playTrack(prev);
-        }
-      },
-      onControlToggle: () => {
-        togglePlayPauseRef.current();
-      },
+      onControlPause: () => audioEngineRef.current?.pause(),
     });
   }
 
@@ -384,22 +436,27 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     const mode = queueRef.current.radioMode;
     try {
       if (sessionId) {
-        const batch = await cadenceApi.nextRadio(acct, sessionId, mode, false, 15);
+        const batch = await withAuthRetry(acct, (active) =>
+          cadenceApi.nextRadio(active, sessionId, mode, false, 15)
+        );
         cacheRadioBatch(batch);
         queueRef.current.appendRadioTracks(batch.tracks);
-        setQueueSnapshot(queueRef.current.snapshot());
+        syncQueueState();
+        const latestAcct = accountRef.current ?? acct;
         void cadenceApi.prefetchStreams(
-          acct,
+          latestAcct,
           batch.tracks.filter((t) => !t.in_library).map((t) => t.id)
         );
         return;
       }
       const seed = queueRef.current.currentTrack;
       if (seed) {
-        const batch = await cadenceApi.startRadio(acct, { seedTrack: seed, mode });
+        const batch = await withAuthRetry(acct, (active) =>
+          cadenceApi.startRadio(active, { seedTrack: seed, mode })
+        );
         cacheRadioBatch(batch);
         queueRef.current.attachRadio(batch.session_id, batch.mode, batch.tracks);
-        setQueueSnapshot(queueRef.current.snapshot());
+        syncQueueState();
       }
     } catch {
       // Ignore transient background fetch issues
@@ -416,7 +473,9 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
       setIsLoadingHome(true);
       try {
         if (caps.discovery_enabled && acct.bearerToken) {
-          const feed = await cadenceApi.fetchHome(acct, mood, refresh);
+          const feed = await withAuthRetry(acct, (active) =>
+            cadenceApi.fetchHome(active, mood, refresh)
+          );
           setHomeFeed(feed);
           setHomeFeedsByMood((prev) => ({ ...prev, [mood]: feed }));
         } else {
@@ -444,11 +503,13 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
           };
           setHomeFeed(fallbackFeed);
         }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Unable to load home feed");
       } finally {
         setIsLoadingHome(false);
       }
     },
-    []
+    [showToast, withAuthRetry]
   );
 
   const loadLibrary = useCallback(async (acct: UserAccount) => {
@@ -522,15 +583,28 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   // Initial mount: restore offline cache, persisted playback metadata, and silent background sync
   useEffect(() => {
     void refreshOfflineCache();
-    const savedPlayback = readJsonStorage<QueueStateSnapshot | null>(STORAGE_KEYS.session, null);
+    const savedPlayback = readJsonStorage<(QueueStateSnapshot & { currentTime?: number }) | null>(
+      STORAGE_KEYS.session,
+      null
+    );
     if (savedPlayback && savedPlayback.tracks?.length) {
       queueRef.current.load(savedPlayback);
       setQueueSnapshot(queueRef.current.snapshot());
-      if (queueRef.current.currentTrack) {
+      const restoredTrack = queueRef.current.currentTrack;
+      if (restoredTrack) {
+        const rawTime = savedPlayback.currentTime;
+        const dur = restoredTrack.duration_sec;
+        const restoredTime =
+          typeof rawTime === "number" &&
+          Number.isFinite(rawTime) &&
+          rawTime > 0 &&
+          (dur <= 0 || rawTime < dur - 3)
+            ? rawTime
+            : 0;
         audioEngineRef.current?.restoreMetadataOnly(
-          queueRef.current.currentTrack,
-          0,
-          queueRef.current.currentTrack.duration_sec
+          restoredTrack,
+          restoredTime,
+          restoredTrack.duration_sec
         );
       }
     }
@@ -540,30 +614,27 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Tauri tray events & desktop keyboard shortcuts
+  // Tauri tray events (registered once for the lifetime of the provider)
   useEffect(() => {
+    if (!offlineApi.isTauriRuntime()) return;
+    let cancelled = false;
     let unlisten: (() => void) | null = null;
-    if (offlineApi.isTauriRuntime()) {
-      void listen<string>("cadence://media-control", (event) => {
-        if (event.payload === "play_pause") audioEngineRef.current?.toggle();
-        else if (event.payload === "next") {
-          const next = queueRef.current.advance();
-          if (next) {
-            setQueueSnapshot(queueRef.current.snapshot());
-            void audioEngineRef.current?.playTrack(next);
-          }
-        } else if (event.payload === "previous") {
-          const prev = queueRef.current.previous();
-          if (prev) {
-            setQueueSnapshot(queueRef.current.snapshot());
-            void audioEngineRef.current?.playTrack(prev);
-          }
-        }
-      }).then((fn) => {
-        unlisten = fn;
-      });
-    }
+    void listen<string>("cadence://media-control", (event) => {
+      if (event.payload === "play_pause") togglePlayPauseRef.current();
+      else if (event.payload === "next") nextTrackRef.current();
+      else if (event.payload === "previous") prevTrackRef.current();
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+    };
+  }, []);
 
+  // Desktop keyboard shortcuts
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isInput =
@@ -590,7 +661,6 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      if (unlisten) unlisten();
     };
   }, [isDrawerOpen, isSettingsOpen, trackPendingDeletion]);
 
@@ -675,7 +745,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     };
     const demoCaps: ServerCapabilities = {
       service: "cadence",
-      version: "0.2.2",
+      version: "0.2.3",
       discovery_enabled: true,
       full_discovery_streaming: true,
       save_to_library_enabled: true,
@@ -713,6 +783,8 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     albumCacheRef.current = {};
     playlistCacheRef.current = {};
     radioModeCacheRef.current = {};
+    queueRef.current.load({ tracks: [] });
+    setQueueSnapshot(queueRef.current.snapshot());
     setAccount(null);
     setHomeFeed(null);
     setHomeFeedsByMood({});
@@ -720,6 +792,8 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     setAlbums([]);
     setArtists([]);
     setStarredTracks([]);
+    setStarredOverrides({});
+    setSavedNavidromeMap({});
     setDeletedTrackIds(new Set());
     setTrackPendingDeletion(null);
   }, []);
@@ -755,25 +829,28 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         contextTitle: contextTitle ?? `${track.title} Mix`,
       });
       try {
-        const batch = await cadenceApi.startRadio(acct, {
-          seedTrack: track,
-          mood: selectedMood,
-          mode: targetMode,
-          count: 22,
-        });
+        const batch = await withAuthRetry(acct, (active) =>
+          cadenceApi.startRadio(active, {
+            seedTrack: track,
+            mood: selectedMood,
+            mode: targetMode,
+            count: 22,
+          })
+        );
         cacheRadioBatch(batch);
         const upcoming = batch.tracks.filter((t) => t.id !== track.id);
         queueRef.current.attachRadio(batch.session_id, batch.mode, upcoming);
         syncQueueState();
+        const latestAcct = accountRef.current ?? acct;
         void cadenceApi.prefetchStreams(
-          acct,
+          latestAcct,
           upcoming.filter((t) => !t.in_library).map((t) => t.id)
         );
       } catch {
         // Keep playing the seed track cleanly
       }
     },
-    [cacheRadioBatch, playTracks, selectedMood, syncQueueState]
+    [cacheRadioBatch, playTracks, selectedMood, syncQueueState, withAuthRetry]
   );
 
   const playArtistRadio = useCallback(
@@ -790,27 +867,30 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       try {
-        const batch = await cadenceApi.startRadio(acct, {
-          seedArtist: artistName,
-          mood: selectedMood,
-          mode: targetMode,
-          count: 22,
-        });
+        const batch = await withAuthRetry(acct, (active) =>
+          cadenceApi.startRadio(active, {
+            seedArtist: artistName,
+            mood: selectedMood,
+            mode: targetMode,
+            count: 22,
+          })
+        );
         cacheRadioBatch(batch);
         playTracks(batch.tracks, 0, {
           radioSessionId: batch.session_id,
           radioMode: batch.mode,
           contextTitle: batch.seed_label || `${artistName} Mix`,
         });
+        const latestAcct = accountRef.current ?? acct;
         void cadenceApi.prefetchStreams(
-          acct,
+          latestAcct,
           batch.tracks.filter((t) => !t.in_library).map((t) => t.id)
         );
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed starting artist mix");
       }
     },
-    [cacheRadioBatch, playTracks, selectedMood, showToast]
+    [cacheRadioBatch, playTracks, selectedMood, showToast, withAuthRetry]
   );
 
   const playMoodMix = useCallback(
@@ -827,11 +907,13 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       try {
-        const batch = await cadenceApi.startRadio(acct, {
-          mood,
-          mode: targetMode,
-          count: 24,
-        });
+        const batch = await withAuthRetry(acct, (active) =>
+          cadenceApi.startRadio(active, {
+            mood,
+            mode: targetMode,
+            count: 24,
+          })
+        );
         cacheRadioBatch(batch);
         playTracks(batch.tracks, 0, {
           radioSessionId: batch.session_id,
@@ -842,7 +924,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         showToast(err instanceof Error ? err.message : "Unable to start radio");
       }
     },
-    [cacheRadioBatch, playTracks, showToast]
+    [cacheRadioBatch, playTracks, showToast, withAuthRetry]
   );
 
   const playSpeedDial = useCallback(
@@ -906,7 +988,9 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
       setIsSwitchingRadioMode(true);
       try {
         if (sessionId) {
-          const batch = await cadenceApi.nextRadio(acct, sessionId, mode, true, 18);
+          const batch = await withAuthRetry(acct, (active) =>
+            cadenceApi.nextRadio(active, sessionId, mode, true, 18)
+          );
           cacheRadioBatch(batch);
           if (queueRef.current.radioMode === mode) {
             queueRef.current.replaceUpcoming(batch.tracks, mode);
@@ -918,11 +1002,26 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         if (cur) {
           await playTrackAndStartRadio(cur, mode, queueRef.current.contextTitle ?? undefined);
         }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed switching radio mode");
       } finally {
         setIsSwitchingRadioMode(false);
       }
     },
-    [cacheRadioBatch, playTrackAndStartRadio, syncQueueState]
+    [cacheRadioBatch, playTrackAndStartRadio, showToast, syncQueueState, withAuthRetry]
+  );
+
+  const isTrackStarred = useCallback(
+    (track: Track) => {
+      const override = starredOverrides[track.id];
+      return override !== undefined ? override : track.is_starred;
+    },
+    [starredOverrides]
+  );
+
+  const isTrackInLibrary = useCallback(
+    (track: Track) => track.in_library || Boolean(savedNavidromeMap[track.id]),
+    [savedNavidromeMap]
   );
 
   const saveToLibrary = useCallback(
@@ -932,18 +1031,32 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
       setSavingTrackIds((prev) => new Set(prev).add(track.id));
       try {
         if (acct.isDemo) {
-          queueRef.current.markTrackSaved(track.id, `demo-saved-${track.id}`);
+          const demoId = `demo-saved-${track.id}`;
+          queueRef.current.markTrackSaved(track.id, demoId);
+          setSavedNavidromeMap((prev) => ({ ...prev, [track.id]: demoId }));
+          if (star) {
+            queueRef.current.setStarred(track.id, true);
+            setStarredOverrides((prev) => ({ ...prev, [track.id]: true }));
+          }
           syncQueueState();
           showToast(`Saved ${track.title} to Navidrome`);
           return;
         }
-        const res = await cadenceApi.saveTrack(acct, track.id, star);
+        const res = await withAuthRetry(acct, (active) =>
+          cadenceApi.saveTrack(active, track.id, star)
+        );
         if (res.navidrome_id) {
-          queueRef.current.markTrackSaved(track.id, res.navidrome_id);
+          const navId = res.navidrome_id;
+          queueRef.current.markTrackSaved(track.id, navId);
+          setSavedNavidromeMap((prev) => ({ ...prev, [track.id]: navId }));
+          if (star) {
+            queueRef.current.setStarred(track.id, true);
+            setStarredOverrides((prev) => ({ ...prev, [track.id]: true }));
+          }
           syncQueueState();
         }
         showToast(`Saved ${track.title} to Navidrome`);
-        void loadLibrary(acct);
+        void loadLibrary(accountRef.current ?? acct);
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to save track");
       } finally {
@@ -954,19 +1067,35 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [loadLibrary, savingTrackIds, showToast, syncQueueState]
+    [loadLibrary, savingTrackIds, showToast, syncQueueState, withAuthRetry]
   );
 
   const toggleStar = useCallback(
     async (track: Track) => {
       const acct = accountRef.current;
       if (!acct) return;
-      const newStar = !track.is_starred;
+      const previousStar =
+        starredOverridesRef.current[track.id] !== undefined
+          ? starredOverridesRef.current[track.id]
+          : track.is_starred;
+      const newStar = !previousStar;
+      setStarredOverrides((prev) => ({ ...prev, [track.id]: newStar }));
       queueRef.current.setStarred(track.id, newStar);
+      if (newStar) {
+        setStarredTracks((prev) =>
+          prev.some((t) => t.id === track.id)
+            ? prev.map((t) => (t.id === track.id ? { ...t, is_starred: true } : t))
+            : [{ ...track, is_starred: true }, ...prev]
+        );
+      } else {
+        setStarredTracks((prev) => prev.filter((t) => t.id !== track.id));
+      }
       syncQueueState();
       if (acct.isDemo) {
         if (newStar && !track.in_library && settingsRef.current.autoSaveOnLike) {
-          queueRef.current.markTrackSaved(track.id, `demo-saved-${track.id}`);
+          const demoId = `demo-saved-${track.id}`;
+          queueRef.current.markTrackSaved(track.id, demoId);
+          setSavedNavidromeMap((prev) => ({ ...prev, [track.id]: demoId }));
           syncQueueState();
           showToast("Liked & saved to Navidrome");
         }
@@ -974,23 +1103,27 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
       }
       if (capabilitiesRef.current.discovery_enabled && acct.bearerToken) {
         try {
-          const res = await cadenceApi.starTrack(
-            acct,
-            track.id,
-            newStar,
-            settingsRef.current.autoSaveOnLike
+          const res = await withAuthRetry(acct, (active) =>
+            cadenceApi.starTrack(active, track.id, newStar, settingsRef.current.autoSaveOnLike)
           );
           if (res.saved_navidrome_id) {
-            queueRef.current.markTrackSaved(track.id, res.saved_navidrome_id);
+            const navId = res.saved_navidrome_id;
+            queueRef.current.markTrackSaved(track.id, navId);
+            setSavedNavidromeMap((prev) => ({ ...prev, [track.id]: navId }));
             syncQueueState();
-            showToast("Saved & liked in Navidrome");
+            if (newStar && !track.in_library) {
+              showToast("Saved & liked in Navidrome");
+            }
           }
-        } catch {
-          // Ignore transient error
+        } catch (err) {
+          setStarredOverrides((prev) => ({ ...prev, [track.id]: previousStar }));
+          queueRef.current.setStarred(track.id, previousStar);
+          syncQueueState();
+          showToast(err instanceof Error ? err.message : "Failed updating like status");
         }
       }
     },
-    [showToast, syncQueueState]
+    [showToast, syncQueueState, withAuthRetry]
   );
 
   const downloadOffline = useCallback(
@@ -1000,14 +1133,23 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         showToast("Sign in to a live server to cache songs offline on Windows");
         return;
       }
+      let succeeded = 0;
+      let failed = 0;
       for (const track of tracks) {
         const streamUrl = cadenceApi.resolveStreamUrl(acct, track);
-        if (!streamUrl) continue;
+        if (!streamUrl) {
+          failed += 1;
+          continue;
+        }
         setDownloadingTrackIds((prev) => new Set(prev).add(track.id));
         try {
           await offlineApi.downloadTrackOffline(track, streamUrl, acct.bearerToken);
+          succeeded += 1;
         } catch (err) {
-          showToast(err instanceof Error ? err.message : `Failed caching ${track.title}`);
+          failed += 1;
+          if (tracks.length === 1) {
+            showToast(err instanceof Error ? err.message : `Failed caching ${track.title}`);
+          }
         } finally {
           setDownloadingTrackIds((prev) => {
             const next = new Set(prev);
@@ -1017,7 +1159,13 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         }
       }
       await refreshOfflineCache();
-      showToast(`Cached ${tracks.length} track${tracks.length === 1 ? "" : "s"} offline on Windows`);
+      if (succeeded > 0 && failed === 0) {
+        showToast(`Cached ${succeeded} track${succeeded === 1 ? "" : "s"} offline on Windows`);
+      } else if (succeeded > 0 && failed > 0) {
+        showToast(`Cached ${succeeded} track${succeeded === 1 ? "" : "s"} (${failed} failed)`);
+      } else if (failed > 0 && tracks.length > 1) {
+        showToast(`Failed caching ${failed} track${failed === 1 ? "" : "s"} offline`);
+      }
     },
     [refreshOfflineCache, showToast]
   );
@@ -1135,11 +1283,13 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         mixCacheRef.current[key] = list;
         return list.filter((t) => !deletedTrackIds.has(t.id));
       }
-      const detail = await cadenceApi.fetchMix(acct, mixId, mood);
+      const detail = await withAuthRetry(acct, (active) =>
+        cadenceApi.fetchMix(active, mixId, mood)
+      );
       mixCacheRef.current[key] = detail.tracks;
       return detail.tracks.filter((t) => !deletedTrackIds.has(t.id));
     },
-    [deletedTrackIds, selectedMood]
+    [deletedTrackIds, selectedMood, withAuthRetry]
   );
 
   const loadAlbumTracks = useCallback(
@@ -1255,12 +1405,44 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   }, [loadAlbumTracks, loadMixTracks, loadPlaylistTracks, playMoodMix, playTracks, selectedMood]);
   togglePlayPauseRef.current = togglePlayPause;
 
+  const nextTrack = useCallback(() => {
+    const next = queueRef.current.advance();
+    if (next) {
+      syncQueueState();
+      void audioEngineRef.current?.playTrack(next);
+      if (queueRef.current.shouldFetchMoreRadio()) void appendMoreRadioRef.current();
+    } else {
+      audioEngineRef.current?.pause();
+    }
+  }, [syncQueueState]);
+  nextTrackRef.current = nextTrack;
+
+  const prevTrack = useCallback(() => {
+    if (playerStatusRef.current.currentTime > 4) {
+      audioEngineRef.current?.seek(0);
+      return;
+    }
+    const prev = queueRef.current.previous();
+    if (prev) {
+      syncQueueState();
+      void audioEngineRef.current?.playTrack(prev);
+    }
+  }, [syncQueueState]);
+  prevTrackRef.current = prevTrack;
+
   const getMiniStatePayload = useCallback((): MiniPlayerStatePayload => {
     const currentTrack = queueSnapshot.tracks[queueSnapshot.currentIndex] ?? null;
+    const effectiveTrack = currentTrack
+      ? {
+          ...currentTrack,
+          is_starred: isTrackStarred(currentTrack),
+          in_library: isTrackInLibrary(currentTrack),
+        }
+      : null;
     return buildMiniPlayerState({
-      track: currentTrack,
-      artworkUrl: currentTrack
-        ? cadenceApi.resolveArtworkUrl(accountRef.current, currentTrack.artwork_url)
+      track: effectiveTrack,
+      artworkUrl: effectiveTrack
+        ? cadenceApi.resolveArtworkUrl(accountRef.current, effectiveTrack.artwork_url)
         : null,
       isPlaying: playerStatus.isPlaying,
       isBuffering: playerStatus.isBuffering,
@@ -1269,12 +1451,14 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
       volume: settings.volume,
       canSave:
         capabilities.save_to_library_enabled || accountRef.current?.isDemo === true,
-      isSaving: currentTrack ? savingTrackIds.has(currentTrack.id) : false,
+      isSaving: effectiveTrack ? savingTrackIds.has(effectiveTrack.id) : false,
       contextTitle: queueSnapshot.contextTitle,
       hasAccount: Boolean(accountRef.current),
     });
   }, [
     capabilities.save_to_library_enabled,
+    isTrackInLibrary,
+    isTrackStarred,
     playerStatus.currentTime,
     playerStatus.duration,
     playerStatus.isBuffering,
@@ -1293,29 +1477,12 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         case "toggle":
           togglePlayPauseRef.current();
           return;
-        case "prev": {
-          if (playerStatusRef.current.currentTime > 4) {
-            audioEngineRef.current?.seek(0);
-            return;
-          }
-          const prev = queueRef.current.previous();
-          if (prev) {
-            syncQueueState();
-            void audioEngineRef.current?.playTrack(prev);
-          }
+        case "prev":
+          prevTrackRef.current();
           return;
-        }
-        case "next": {
-          const next = queueRef.current.advance();
-          if (next) {
-            syncQueueState();
-            void audioEngineRef.current?.playTrack(next);
-            if (queueRef.current.shouldFetchMoreRadio()) void appendMoreRadioRef.current();
-          } else {
-            audioEngineRef.current?.pause();
-          }
+        case "next":
+          nextTrackRef.current();
           return;
-        }
         case "seek":
           audioEngineRef.current?.seek(payload.value);
           return;
@@ -1335,7 +1502,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         }
         case "save": {
           const cur = queueRef.current.currentTrack;
-          if (cur && !cur.in_library) void saveToLibrary(cur, false);
+          if (cur && !isTrackInLibrary(cur)) void saveToLibrary(cur, false);
           return;
         }
         case "expand":
@@ -1343,11 +1510,24 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
           return;
       }
     },
-    [saveToLibrary, syncQueueState, toggleStar]
+    [isTrackInLibrary, saveToLibrary, toggleStar]
   );
 
   const miniActionRef = useRef(handleMiniAction);
   miniActionRef.current = handleMiniAction;
+
+  const persistSessionBucket = Math.floor(playerStatus.currentTime / 5);
+  useEffect(() => {
+    if (!queueSnapshot.tracks.length) return;
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.session,
+        JSON.stringify({ ...queueSnapshot, currentTime: playerStatusRef.current.currentTime })
+      );
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [persistSessionBucket, playerStatus.isPlaying, queueSnapshot]);
 
   const miniTimeBucket = Math.floor(playerStatus.currentTime * 4);
   useEffect(() => {
@@ -1457,27 +1637,8 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         playMoodMix,
         switchRadioMode,
         togglePlayPause,
-        nextTrack: () => {
-          const next = queueRef.current.advance();
-          if (next) {
-            syncQueueState();
-            void audioEngineRef.current?.playTrack(next);
-            if (queueRef.current.shouldFetchMoreRadio()) void appendMoreRadioRef.current();
-          } else {
-            audioEngineRef.current?.pause();
-          }
-        },
-        prevTrack: () => {
-          if (playerStatusRef.current.currentTime > 4) {
-            audioEngineRef.current?.seek(0);
-            return;
-          }
-          const prev = queueRef.current.previous();
-          if (prev) {
-            syncQueueState();
-            void audioEngineRef.current?.playTrack(prev);
-          }
-        },
+        nextTrack,
+        prevTrack,
         jumpToQueueIndex: (idx) => {
           const target = queueRef.current.jump(idx);
           if (target) {
@@ -1497,6 +1658,8 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         },
         saveToLibrary,
         toggleStar,
+        isTrackStarred,
+        isTrackInLibrary,
         downloadOffline,
         removeOfflineDownload,
         clearOfflineDownloads,

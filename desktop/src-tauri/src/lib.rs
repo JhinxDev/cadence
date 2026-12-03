@@ -12,6 +12,9 @@ use tauri::{
 
 const MINI_WIDTH: f64 = 376.0;
 const MINI_HEIGHT: f64 = 126.0;
+#[cfg(target_os = "windows")]
+const WEBVIEW_BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
 
 pub struct DesktopState {
     pub cache: SharedCache,
@@ -56,6 +59,11 @@ fn open_mini_player_impl(app: &tauri::AppHandle) -> Result<(), String> {
         .always_on_top(pinned)
         .shadow(true)
         .background_color(Color(14, 14, 22, 255));
+
+        #[cfg(target_os = "windows")]
+        {
+            builder = builder.additional_browser_args(WEBVIEW_BROWSER_ARGS);
+        }
 
         if let Ok(Some(monitor)) = app.primary_monitor() {
             let scale = monitor.scale_factor();

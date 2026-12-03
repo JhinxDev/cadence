@@ -1,5 +1,6 @@
 import { ArrowLeft, Download, Play, Shuffle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { shuffleTracks } from "../audio/queueEngine";
 import { useCadence } from "../state/CadenceContext";
 import type { AlbumCard, MixCard, PlaylistSummary, Track } from "../types/cadence";
 import { Artwork, MixCollage } from "./Artwork";
@@ -21,19 +22,28 @@ export function MixDetailView({ mix }: { mix: MixCard }) {
     () => getCachedMixTracks(mix.id, selectedMood) ?? []
   );
   const [loading, setLoading] = useState(tracks.length === 0);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const retry = useCallback(() => setReloadTick((n) => n + 1), []);
 
   useEffect(() => {
     let active = true;
+    setError(null);
     const cached = getCachedMixTracks(mix.id, selectedMood);
     if (cached && cached.length) {
       setTracks(cached);
       setLoading(false);
     } else {
+      setTracks([]);
       setLoading(true);
     }
     void loadMixTracks(mix.id, selectedMood)
       .then((list) => {
         if (active) setTracks(list);
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : "Failed loading mix tracks");
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -41,7 +51,7 @@ export function MixDetailView({ mix }: { mix: MixCard }) {
     return () => {
       active = false;
     };
-  }, [mix.id, selectedMood, loadMixTracks]);
+  }, [mix.id, selectedMood, loadMixTracks, getCachedMixTracks, reloadTick]);
 
   const displayed = tracks.filter((t) => !deletedTrackIds.has(t.id));
 
@@ -84,7 +94,7 @@ export function MixDetailView({ mix }: { mix: MixCard }) {
               className="btn-glass"
               disabled={!displayed.length}
               onClick={() =>
-                playTracks([...displayed].sort(() => Math.random() - 0.5), 0, {
+                playTracks(shuffleTracks(displayed), 0, {
                   contextTitle: mix.title,
                 })
               }
@@ -106,6 +116,13 @@ export function MixDetailView({ mix }: { mix: MixCard }) {
 
         {loading ? (
           <p style={{ color: "var(--ink-secondary)" }}>Loading mix tracks...</p>
+        ) : error && displayed.length === 0 ? (
+          <div style={{ display: "flex", alignItems: "center", gap: 12, color: "#fda4af" }}>
+            <span>{error}</span>
+            <button type="button" className="btn-glass" onClick={retry}>
+              Retry
+            </button>
+          </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {displayed.map((track, idx) => (
@@ -136,19 +153,28 @@ export function AlbumDetailView({ album }: { album: AlbumCard }) {
 
   const [tracks, setTracks] = useState<Track[]>(() => getCachedAlbumTracks(album.id) ?? []);
   const [loading, setLoading] = useState(tracks.length === 0);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const retry = useCallback(() => setReloadTick((n) => n + 1), []);
 
   useEffect(() => {
     let active = true;
+    setError(null);
     const cached = getCachedAlbumTracks(album.id);
     if (cached && cached.length) {
       setTracks(cached);
       setLoading(false);
     } else {
+      setTracks([]);
       setLoading(true);
     }
     void loadAlbumTracks(album.id)
       .then((list) => {
         if (active) setTracks(list);
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : "Failed loading album tracks");
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -156,7 +182,7 @@ export function AlbumDetailView({ album }: { album: AlbumCard }) {
     return () => {
       active = false;
     };
-  }, [album.id, loadAlbumTracks]);
+  }, [album.id, loadAlbumTracks, getCachedAlbumTracks, reloadTick]);
 
   const displayed = tracks.filter((t) => !deletedTrackIds.has(t.id));
 
@@ -210,6 +236,13 @@ export function AlbumDetailView({ album }: { album: AlbumCard }) {
 
         {loading ? (
           <p style={{ color: "var(--ink-secondary)" }}>Loading album tracks...</p>
+        ) : error && displayed.length === 0 ? (
+          <div style={{ display: "flex", alignItems: "center", gap: 12, color: "#fda4af" }}>
+            <span>{error}</span>
+            <button type="button" className="btn-glass" onClick={retry}>
+              Retry
+            </button>
+          </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {displayed.map((track, idx) => (
@@ -241,19 +274,28 @@ export function PlaylistDetailView({ playlist }: { playlist: PlaylistSummary }) 
 
   const [tracks, setTracks] = useState<Track[]>(() => getCachedPlaylistTracks(playlist.id) ?? []);
   const [loading, setLoading] = useState(tracks.length === 0);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const retry = useCallback(() => setReloadTick((n) => n + 1), []);
 
   useEffect(() => {
     let active = true;
+    setError(null);
     const cached = getCachedPlaylistTracks(playlist.id);
     if (cached && cached.length) {
       setTracks(cached);
       setLoading(false);
     } else {
+      setTracks([]);
       setLoading(true);
     }
     void loadPlaylistTracks(playlist.id)
       .then((list) => {
         if (active) setTracks(list);
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : "Failed loading playlist tracks");
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -261,7 +303,7 @@ export function PlaylistDetailView({ playlist }: { playlist: PlaylistSummary }) 
     return () => {
       active = false;
     };
-  }, [playlist.id, loadPlaylistTracks]);
+  }, [playlist.id, loadPlaylistTracks, getCachedPlaylistTracks, reloadTick]);
 
   const displayed = tracks.filter((t) => !deletedTrackIds.has(t.id));
 
@@ -304,7 +346,7 @@ export function PlaylistDetailView({ playlist }: { playlist: PlaylistSummary }) 
               className="btn-glass"
               disabled={!displayed.length}
               onClick={() =>
-                playTracks([...displayed].sort(() => Math.random() - 0.5), 0, {
+                playTracks(shuffleTracks(displayed), 0, {
                   contextTitle: playlist.name,
                 })
               }
@@ -326,6 +368,13 @@ export function PlaylistDetailView({ playlist }: { playlist: PlaylistSummary }) 
 
         {loading ? (
           <p style={{ color: "var(--ink-secondary)" }}>Loading playlist tracks...</p>
+        ) : error && displayed.length === 0 ? (
+          <div style={{ display: "flex", alignItems: "center", gap: 12, color: "#fda4af" }}>
+            <span>{error}</span>
+            <button type="button" className="btn-glass" onClick={retry}>
+              Retry
+            </button>
+          </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {displayed.map((track, idx) => (

@@ -293,6 +293,21 @@ impl CacheManager {
                 .unwrap();
         }
 
+        if req.method() == Method::HEAD {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, &rec.mime_type)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_LENGTH, total.to_string())
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(
+                    header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                    "Content-Range, Accept-Ranges, Content-Length",
+                )
+                .body(Vec::new())
+                .unwrap();
+        }
+
         if let Some(range_val) = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()) {
             if let Some(spec) = range_val.strip_prefix("bytes=") {
                 let first_spec = spec.split(',').next().unwrap_or("").trim();

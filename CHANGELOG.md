@@ -2,6 +2,15 @@
 
 All notable changes to Cadence will be documented in this file.
 
+## [0.2.3] - 2026-12-02
+
+### Fixed
+- Fixed Cadence Desktop failing to start playback on restored sessions (`CrossfadeAudioEngine.toggle()` exited early when `deckA` had not yet been lazily initialized after `restoreMetadataOnly()`, and `seek()` ignored restored tracks before decks existed).
+- Configured matching WebView2 `--autoplay-policy=no-user-gesture-required` browser arguments across both the main window (`tauri.conf.json`) and floating mini-player window (`src-tauri/src/lib.rs`) so play requests triggered from the Mini-Player, Windows System Tray, and hardware media keys are not blocked.
+- Hardened `CrossfadeAudioEngine` against `AbortError` race conditions during rapid track switching or pausing, applied pending seeks after `loadedmetadata`, added `load()` reset on URL assignment, recovered from errored/ended decks in `resume()`, wired distinct `MediaSession` play/pause handlers with artwork, and handled `HEAD` requests in the `cadence-cache` protocol handler.
+- Preserved saved `currentIndex` and playback position across restarts (`QueueEngine.load` + throttled session saving), split the tray IPC listener into a mount-only effect, added transparent single-flight `401` bearer token refresh, and synced Like and Save-to-Navidrome state reactively across `PlayerDock`, `TrackRow`, `NowPlayingDrawer`, and `MiniPlayerApp`.
+- Fixed UI edge cases across desktop components: `MiniPlayerApp` IPC listener registration order and `keydown` re-registration, scrubber drag previews with buffering spinner feedback in `PlayerDock` and `MiniPlayerApp`, `DetailViews` stale-track clearing with retry error states and Fisher-Yates shuffling, `SearchView` out-of-order response cancellation, `NowPlayingDrawer` lyrics reloading on tab switch, `Artwork` / `MixCollage` fallback resets, and `downloadOffline` status reporting.
+
 ## [0.2.2] - 2026-12-02
 
 ### Added

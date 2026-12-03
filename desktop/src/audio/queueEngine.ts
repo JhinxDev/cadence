@@ -11,6 +11,15 @@ export interface QueueStateSnapshot {
   contextTitle: string | null;
 }
 
+export function shuffleTracks<T>(items: readonly T[]): T[] {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
 export class QueueEngine {
   tracks: Track[] = [];
   currentIndex = 0;
@@ -36,6 +45,7 @@ export class QueueEngine {
   load(options: {
     tracks: Track[];
     startAt?: number;
+    currentIndex?: number;
     radioSessionId?: string | null;
     radioMode?: RadioMode;
     contextTitle?: string | null;
@@ -44,7 +54,7 @@ export class QueueEngine {
     isRadioActive?: boolean;
   }): void {
     this.tracks = [...options.tracks];
-    const start = options.startAt ?? 0;
+    const start = options.startAt ?? options.currentIndex ?? 0;
     this.currentIndex = Math.max(0, Math.min(start, Math.max(0, this.tracks.length - 1)));
     this.radioSessionId = options.radioSessionId ?? null;
     this.radioMode = options.radioMode ?? "balanced";

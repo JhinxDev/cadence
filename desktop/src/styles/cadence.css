@@ -921,6 +921,24 @@ dialog.cadence-dialog::backdrop {
   flex-shrink: 0;
 }
 
+.timecode-start {
+  text-align: right;
+}
+
+.timecode-end {
+  text-align: left;
+}
+
+@keyframes cadence-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: cadence-spin 0.9s linear infinite;
+}
+
 .range-slider {
   accent-color: var(--accent-primary);
   cursor: pointer;

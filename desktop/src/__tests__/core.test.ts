@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { md5 } from "../api/md5";
-import { crossfadeGains } from "../audio/crossfadeEngine";
-import { QueueEngine } from "../audio/queueEngine";
+import { CrossfadeAudioEngine, crossfadeGains } from "../audio/crossfadeEngine";
+import { QueueEngine, shuffleTracks } from "../audio/queueEngine";
 import type { Track } from "../types/cadence";
 import { buildMiniPlayerState, clampMiniVolume } from "../types/miniPlayer";
 
@@ -71,6 +71,281 @@ describe("QueueEngine", () => {
     engine.replaceUpcoming([makeTrack("3", false), makeTrack("4", false)], "discover");
     expect(engine.tracks.map((t) => t.id)).toEqual(["2", "3", "4"]);
     expect(engine.upNextTracks.map((t) => t.id)).toEqual(["4"]);
+  });
+
+  it("restores currentIndex from a saved QueueStateSnapshot and shuffles without mutation", () => {
+    const engine = new QueueEngine();
+    const list = [makeTrack("a"), makeTrack("b"), makeTrack("c"), makeTrack("d")];
+    engine.load({
+      tracks: list,
+      currentIndex: 2,
+      radioSessionId: "rad-9",
+      radioMode: "familiar",
+      isRadioActive: true,
+      contextTitle: "My Supermix",
+    });
+
+    expect(engine.currentIndex).toBe(2);
+    expect(engine.currentTrack?.id).toBe("c");
+    expect(engine.snapshot().currentIndex).toBe(2);
+
+    const originalIds = list.map((t) => t.id);
+    const shuffled = shuffleTracks(list);
+    expect(list.map((t) => t.id)).toEqual(originalIds);
+    expect(shuffled.map((t) => t.id).sort()).toEqual([...originalIds].sort());
+  });
+});
+
+class FakeAudioElement {
+  private listeners = new Map<string, Array<() => void>>();
+  private _src = "";
+  preload = "auto";
+  volume = 1;
+  readyState = 0;
+  duration = 200;
+  currentTime = 0;
+  paused = true;
+  ended = false;
+  error: { code: number; message: string } | null = null;
+  playImpl: (audio: FakeAudioElement) => Promise<void> = async () => {
+    this.paused = false;
+  };
+  loadCount = 0;
+  playCount = 0;
+
+  get src(): string {
+    return this._src;
+  }
+
+  set src(val: string) {
+    this._src = val;
+    this.readyState = 0;
+  }
+
+  getAttribute(name: string): string | null {
+    if (name === "src") return this._src ? this._src : null;
+    return null;
+  }
+
+  removeAttribute(name: string): void {
+    if (name === "src") this._src = "";
+  }
+
+  addEventListener(type: string, cb: () => void): void {
+    const arr = this.listeners.get(type) ?? [];
+    arr.push(cb);
+    this.listeners.set(type, arr);
+  }
+
+  dispatch(type: string): void {
+    for (const cb of this.listeners.get(type) ?? []) {
+      cb();
+    }
+  }
+
+  load(): void {
+    this.loadCount += 1;
+  }
+
+  play(): Promise<void> {
+    this.playCount += 1;
+    return this.playImpl(this);
+  }
+
+  pause(): void {
+    this.paused = true;
+  }
+}
+
+describe("CrossfadeAudioEngine regression suite", () => {
+  const originalAudio = globalThis.Audio;
+  const originalMediaMetadata = globalThis.MediaMetadata;
+  const originalMediaSession = Object.getOwnPropertyDescriptor(navigator, "mediaSession");
+
+  afterEach(() => {
+    globalThis.Audio = originalAudio;
+    globalThis.MediaMetadata = originalMediaMetadata;
+    if (originalMediaSession) {
+      Object.defineProperty(navigator, "mediaSession", originalMediaSession);
+    } else {
+      Reflect.deleteProperty(navigator, "mediaSession");
+    }
+  });
+
+  function installFakeMediaEnv() {
+    const created: FakeAudioElement[] = [];
+    globalThis.Audio = vi.fn(function MockAudio() {
+      const el = new FakeAudioElement();
+      created.push(el);
+      return el;
+    }) as unknown as typeof HTMLAudioElement;
+
+    const actionHandlers = new Map<string, (details?: { seekTime?: number }) => void>();
+    globalThis.MediaMetadata = vi.fn(function MockMetadata(init: MediaMetadataInit) {
+      return init;
+    }) as unknown as typeof MediaMetadata;
+    Object.defineProperty(navigator, "mediaSession", {
+      configurable: true,
+      value: {
+        metadata: null,
+        playbackState: "none",
+        setActionHandler: (action: string, handler: ((details?: { seekTime?: number }) => void) | null) => {
+          if (handler) actionHandlers.set(action, handler);
+        },
+      },
+    });
+    return { created, actionHandlers };
+  }
+
+  it("starts playback when toggle() is called after restoreMetadataOnly() without prior decks", async () => {
+    const { created } = installFakeMediaEnv();
+    const statuses: Array<{ isPlaying: boolean; currentTime: number }> = [];
+    const errors: string[] = [];
+    const track = makeTrack("restored-1");
+
+    const engine = new CrossfadeAudioEngine({
+      resolveUrl: (t) => `https://cadence.test/stream/${t.id}`,
+      peekNextTrack: () => null,
+      onAdvanceFromAuto: () => null,
+      onStatusChange: (s) => statuses.push({ isPlaying: s.isPlaying, currentTime: s.currentTime }),
+      onScrobble: () => {},
+      onRequestMoreRadio: () => {},
+      onEndedNoNext: () => {},
+      onPlaybackError: (msg) => errors.push(msg),
+      onControlNext: () => {},
+      onControlPrev: () => {},
+      onControlToggle: () => engine.toggle(),
+    });
+
+    engine.restoreMetadataOnly(track, 45, 200);
+    expect(created).toHaveLength(0);
+
+    engine.toggle();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(created).toHaveLength(2);
+    expect(created[0].getAttribute("src")).toBe("https://cadence.test/stream/restored-1");
+    expect(created[0].loadCount).toBe(1);
+    expect(created[0].playCount).toBe(1);
+    expect(errors).toEqual([]);
+
+    created[0].readyState = 1;
+    created[0].dispatch("loadedmetadata");
+    expect(created[0].currentTime).toBe(45);
+  });
+
+  it("updates restored timestamp on seek() before decks exist and starts there on toggle()", async () => {
+    const { created } = installFakeMediaEnv();
+    const track = makeTrack("restored-seek");
+
+    const engine = new CrossfadeAudioEngine({
+      resolveUrl: (t) => `https://cadence.test/stream/${t.id}`,
+      peekNextTrack: () => null,
+      onAdvanceFromAuto: () => null,
+      onStatusChange: () => {},
+      onScrobble: () => {},
+      onRequestMoreRadio: () => {},
+      onEndedNoNext: () => {},
+      onControlNext: () => {},
+      onControlPrev: () => {},
+      onControlToggle: () => engine.toggle(),
+    });
+
+    engine.restoreMetadataOnly(track, 0, 200);
+    engine.seek(62);
+    engine.toggle();
+    await Promise.resolve();
+
+    created[0].readyState = 1;
+    created[0].dispatch("loadedmetadata");
+    expect(created[0].currentTime).toBe(62);
+  });
+
+  it("suppresses AbortError when rapid playTrack() or pause() supersedes an in-flight play()", async () => {
+    const { created } = installFakeMediaEnv();
+    const errors: string[] = [];
+    const t1 = makeTrack("t1");
+    const t2 = makeTrack("t2");
+
+    let rejectFirstPlay: (err: unknown) => void = () => {};
+    const engine = new CrossfadeAudioEngine({
+      resolveUrl: (t) => `https://cadence.test/stream/${t.id}`,
+      peekNextTrack: () => null,
+      onAdvanceFromAuto: () => null,
+      onStatusChange: () => {},
+      onScrobble: () => {},
+      onRequestMoreRadio: () => {},
+      onEndedNoNext: () => {},
+      onPlaybackError: (msg) => errors.push(msg),
+      onControlNext: () => {},
+      onControlPrev: () => {},
+      onControlToggle: () => engine.toggle(),
+    });
+
+    const p1 = engine.playTrack(t1);
+    created[0].playImpl = () =>
+      new Promise((_, reject) => {
+        rejectFirstPlay = reject;
+      });
+    // Re-trigger with explicit pending promise on deckA
+    const p1b = engine.playTrack(t1);
+    created[0].playImpl = async (el) => {
+      el.paused = false;
+    };
+    const p2 = engine.playTrack(t2);
+    rejectFirstPlay(new DOMException("The play() request was interrupted", "AbortError"));
+    await Promise.all([p1, p1b, p2]);
+
+    // Also test pause() interrupting an in-flight play()
+    let rejectPausedPlay: (err: unknown) => void = () => {};
+    created[0].playImpl = () =>
+      new Promise((_, reject) => {
+        rejectPausedPlay = reject;
+      });
+    const p3 = engine.playTrack(t1);
+    engine.pause();
+    rejectPausedPlay(new DOMException("interrupted by pause", "AbortError"));
+    await p3;
+
+    expect(errors).toEqual([]);
+  });
+
+  it("recovers in resume() after a deck error and routes MediaSession play/pause separately", async () => {
+    const { created, actionHandlers } = installFakeMediaEnv();
+    const onPlay = vi.fn();
+    const onPause = vi.fn();
+    const track = makeTrack("err-track");
+    track.artwork_url = "/api/v1/artwork/cover-1";
+
+    const engine = new CrossfadeAudioEngine({
+      resolveUrl: (t) => `https://cadence.test/stream/${t.id}`,
+      resolveArtworkUrl: (raw) => (raw ? `https://cadence.test${raw}` : null),
+      peekNextTrack: () => null,
+      onAdvanceFromAuto: () => null,
+      onStatusChange: () => {},
+      onScrobble: () => {},
+      onRequestMoreRadio: () => {},
+      onEndedNoNext: () => {},
+      onControlNext: () => {},
+      onControlPrev: () => {},
+      onControlToggle: () => {},
+      onControlPlay: onPlay,
+      onControlPause: onPause,
+    });
+
+    await engine.playTrack(track);
+    created[0].error = { code: 4, message: "Format error" };
+    created[0].paused = true;
+
+    await engine.resume();
+    expect(created[0].loadCount).toBe(2);
+    expect(created[0].playCount).toBe(2);
+
+    actionHandlers.get("play")?.();
+    actionHandlers.get("pause")?.();
+    expect(onPlay).toHaveBeenCalledTimes(1);
+    expect(onPause).toHaveBeenCalledTimes(1);
   });
 });
 

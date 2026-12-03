@@ -1,6 +1,7 @@
 import {
   Heart,
   ListMusic,
+  Loader2,
   Pause,
   PictureInPicture2,
   Play,
@@ -15,7 +16,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useCadence } from "../state/CadenceContext";
 import { Artwork } from "./Artwork";
 import { formatDuration } from "./TrackRow";
@@ -37,6 +38,8 @@ export function PlayerDock() {
     cycleRepeat,
     saveToLibrary,
     toggleStar,
+    isTrackStarred,
+    isTrackInLibrary,
     playTrackAndStartRadio,
     requestDeleteFromNavidrome,
     updateSettings,
@@ -49,10 +52,26 @@ export function PlayerDock() {
   if (settings.volume > 0.02) {
     lastNonZeroVolumeRef.current = settings.volume;
   }
+  const [scrubDraft, setScrubDraft] = useState<number | null>(null);
+  const pointerScrubbingRef = useRef(false);
+
   const cachedOffline = currentTrack ? isDownloaded(currentTrack.id) : false;
+  const currentInLibrary = currentTrack ? isTrackInLibrary(currentTrack) : false;
+  const currentStarred = currentTrack ? isTrackStarred(currentTrack) : false;
   const canDelete =
-    Boolean(currentTrack?.in_library) &&
+    Boolean(currentInLibrary) &&
     (capabilities.save_to_library_enabled || account?.isDemo === true);
+  const displayedTime = scrubDraft !== null ? scrubDraft : playerStatus.currentTime;
+  const maxScrub = Math.max(1, Math.floor(playerStatus.duration));
+
+  const commitScrub = () => {
+    pointerScrubbingRef.current = false;
+    if (scrubDraft !== null) {
+      const target = scrubDraft;
+      setScrubDraft(null);
+      seekTo(target);
+    }
+  };
 
   return (
     <footer className="player-dock" aria-label="Playback controls">
@@ -69,7 +88,7 @@ export function PlayerDock() {
               <div className="track-row-text">
                 <div className="track-row-title-line">
                   <span className="track-row-title">{currentTrack.title}</span>
-                  {!currentTrack.in_library && <span className="badge badge-new">NEW</span>}
+                  {!currentInLibrary && <span className="badge badge-new">NEW</span>}
                   {cachedOffline && <span className="badge badge-offline">OFFLINE</span>}
                 </div>
                 <div className="track-row-sub">
@@ -79,7 +98,7 @@ export function PlayerDock() {
               </div>
             </button>
 
-            {!currentTrack.in_library && capabilities.save_to_library_enabled && (
+            {!currentInLibrary && capabilities.save_to_library_enabled && (
               <button
                 type="button"
                 className="icon-btn"
@@ -93,12 +112,12 @@ export function PlayerDock() {
 
             <button
               type="button"
-              className={`icon-btn${currentTrack.is_starred ? " active" : ""}`}
-              title={currentTrack.is_starred ? "Remove like" : "Like song"}
+              className={`icon-btn${currentStarred ? " active" : ""}`}
+              title={currentStarred ? "Remove like" : "Like song"}
               aria-label="Like current song"
               onClick={() => void toggleStar(currentTrack)}
             >
-              <Heart size={16} fill={currentTrack.is_starred ? "currentColor" : "none"} />
+              <Heart size={16} fill={currentStarred ? "currentColor" : "none"} />
             </button>
 
             <button
@@ -159,6 +178,8 @@ export function PlayerDock() {
           >
             {playerStatus.isPlaying ? (
               <Pause size={18} fill="currentColor" />
+            ) : playerStatus.isBuffering ? (
+              <Loader2 size={18} className="spin" />
             ) : (
               <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />
             )}
@@ -184,17 +205,31 @@ export function PlayerDock() {
         </div>
 
         <div className="scrubber-row">
-          <span className="timecode">{formatDuration(playerStatus.currentTime)}</span>
+          <span className="timecode timecode-start">{formatDuration(displayedTime)}</span>
           <input
             type="range"
             className="range-slider"
             aria-label="Seek position"
             min={0}
-            max={Math.max(1, Math.floor(playerStatus.duration))}
-            value={Math.min(playerStatus.currentTime, playerStatus.duration)}
-            onChange={(e) => seekTo(Number(e.target.value))}
+            max={maxScrub}
+            value={Math.min(displayedTime, maxScrub)}
+            onPointerDown={() => {
+              pointerScrubbingRef.current = true;
+            }}
+            onChange={(e) => {
+              const nextVal = Number(e.target.value);
+              if (pointerScrubbingRef.current) {
+                setScrubDraft(nextVal);
+              } else {
+                setScrubDraft(null);
+                seekTo(nextVal);
+              }
+            }}
+            onPointerUp={commitScrub}
+            onPointerCancel={commitScrub}
+            onBlur={commitScrub}
           />
-          <span className="timecode" style={{ textAlign: "right" }}>
+          <span className="timecode timecode-end">
             {formatDuration(playerStatus.duration)}
           </span>
         </div>

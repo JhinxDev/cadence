@@ -2,6 +2,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import {
   Disc3,
   Heart,
+  Loader2,
   Maximize2,
   Pause,
   Pin,
@@ -101,11 +102,13 @@ export function MiniPlayerApp() {
         volume: now < volumeLockUntilRef.current ? prev.volume : incoming.volume,
       }));
     }).then((fn) => {
-      if (cancelled) fn();
-      else unlistenState = fn;
+      if (cancelled) {
+        fn();
+      } else {
+        unlistenState = fn;
+        void emit("cadence://mini-request-state");
+      }
     });
-
-    void emit("cadence://mini-request-state");
 
     return () => {
       cancelled = true;
@@ -145,20 +148,23 @@ export function MiniPlayerApp() {
     void emit("cadence://mini-action", payload);
   };
 
+  const dispatchActionRef = useRef(dispatchAction);
+  dispatchActionRef.current = dispatchAction;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isControl = target?.tagName === "INPUT" || target?.tagName === "BUTTON";
       if (e.code === "Space" && !isControl) {
         e.preventDefault();
-        dispatchAction({ action: "toggle" });
+        dispatchActionRef.current({ action: "toggle" });
       } else if (e.key === "Escape") {
         void closeMiniPlayerWindow();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, []);
 
   const handleBackgroundMouseDown = (e: React.MouseEvent<HTMLElement>) => {
     if (e.button !== 0) return;
@@ -308,6 +314,8 @@ export function MiniPlayerApp() {
           >
             {state.isPlaying ? (
               <Pause size={15} fill="currentColor" />
+            ) : state.isBuffering ? (
+              <Loader2 size={15} className="spin" />
             ) : (
               <Play size={15} fill="currentColor" style={{ marginLeft: 2 }} />
             )}

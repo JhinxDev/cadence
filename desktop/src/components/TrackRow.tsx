@@ -41,6 +41,8 @@ export function TrackRow({
     isDownloaded,
     saveToLibrary,
     toggleStar,
+    isTrackStarred,
+    isTrackInLibrary,
     downloadOffline,
     removeOfflineDownload,
     requestDeleteFromNavidrome,
@@ -52,10 +54,12 @@ export function TrackRow({
   const isCurrent =
     queueSnapshot.tracks[queueSnapshot.currentIndex]?.id === track.id;
   const cachedOffline = isDownloaded(track.id);
+  const inLibrary = isTrackInLibrary(track);
+  const starred = isTrackStarred(track);
   const isDownloading = downloadingTrackIds.has(track.id);
   const isSaving = savingTrackIds.has(track.id);
   const canDelete =
-    track.in_library && (capabilities.save_to_library_enabled || account?.isDemo === true);
+    inLibrary && (capabilities.save_to_library_enabled || account?.isDemo === true);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -84,7 +88,7 @@ export function TrackRow({
         <div className="track-row-text">
           <div className="track-row-title-line">
             <span className="track-row-title">{track.title}</span>
-            {!track.in_library && <span className="badge badge-new">NEW</span>}
+            {!inLibrary && <span className="badge badge-new">NEW</span>}
             {cachedOffline && <span className="badge badge-offline">OFFLINE</span>}
           </div>
           <div className="track-row-sub">{subtitle}</div>
@@ -92,7 +96,7 @@ export function TrackRow({
       </button>
 
       <div className="track-row-actions">
-        {!track.in_library && capabilities.save_to_library_enabled && (
+        {!inLibrary && capabilities.save_to_library_enabled && (
           <button
             type="button"
             className="icon-btn"
@@ -107,12 +111,12 @@ export function TrackRow({
 
         <button
           type="button"
-          className={`icon-btn${track.is_starred ? " active" : ""}`}
-          aria-label={track.is_starred ? `Remove like on ${track.title}` : `Like ${track.title}`}
-          title={track.is_starred ? "Liked" : "Like"}
+          className={`icon-btn${starred ? " active" : ""}`}
+          aria-label={starred ? `Remove like on ${track.title}` : `Like ${track.title}`}
+          title={starred ? "Liked" : "Like"}
           onClick={() => void toggleStar(track)}
         >
-          <Heart size={16} fill={track.is_starred ? "currentColor" : "none"} />
+          <Heart size={16} fill={starred ? "currentColor" : "none"} />
         </button>
 
         {track.duration_sec > 0 && (
@@ -146,7 +150,7 @@ export function TrackRow({
                 Start Mix from Song
               </button>
 
-              {!track.in_library && (
+              {!inLibrary && (
                 <button
                   type="button"
                   className="dropdown-item"
@@ -171,7 +175,7 @@ export function TrackRow({
                 }}
               >
                 <Heart size={15} />
-                {track.is_starred ? "Remove Like" : "Like Song"}
+                {starred ? "Remove Like" : "Like Song"}
               </button>
 
               {cachedOffline ? (

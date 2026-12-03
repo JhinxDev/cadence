@@ -34,10 +34,12 @@ export function SearchView() {
     if (!trimmed) {
       setSuggest(null);
       setResults(null);
+      setSearching(false);
       return;
     }
+    let cancelled = false;
     const timer = window.setTimeout(async () => {
-      if (!account) return;
+      if (!account || cancelled) return;
       if (account.isDemo || !capabilities.discovery_enabled || !account.bearerToken) {
         const ql = trimmed.toLowerCase();
         setResults({
@@ -61,15 +63,19 @@ export function SearchView() {
           cadenceApi.searchSuggest(account, trimmed),
           cadenceApi.searchCatalog(account, trimmed),
         ]);
+        if (cancelled) return;
         setSuggest(sugg);
         setResults(full);
       } catch {
         // Ignore canceled/transient search error
       } finally {
-        setSearching(false);
+        if (!cancelled) setSearching(false);
       }
     }, 220);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [account, capabilities.discovery_enabled, query]);
 
   const libTracks = (results?.library_tracks ?? []).filter((t) => !deletedTrackIds.has(t.id));
