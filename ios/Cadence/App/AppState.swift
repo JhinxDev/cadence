@@ -183,7 +183,7 @@ public final class AppState {
         account = DemoCatalog.demoAccount
         capabilities = ServerCapabilities(
             service: "cadence",
-            version: "0.2.3",
+            version: "0.2.4",
             discoveryEnabled: true,
             fullDiscoveryStreaming: true,
             saveToLibraryEnabled: true,

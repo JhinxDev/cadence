@@ -2,6 +2,12 @@
 
 All notable changes to Cadence will be documented in this file.
 
+## [0.2.4] - 2026-12-02
+
+### Fixed
+- Fixed Windows WebView2 deadlock when opening or restoring the floating **Mini-Player** by making `open_mini_player` and `close_mini_player` async Tauri commands (running off the main UI thread), spawning tray-triggered mini-player opens via `tauri::async_runtime::spawn`, and guarding concurrent window creation with `mini_creating`.
+- Hardened mini-player window detection (`?window=mini` plus `getCurrentWindow().label === "mini"`) and reinforced `cadence://mini-state` synchronization before and immediately after opening the mini-player window.
+
 ## [0.2.3] - 2026-12-02
 
 ### Fixed

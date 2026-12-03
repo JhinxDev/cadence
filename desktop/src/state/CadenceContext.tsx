@@ -745,7 +745,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     };
     const demoCaps: ServerCapabilities = {
       service: "cadence",
-      version: "0.2.3",
+      version: "0.2.4",
       discovery_enabled: true,
       full_discovery_streaming: true,
       save_to_library_enabled: true,
@@ -1580,6 +1580,10 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     try {
       await emit("cadence://mini-state", miniStateGetterRef.current());
       await openMiniPlayerWindow();
+      await emit("cadence://mini-state", miniStateGetterRef.current());
+      window.setTimeout(() => {
+        void emit("cadence://mini-state", miniStateGetterRef.current());
+      }, 180);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed opening mini-player");
     }

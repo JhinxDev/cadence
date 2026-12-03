@@ -20,6 +20,15 @@ pub struct DesktopState {
     pub cache: SharedCache,
     pub close_to_tray: AtomicBool,
     pub mini_always_on_top: AtomicBool,
+    pub mini_creating: AtomicBool,
+}
+
+struct MiniCreateReset<'a>(&'a AtomicBool);
+
+impl Drop for MiniCreateReset<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 fn restore_main_window(app: &tauri::AppHandle) {
@@ -34,10 +43,8 @@ fn restore_main_window(app: &tauri::AppHandle) {
 }
 
 fn open_mini_player_impl(app: &tauri::AppHandle) -> Result<(), String> {
-    let pinned = app
-        .state::<DesktopState>()
-        .mini_always_on_top
-        .load(Ordering::Relaxed);
+    let state = app.state::<DesktopState>();
+    let pinned = state.mini_always_on_top.load(Ordering::Relaxed);
 
     if let Some(mini) = app.get_webview_window("mini") {
         let _ = mini.set_always_on_top(pinned);
@@ -45,6 +52,15 @@ fn open_mini_player_impl(app: &tauri::AppHandle) -> Result<(), String> {
         let _ = mini.unminimize();
         let _ = mini.set_focus();
     } else {
+        if state
+            .mini_creating
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Ok(());
+        }
+        let _reset = MiniCreateReset(&state.mini_creating);
+
         let mut builder = WebviewWindowBuilder::new(
             app,
             "mini",
@@ -132,12 +148,12 @@ fn get_close_to_tray(state: State<'_, DesktopState>) -> bool {
 }
 
 #[tauri::command]
-fn open_mini_player(app: tauri::AppHandle) -> Result<(), String> {
+async fn open_mini_player(app: tauri::AppHandle) -> Result<(), String> {
     open_mini_player_impl(&app)
 }
 
 #[tauri::command]
-fn close_mini_player(app: tauri::AppHandle) {
+async fn close_mini_player(app: tauri::AppHandle) {
     restore_main_window(&app);
 }
 
@@ -181,6 +197,7 @@ pub fn run() {
                 cache,
                 close_to_tray: AtomicBool::new(true),
                 mini_always_on_top: AtomicBool::new(true),
+                mini_creating: AtomicBool::new(false),
             });
 
             let show_item = MenuItem::with_id(app, "show", "Show Cadence", true, None::<&str>)?;
@@ -216,7 +233,10 @@ pub fn run() {
                         restore_main_window(app);
                     }
                     "mini_player" => {
-                        let _ = open_mini_player_impl(app);
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = open_mini_player_impl(&handle);
+                        });
                     }
                     "play_pause" | "next" | "previous" => {
                         let _ = app.emit("cadence://media-control", event.id.as_ref());
