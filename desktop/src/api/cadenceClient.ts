@@ -14,7 +14,12 @@ import type {
   Track,
   UserAccount,
 } from "../types/cadence";
-import { subsonicStreamUrl } from "./subsonicClient";
+import { probeSubsonicPing, subsonicStreamUrl, type SubsonicProbeInfo } from "./subsonicClient";
+
+export type ServerProbeResult =
+  | { kind: "companion"; capabilities: ServerCapabilities }
+  | { kind: "navidrome"; info: SubsonicProbeInfo }
+  | { kind: "unreachable" };
 
 export class CadenceHttpError extends Error {
   readonly status: number;
@@ -26,11 +31,15 @@ export class CadenceHttpError extends Error {
   }
 }
 
+const LOCAL_HOST_RE =
+  /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|[^/:]+\.local)(:\d+)?(\/|$)/i;
+
 export function normalizeBaseUrl(raw: string): string {
   let trimmed = raw.trim();
   if (!trimmed) return "";
-  if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
-    trimmed = `https://${trimmed}`;
+  if (!/^https?:\/\//i.test(trimmed)) {
+    const scheme = LOCAL_HOST_RE.test(trimmed) ? "http://" : "https://";
+    trimmed = `${scheme}${trimmed}`;
   }
   return trimmed.replace(/\/+$/, "");
 }
@@ -42,6 +51,7 @@ async function requestJson<T>(
     method?: "GET" | "POST" | "DELETE";
     bearerToken?: string | null;
     body?: unknown;
+    signal?: AbortSignal;
   } = {}
 ): Promise<T> {
   const headers: Record<string, string> = {};
@@ -56,6 +66,7 @@ async function requestJson<T>(
     method: options.method ?? "GET",
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: options.signal,
   });
 
   if (!res.ok) {
@@ -71,12 +82,49 @@ async function requestJson<T>(
   return (await res.json()) as T;
 }
 
-export async function probeCapabilities(serverUrl: string): Promise<ServerCapabilities | null> {
+export async function probeCapabilities(
+  serverUrl: string,
+  signal?: AbortSignal
+): Promise<ServerCapabilities | null> {
+  const normalized = normalizeBaseUrl(serverUrl);
+  if (!normalized) return null;
   try {
-    return await requestJson<ServerCapabilities>(serverUrl, "/api/v1/capabilities");
+    const timeoutSignal =
+      !signal && typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
+        ? AbortSignal.timeout(6000)
+        : signal;
+    const data = await requestJson<ServerCapabilities>(normalized, "/api/v1/capabilities", {
+      signal: timeoutSignal,
+    });
+    if (
+      !data ||
+      data.service !== "cadence" ||
+      typeof data.discovery_enabled !== "boolean"
+    ) {
+      return null;
+    }
+    return data;
   } catch {
     return null;
   }
+}
+
+export async function probeServerMode(
+  serverUrl: string,
+  signal?: AbortSignal
+): Promise<ServerProbeResult> {
+  const caps = await probeCapabilities(serverUrl, signal);
+  if (caps) {
+    return { kind: "companion", capabilities: caps };
+  }
+  if (signal?.aborted) {
+    return { kind: "unreachable" };
+  }
+  const subInfo = await probeSubsonicPing(serverUrl, signal);
+  if (subInfo) {
+    return { kind: "navidrome", info: subInfo };
+  }
+  return { kind: "unreachable" };
 }
 
 export async function login(

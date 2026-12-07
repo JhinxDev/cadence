@@ -31,6 +31,10 @@ trap cleanup EXIT
   xcodegen --version
 } > "$evidence/toolchain.txt"
 
+# Verify iOS + CarPlay opaque RGB icons before building
+python3 "$root/scripts/verify_app_icons.py" "$root/ios/Cadence/Resources/Assets.xcassets/AppIcon.appiconset" \
+  2>&1 | tee "$evidence/appicon-check.log"
+
 # Generate Cadence.xcodeproj cleanly from ios/project.yml
 (cd "$root/ios" && xcodegen generate)
 

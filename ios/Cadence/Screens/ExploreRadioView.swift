@@ -15,7 +15,7 @@ struct ExploreRadioView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("INFINITE DISCOVERY")
+                        Text(appState.isDiscoveryCompanionActive ? "INFINITE DISCOVERY" : "LIBRARY RADIO & MIXES")
                             .font(.system(size: 11, weight: .bold))
                             .tracking(1.1)
                             .foregroundStyle(CadencePalette.inkSecondary)
@@ -81,7 +81,7 @@ struct ExploreRadioView: View {
                     )
                     .padding(.horizontal, 16)
 
-                    if let mixes = appState.homeFeed?.madeForYou {
+                    if let mixes = appState.homeFeed?.madeForYou, !mixes.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             Text(appState.selectedMood == "All" ? "Personalized Mixes" : "\(appState.selectedMood) Mixes")
                                 .font(.system(size: 20, weight: .bold))
@@ -130,6 +130,26 @@ struct ExploreRadioView: View {
                                 .padding(.horizontal, 16)
                             }
                         }
+                    } else if appState.isLoadingHome {
+                        ProgressView("Loading mixes...")
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 28)
+                    } else {
+                        VStack(spacing: 10) {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .font(.system(size: 32))
+                                .foregroundStyle(CadencePalette.inkMuted)
+                            Text("No mixes ready yet")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(CadencePalette.inkPrimary)
+                            Text("Start Personal Radio above or pull down to refresh your library.")
+                                .font(.system(size: 13))
+                                .foregroundStyle(CadencePalette.inkSecondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 24)
                     }
                 }
                 .padding(.bottom, 130)
@@ -152,6 +172,16 @@ struct ExploreRadioView: View {
     }
 
     private var radioSubtitle: String {
+        if !appState.isDiscoveryCompanionActive {
+            switch appState.selectedMood {
+            case "All":
+                return "Continuous rotation from your starred songs and Navidrome library"
+            case "Discover":
+                return "Unstarred cuts and deep picks waiting in your Navidrome collection"
+            default:
+                return "Instant \(appState.selectedMood.lowercased()) mix from your Navidrome library"
+            }
+        }
         switch appState.selectedMood {
         case "All":
             return "Endless rotation mixing your favorites and fresh artists"

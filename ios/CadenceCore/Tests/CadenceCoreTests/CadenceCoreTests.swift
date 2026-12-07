@@ -305,4 +305,177 @@ final class CadenceCoreTests: XCTestCase {
         XCTAssertEqual(engine.currentIndex, 0)
         XCTAssertEqual(engine.currentTrack?.id, "t2")
     }
+
+    func testQueueEngineShuffleAdvancesThroughUpNextAndRestoresOrder() {
+        let tracks = (1...6).map { idx in
+            Track(id: "s-\(idx)", title: "Song \(idx)", artist: "Artist", durationSec: 180)
+        }
+        var engine = QueueEngine()
+        engine.load(tracks: tracks, startAt: 0)
+        engine.toggleShuffle()
+        XCTAssertTrue(engine.isShuffled)
+        XCTAssertEqual(engine.currentTrack?.id, "s-1")
+
+        let expectedUpNext = engine.upNextTracks.map(\.id)
+        XCTAssertEqual(expectedUpNext.count, 5)
+        for expectedId in expectedUpNext {
+            let next = engine.advance()
+            XCTAssertEqual(next?.id, expectedId)
+        }
+        XCTAssertNil(engine.advance())
+
+        engine.repeatMode = .all
+        let wrapped = engine.advance()
+        XCTAssertNotNil(wrapped)
+
+        engine.toggleShuffle()
+        XCTAssertFalse(engine.isShuffled)
+    }
+
+    func testQueueEngineMoveUpcomingBoundsSafety() {
+        var emptyEngine = QueueEngine()
+        emptyEngine.moveUpcoming(from: IndexSet(integer: 0), to: 0)
+        XCTAssertTrue(emptyEngine.tracks.isEmpty)
+
+        var singleEngine = QueueEngine()
+        singleEngine.load(tracks: [DemoCatalog.libraryTracks[0]], startAt: 0)
+        singleEngine.moveUpcoming(from: IndexSet(integer: 0), to: 0)
+        XCTAssertEqual(singleEngine.tracks.count, 1)
+
+        var multiEngine = QueueEngine()
+        multiEngine.load(tracks: DemoCatalog.libraryTracks, startAt: 0)
+        multiEngine.moveUpcoming(from: IndexSet(integer: 99), to: 0)
+        XCTAssertEqual(multiEngine.upNextTracks.count, 3)
+    }
+
+    func testOfflineCacheExtensionResolutionNeverUsesView() {
+        XCTAssertEqual(
+            OfflineCacheManager.resolvedExtension(urlExt: "view", suggestedFilename: nil, mimeType: "audio/mpeg"),
+            "mp3"
+        )
+        XCTAssertEqual(
+            OfflineCacheManager.resolvedExtension(urlExt: "view", suggestedFilename: "track.flac", mimeType: nil),
+            "flac"
+        )
+        XCTAssertEqual(
+            OfflineCacheManager.resolvedExtension(urlExt: "view", suggestedFilename: nil, mimeType: nil),
+            "m4a"
+        )
+        XCTAssertEqual(
+            OfflineCacheManager.resolvedExtension(urlExt: "", suggestedFilename: nil, mimeType: "audio/ogg"),
+            "ogg"
+        )
+    }
+
+    func testURLNormalizationAndOpenSubsonicDirectBuildURL() throws {
+        XCTAssertEqual(CadenceAPIClient.normalizedBaseURL(""), "")
+        XCTAssertEqual(CadenceAPIClient.normalizedBaseURL("  / \n "), "")
+        XCTAssertEqual(
+            CadenceAPIClient.normalizedBaseURL("http://192.168.1.10:4533/"),
+            "http://192.168.1.10:4533"
+        )
+
+        let subsonic = OpenSubsonicClient()
+        let url = try subsonic.buildURL(
+            serverURL: "navidrome.example.com/",
+            endpoint: "ping.view",
+            username: "alice",
+            password: "secret"
+        )
+        XCTAssertEqual(url.scheme, "https")
+        XCTAssertEqual(url.host, "navidrome.example.com")
+        XCTAssertEqual(url.path, "/rest/ping.view")
+
+        XCTAssertThrowsError(
+            try subsonic.buildURL(serverURL: "   ", endpoint: "ping.view", username: "alice", password: "secret")
+        )
+    }
+
+    func testServerCapabilitiesDecodesLegacyAndV030Fields() throws {
+        let legacyJSON = """
+        {
+          "service": "cadence",
+          "version": "0.2.4",
+          "discovery_enabled": true,
+          "full_discovery_streaming": false,
+          "save_to_library_enabled": false,
+          "lyrics_enabled": true,
+          "subsonic_proxy_enabled": true
+        }
+        """
+        let legacy = try JSONDecoder().decode(ServerCapabilities.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(legacy.mode)
+        XCTAssertNil(legacy.provider)
+        XCTAssertNil(legacy.libraryDeleteEnabled)
+
+        let v030JSON = """
+        {
+          "service": "cadence",
+          "version": "0.3.0",
+          "mode": "companion",
+          "provider": "preview",
+          "discovery_enabled": true,
+          "full_discovery_streaming": false,
+          "save_to_library_enabled": false,
+          "library_delete_enabled": false,
+          "lyrics_enabled": true,
+          "subsonic_proxy_enabled": true
+        }
+        """
+        let modern = try JSONDecoder().decode(ServerCapabilities.self, from: Data(v030JSON.utf8))
+        XCTAssertEqual(modern.mode, "companion")
+        XCTAssertEqual(modern.provider, "preview")
+        XCTAssertEqual(modern.libraryDeleteEnabled, false)
+    }
+
+    func testOpenSubsonicSongParsingAndDirectStreamURL() throws {
+        let subsonic = OpenSubsonicClient()
+        let apiClient = CadenceAPIClient()
+        let directAccount = UserAccount(serverURL: "https://navidrome.example.com", username: "alice", password: "pw")
+        let row: [String: Any] = [
+            "id": "song-42",
+            "title": "Midnight Drive",
+            "artist": "Chromatics",
+            "album": "Night Drive",
+            "albumId": "alb-7",
+            "artistId": "art-3",
+            "duration": 245,
+            "coverArt": "cov-7",
+            "starred": "2026-01-01T00:00:00Z",
+        ]
+        let track = try XCTUnwrap(subsonic.parseSong(row, account: directAccount))
+        XCTAssertEqual(track.id, "song-42")
+        XCTAssertEqual(track.albumId, "alb-7")
+        XCTAssertEqual(track.artistId, "art-3")
+        XCTAssertTrue(track.isStarred)
+        XCTAssertTrue(track.inLibrary)
+        XCTAssertTrue(track.artworkURL?.contains("/rest/getCoverArt.view") == true)
+
+        let streamURL = try XCTUnwrap(apiClient.streamURL(account: directAccount, track: track, subsonic: subsonic))
+        XCTAssertTrue(streamURL.absoluteString.contains("/rest/stream.view"))
+        XCTAssertTrue(streamURL.absoluteString.contains("id=song-42"))
+    }
+
+    @MainActor
+    func testAudioPlaybackControllerDemoTogglePlayPauseAndRepeatOne() {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CadencePlaybackTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let controller = AudioPlaybackController(cacheManager: OfflineCacheManager(directory: dir))
+        controller.setAccount(DemoCatalog.demoAccount)
+        controller.play(tracks: DemoCatalog.libraryTracks, startAt: 0)
+        XCTAssertTrue(controller.isPlaying)
+
+        controller.togglePlayPause()
+        XCTAssertFalse(controller.isPlaying)
+
+        controller.togglePlayPause()
+        XCTAssertTrue(controller.isPlaying)
+
+        controller.queue.repeatMode = .one
+        controller.next()
+        XCTAssertEqual(controller.queue.currentTrack?.id, "demo-lib-1")
+        XCTAssertTrue(controller.isPlaying)
+    }
 }

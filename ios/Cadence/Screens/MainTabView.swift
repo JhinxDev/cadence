@@ -203,8 +203,10 @@ private struct LiquidGlassMiniPlayerAccessory: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(CadencePressStyle(pressedScale: 0.985))
+            .accessibilityLabel("\(track.title) by \(track.artist)")
+            .accessibilityHint("Opens Now Playing")
 
-            if !isInline && !track.inLibrary {
+            if !isInline && !track.inLibrary && appState.canSaveToLibrary {
                 Button {
                     Task { await appState.saveToLibrary(track, star: false) }
                 } label: {
@@ -314,8 +316,10 @@ struct MiniPlayerBar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(CadencePressStyle(pressedScale: 0.985))
+                .accessibilityLabel("\(track.title) by \(track.artist)")
+                .accessibilityHint("Opens Now Playing")
 
-                if !track.inLibrary {
+                if !track.inLibrary && appState.canSaveToLibrary {
                     Button {
                         Task { await appState.saveToLibrary(track, star: false) }
                     } label: {

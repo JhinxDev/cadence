@@ -10,7 +10,7 @@ import httpx
 from cadence.db import Database
 from cadence.models import ArtistCardDTO, LyricsLineDTO, LyricsResponse, TrackDTO
 
-LRC_LINE_RE = re.compile(r"^\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)$")
+LRC_LINE_RE = re.compile(r"^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]\s*(.*)$")
 NOISY_TITLE_SUFFIX_RE = re.compile(
     r"\s*(?:"
     r"\((?:from\s+(?:the\s+)?(?:documentary|motion\s+picture|netflix|original|film|series|movie|soundtrack|score)|from\s+[\"']|"

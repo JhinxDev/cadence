@@ -113,7 +113,8 @@ async def build_taste_profile(
             library_artists_lower.add(artist.lower())
 
     starred_songs = [
-        navidrome.song_to_dto(s, reason="From your Liked songs") for s in starred.get("song", [])
+        navidrome.song_to_dto(s, reason="From your Liked songs")
+        for s in (starred.get("song") or [])
     ]
     random_pool = [navidrome.song_to_dto(s) for s in random_songs]
 
@@ -163,7 +164,7 @@ async def build_taste_profile(
     for alb_data in freq_details:
         if isinstance(alb_data, BaseException):
             continue
-        for song in alb_data.get("song", []):
+        for song in alb_data.get("song") or []:
             dto = navidrome.song_to_dto(song, reason="Heavy rotation")
             frequent_tracks.append(dto)
             library_keys.add(normalize_key(dto.artist, dto.title))
@@ -181,7 +182,7 @@ async def build_taste_profile(
         if isinstance(detail, BaseException):
             continue
         pl_name = str(pl.get("name") or "Playlist")
-        for song in detail.get("entry", []):
+        for song in detail.get("entry") or []:
             dto = navidrome.song_to_dto(song, reason=f"From {pl_name}")
             library_keys.add(normalize_key(dto.artist, dto.title))
             library_artists_lower.add(dto.artist.strip().lower())

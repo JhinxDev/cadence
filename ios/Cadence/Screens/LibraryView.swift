@@ -45,6 +45,7 @@ struct LibraryView: View {
                                     .font(.system(size: 14))
                                     .foregroundStyle(CadencePalette.inkMuted)
                             }
+                            .accessibilityLabel("Clear filter")
                         }
                     }
                     .padding(.horizontal, 14)
@@ -195,6 +196,7 @@ struct LibraryView: View {
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(CadencePressStyle(pressedScale: 0.985))
+                                        .accessibilityLabel("Play \(artist.name) mix")
                                     }
                                 }
                             case .liked:
@@ -215,7 +217,7 @@ struct LibraryView: View {
                                 }
                             case .offline:
                                 if appState.downloadedRecords.isEmpty {
-                                    emptyState(icon: "arrow.down.circle", title: "No offline downloads yet", subtitle: "Download any album, playlist, or song for zero-signal playback.")
+                                    emptyState(icon: "arrow.down.circle", title: "No offline downloads yet", subtitle: "Download any album, playlist, or song for offline listening.")
                                 } else {
                                     let tracks = appState.downloadedRecords.map(\.track)
                                     ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
@@ -403,6 +405,7 @@ struct AlbumDetailView: View {
                                 .foregroundStyle(.white)
                         }
                         .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+                        .disabled(displayedTracks.isEmpty)
 
                         Button {
                             Task { await appState.downloadOffline(displayedTracks) }
@@ -415,10 +418,16 @@ struct AlbumDetailView: View {
                                 .cadenceGlassCapsule()
                         }
                         .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+                        .disabled(displayedTracks.isEmpty)
                     }
 
                     if isLoading {
                         ProgressView().padding(.top, 20)
+                    } else if displayedTracks.isEmpty {
+                        Text("No tracks found in this album.")
+                            .font(.system(size: 14))
+                            .foregroundStyle(CadencePalette.inkSecondary)
+                            .padding(.top, 20)
                     } else {
                         LazyVStack(spacing: 12) {
                             ForEach(Array(displayedTracks.enumerated()), id: \.element.id) { idx, track in
@@ -495,6 +504,7 @@ struct PlaylistDetailView: View {
                                 .foregroundStyle(.white)
                         }
                         .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+                        .disabled(displayedTracks.isEmpty)
 
                         Button {
                             guard !displayedTracks.isEmpty else { return }
@@ -508,10 +518,16 @@ struct PlaylistDetailView: View {
                                 .cadenceGlassCapsule()
                         }
                         .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+                        .disabled(displayedTracks.isEmpty)
                     }
 
                     if isLoading {
                         ProgressView().padding(.top, 20)
+                    } else if displayedTracks.isEmpty {
+                        Text("This playlist has no tracks yet.")
+                            .font(.system(size: 14))
+                            .foregroundStyle(CadencePalette.inkSecondary)
+                            .padding(.top, 20)
                     } else {
                         LazyVStack(spacing: 12) {
                             ForEach(Array(displayedTracks.enumerated()), id: \.element.id) { idx, track in

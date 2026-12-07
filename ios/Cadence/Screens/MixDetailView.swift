@@ -42,6 +42,7 @@ struct MixDetailView: View {
                                     .shadow(color: accent.opacity(0.32), radius: 12, y: 6)
                             }
                             .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+                            .disabled(displayedTracks.isEmpty)
 
                             Button {
                                 guard !displayedTracks.isEmpty else { return }
@@ -55,6 +56,7 @@ struct MixDetailView: View {
                                     .cadenceGlassCapsule()
                             }
                             .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+                            .disabled(displayedTracks.isEmpty)
                         }
                         .padding(.top, 4)
                     }
@@ -66,6 +68,27 @@ struct MixDetailView: View {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                             .padding(.top, 30)
+                    } else if displayedTracks.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "music.note.list")
+                                .font(.system(size: 32))
+                                .foregroundStyle(CadencePalette.inkMuted)
+                            Text("No tracks in this mix yet")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(CadencePalette.inkPrimary)
+                            Text("Add music or star tracks in Navidrome, then tap Retry.")
+                                .font(.system(size: 13))
+                                .foregroundStyle(CadencePalette.inkSecondary)
+                                .multilineTextAlignment(.center)
+                            Button("Retry") {
+                                isLoading = true
+                                Task { await loadMix() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 24)
                     } else {
                         LazyVStack(spacing: 12) {
                             ForEach(Array(displayedTracks.enumerated()), id: \.element.id) { index, track in

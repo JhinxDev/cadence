@@ -335,6 +335,33 @@ export class CrossfadeAudioEngine {
     this.emitStatus(false);
   }
 
+  reset(): void {
+    this.playToken += 1;
+    this.cancelCrossfadeAndStandby();
+    this.activeTrack = null;
+    this.scrobbleSubmittedId = null;
+    this.restoredStartSeconds = 0;
+    this.consecutiveErrors = 0;
+    if (this.deckA) this.clearDeck(this.deckA);
+    if (this.deckB) this.clearDeck(this.deckB);
+    this.activeKey = "a";
+    if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
+      try {
+        navigator.mediaSession.metadata = null;
+        navigator.mediaSession.playbackState = "none";
+      } catch {
+        // MediaSession unavailable
+      }
+    }
+    this.callbacks.onStatusChange({
+      isPlaying: false,
+      isBuffering: false,
+      currentTime: 0,
+      duration: 0,
+      isCrossfading: false,
+    });
+  }
+
   toggle(): void {
     if (!this.deckA) {
       if (this.activeTrack) {

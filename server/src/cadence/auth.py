@@ -52,6 +52,8 @@ def seal_password(secret_key: str, password: str) -> str:
 
 def unseal_password(secret_key: str, blob: str) -> str:
     """Verify MAC and decrypt the sealed session password."""
+    if not blob:
+        raise ValueError("Empty sealed session blob")
     raw = base64.urlsafe_b64decode(blob.encode("ascii"))
     if len(raw) < 48:
         raise ValueError("Invalid sealed session blob")
@@ -112,8 +114,9 @@ async def require_session(request: Request) -> UserSession:
     settings: Settings = request.app.state.settings
     auth_header = request.headers.get("Authorization", "")
     token = ""
-    if auth_header.startswith("Bearer "):
-        token = auth_header.removeprefix("Bearer ").strip()
+    scheme, _, creds = auth_header.partition(" ")
+    if scheme.lower() == "bearer" and creds.strip():
+        token = creds.strip()
     elif "token" in request.query_params:
         token = request.query_params["token"].strip()
 

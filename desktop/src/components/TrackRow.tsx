@@ -58,8 +58,12 @@ export function TrackRow({
   const starred = isTrackStarred(track);
   const isDownloading = downloadingTrackIds.has(track.id);
   const isSaving = savingTrackIds.has(track.id);
+  const canSave =
+    !inLibrary && (capabilities.save_to_library_enabled || account?.isDemo === true);
   const canDelete =
-    inLibrary && (capabilities.save_to_library_enabled || account?.isDemo === true);
+    inLibrary &&
+    (account?.isDemo === true ||
+      (capabilities.library_delete_enabled ?? capabilities.save_to_library_enabled));
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -96,7 +100,7 @@ export function TrackRow({
       </button>
 
       <div className="track-row-actions">
-        {!inLibrary && capabilities.save_to_library_enabled && (
+        {canSave && (
           <button
             type="button"
             className="icon-btn"
@@ -150,11 +154,12 @@ export function TrackRow({
                 Start Mix from Song
               </button>
 
-              {!inLibrary && (
+              {canSave && (
                 <button
                   type="button"
                   className="dropdown-item"
                   role="menuitem"
+                  disabled={isSaving}
                   onClick={() => {
                     setMenuOpen(false);
                     void saveToLibrary(track, false);

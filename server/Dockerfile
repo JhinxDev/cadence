@@ -8,10 +8,12 @@ RUN uv pip install --system --no-cache .
 
 FROM python:3.12-slim-bookworm AS runtime
 
+# Safe public defaults: 30-second catalog previews with zero external resolver hooks
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     CADENCE_DATA_DIR=/data \
-    CADENCE_MUSIC_DIR=/music
+    CADENCE_MUSIC_DIR=/music \
+    CADENCE_PROVIDER=preview
 
 RUN groupadd -g 1000 cadence && useradd -u 1000 -g 1000 -m cadence \
     && mkdir -p /data /music /app \
@@ -20,12 +22,12 @@ RUN groupadd -g 1000 cadence && useradd -u 1000 -g 1000 -m cadence \
 WORKDIR /app
 COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
-COPY src ./src
 
 USER 1000:1000
 EXPOSE 4545
 
+# Container healthcheck probes the unauthenticated /health endpoint on port 4545
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4545/health', timeout=3)"
+  CMD python -c "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:4545/health', timeout=3).status == 200 else 1)"
 
 CMD ["uvicorn", "cadence.main:app", "--host", "0.0.0.0", "--port", "4545"]

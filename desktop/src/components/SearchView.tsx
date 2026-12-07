@@ -1,6 +1,7 @@
 import { Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import * as cadenceApi from "../api/cadenceClient";
+import * as subsonicApi from "../api/subsonicClient";
 import { DEMO_ALBUMS, DEMO_ARTISTS, DEMO_DISCOVERY_TRACKS, DEMO_LIBRARY_TRACKS } from "../api/demoCatalog";
 import { useCadence } from "../state/CadenceContext";
 import type { SearchResponse, SearchSuggestResponse } from "../types/cadence";
@@ -40,7 +41,7 @@ export function SearchView() {
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       if (!account || cancelled) return;
-      if (account.isDemo || !capabilities.discovery_enabled || !account.bearerToken) {
+      if (account.isDemo) {
         const ql = trimmed.toLowerCase();
         setResults({
           query: trimmed,
@@ -55,6 +56,27 @@ export function SearchView() {
           ),
           artists: DEMO_ARTISTS.filter((a) => a.name.toLowerCase().includes(ql)),
         });
+        return;
+      }
+      if (!capabilities.discovery_enabled || !account.bearerToken) {
+        setSearching(true);
+        setSuggest(null);
+        try {
+          const directRes = await subsonicApi.searchSubsonic(account, trimmed);
+          if (!cancelled) setResults(directRes);
+        } catch {
+          if (!cancelled) {
+            setResults({
+              query: trimmed,
+              library_tracks: [],
+              discovery_tracks: [],
+              library_albums: [],
+              artists: [],
+            });
+          }
+        } finally {
+          if (!cancelled) setSearching(false);
+        }
         return;
       }
       setSearching(true);
@@ -80,21 +102,34 @@ export function SearchView() {
 
   const libTracks = (results?.library_tracks ?? []).filter((t) => !deletedTrackIds.has(t.id));
   const discTracks = (results?.discovery_tracks ?? []).filter((t) => !deletedTrackIds.has(t.id));
+  const hasDiscovery = Boolean(capabilities.discovery_enabled || account?.isDemo);
+  const hasAnyResults =
+    libTracks.length > 0 ||
+    discTracks.length > 0 ||
+    (results?.artists.length ?? 0) > 0 ||
+    (results?.library_albums.length ?? 0) > 0;
 
   return (
     <div style={{ "--ambient-tint": "#7C5CFF" } as React.CSSProperties}>
       <div className="ambient-backdrop" />
       <div className="content-container">
-        <div>
-          <div className="kicker">LIBRARY &amp; OPEN CATALOG</div>
+        <div role="search">
+          <div className="kicker">
+            {hasDiscovery ? "LIBRARY & OPEN CATALOG" : "NAVIDROME LIBRARY SEARCH"}
+          </div>
           <h1 style={{ margin: "4px 0 14px", fontSize: 32, letterSpacing: -0.6 }}>Search</h1>
           <div className="search-input-wrap">
-            <Search size={18} color="var(--ink-muted)" />
+            <Search size={18} color="var(--ink-muted)" aria-hidden="true" />
             <input
               ref={inputRef}
               type="search"
               className="search-input"
-              placeholder="Search songs, artists, albums, or new discoveries..."
+              aria-label="Search music"
+              placeholder={
+                hasDiscovery
+                  ? "Search songs, artists, albums, or new discoveries..."
+                  : "Search songs, artists, and albums in Navidrome..."
+              }
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -117,6 +152,26 @@ export function SearchView() {
         )}
 
         {searching && <p style={{ color: "var(--ink-secondary)" }}>Searching...</p>}
+
+        {!query.trim() && (
+          <div className="empty-state-card">
+            <div className="kicker">READY TO SEARCH</div>
+            <p className="empty-state-copy">
+              {hasDiscovery
+                ? "Type a song, artist, or album to search both your Navidrome library and open discovery catalog."
+                : "Type a song, artist, or album to search your connected Navidrome library."}
+            </p>
+          </div>
+        )}
+
+        {query.trim() && !searching && results && !hasAnyResults && (
+          <div className="empty-state-card">
+            <div className="kicker">NO MATCHES</div>
+            <p className="empty-state-copy">
+              No tracks, artists, or albums matched &ldquo;{query.trim()}&rdquo;.
+            </p>
+          </div>
+        )}
 
         {libTracks.length > 0 && (
           <section>

@@ -1,7 +1,9 @@
 """FastAPI application entrypoint for Cadence Discovery Companion."""
 
-from collections.abc import AsyncIterator
+import logging
+from collections.abc import AsyncIterator, Callable, MutableMapping
 from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
 from fastapi import FastAPI
@@ -19,11 +21,43 @@ from cadence.providers.base import AudioProvider
 from cadence.providers.command import CommandAudioProvider
 from cadence.providers.preview import PreviewAudioProvider
 
+logger = logging.getLogger("cadence")
+
+
+class _SecurityHeadersMiddleware:
+    """Pure ASGI middleware adding safe non-buffering security headers."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(
+        self,
+        scope: MutableMapping[str, Any],
+        receive: Callable[..., Any],
+        send: Callable[..., Any],
+    ) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: MutableMapping[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                if not any(k.lower() == b"x-content-type-options" for k, _ in headers):
+                    headers.append((b"x-content-type-options", b"nosniff"))
+                message["headers"] = headers
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
 
 def _build_provider(settings: Settings) -> AudioProvider:
-    if settings.cadence_provider.lower() == "command" and settings.cadence_provider_script:
+    if (
+        settings.cadence_provider.strip().lower() == "command"
+        and settings.cadence_provider_script.strip()
+    ):
         return CommandAudioProvider(
-            script_path=settings.cadence_provider_script,
+            script_path=settings.cadence_provider_script.strip(),
             cache_dir=settings.stream_cache_dir,
             max_cache_mb=settings.cadence_cache_max_mb,
         )
@@ -35,6 +69,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if cfg.is_insecure_secret_key:
+            logger.warning(
+                "CADENCE_SECRET_KEY is using a weak or placeholder value. "
+                "Generate a random 64-character hex secret before exposing Cadence."
+            )
+        if (
+            cfg.cadence_provider.strip().lower() == "command"
+            and not cfg.cadence_provider_script.strip()
+        ):
+            logger.warning(
+                "CADENCE_PROVIDER=command is set without CADENCE_PROVIDER_SCRIPT; "
+                "falling back to the default preview provider."
+            )
+
         db = Database(cfg.db_path)
         await db.connect()
         http_client = httpx.AsyncClient(
@@ -66,6 +114,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version=__version__,
         lifespan=lifespan,
     )
+    app.add_middleware(_SecurityHeadersMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -79,12 +128,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health")
     async def health() -> dict[str, object]:
+        provider = getattr(app.state, "provider", None)
+        provider_name = str(getattr(provider, "name", cfg.effective_provider))
+        full_streaming = bool(getattr(provider, "supports_full_save", False))
         nav_ok = await app.state.navidrome.server_reachable()
         return {
             "status": "ok",
             "service": "cadence",
             "version": __version__,
-            "provider": cfg.cadence_provider,
+            "mode": "companion",
+            "provider": provider_name,
+            "discovery_enabled": True,
+            "full_discovery_streaming": full_streaming,
             "navidrome_reachable": nav_ok,
         }
 

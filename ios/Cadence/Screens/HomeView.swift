@@ -44,6 +44,10 @@ struct HomeView: View {
                                 albumShelfSection(title: "New in Navidrome", kicker: "FRESHLY ADDED", albums: feed.newInLibrary)
                             }
                         }
+
+                        if isFeedEmpty(feed) {
+                            emptyLibraryHomeView
+                        }
                     } else if appState.isLoadingHome {
                         CadenceHomeSkeletonView()
                     } else if let err = appState.homeError {
@@ -162,6 +166,7 @@ struct HomeView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+                    .accessibilityLabel("\(item.title), \(item.subtitle)")
                 }
             }
             .padding(.horizontal, 16)
@@ -220,9 +225,14 @@ struct HomeView: View {
     }
 
     private func madeForYouSection(_ mixes: [MixCard]) -> some View {
-        let kicker = appState.selectedMood == "All"
-            ? "PERSONALIZED MIXES"
-            : (appState.selectedMood == "Discover" ? "BUILT FOR DISCOVERY" : "TAILORED FOR \(appState.selectedMood.uppercased())")
+        let kicker: String = {
+            if !appState.isDiscoveryCompanionActive {
+                return appState.selectedMood == "All" ? "LIBRARY MIXES" : "\(appState.selectedMood.uppercased()) ROTATION"
+            }
+            return appState.selectedMood == "All"
+                ? "PERSONALIZED MIXES"
+                : (appState.selectedMood == "Discover" ? "BUILT FOR DISCOVERY" : "TAILORED FOR \(appState.selectedMood.uppercased())")
+        }()
         let title = appState.selectedMood == "All"
             ? "Mixed for you"
             : (appState.selectedMood == "Discover" ? "Discovery Mixes" : "\(appState.selectedMood) Mixes")
@@ -259,13 +269,17 @@ struct HomeView: View {
     }
 
     private func recommendedArtistsSection(_ artists: [ArtistCard]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            sectionHeader(kicker: "OUTSIDE YOUR LIBRARY", title: "Discover new artists")
+        let libraryOnly = artists.allSatisfy(\.inLibrary)
+        return VStack(alignment: .leading, spacing: 12) {
+            sectionHeader(
+                kicker: libraryOnly ? "FROM YOUR LIBRARY" : "OUTSIDE YOUR LIBRARY",
+                title: libraryOnly ? "Artists in rotation" : "Discover new artists"
+            )
             ScrollView(.horizontal) {
                 HStack(spacing: 14) {
                     ForEach(artists) { artist in
                         Button {
-                            Task { await appState.startArtistRadio(artist.name, mode: .discover) }
+                            Task { await appState.startArtistRadio(artist.name, mode: libraryOnly ? .familiar : .discover) }
                         } label: {
                             VStack(spacing: 8) {
                                 ArtworkView(
@@ -352,6 +366,37 @@ struct HomeView: View {
                 .foregroundStyle(CadencePalette.inkPrimary)
         }
         .padding(.horizontal, 16)
+    }
+
+    private var emptyLibraryHomeView: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "music.note.house")
+                .font(.system(size: 36))
+                .foregroundStyle(CadencePalette.inkMuted)
+            Text("Your Navidrome library is ready")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(CadencePalette.inkPrimary)
+            Text("Add albums or star favorite tracks in Navidrome, then pull down to refresh.")
+                .font(.system(size: 13))
+                .foregroundStyle(CadencePalette.inkSecondary)
+                .multilineTextAlignment(.center)
+            Button("Refresh") {
+                Task { await appState.loadHome(mood: appState.selectedMood, force: true) }
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
+        .padding(.top, 36)
+    }
+
+    private func isFeedEmpty(_ feed: HomeFeed) -> Bool {
+        feed.speedDial.isEmpty
+            && feed.quickPicks.isEmpty
+            && feed.madeForYou.isEmpty
+            && feed.recommendedArtists.isEmpty
+            && feed.listenAgain.isEmpty
+            && feed.newInLibrary.isEmpty
     }
 
     private func openSpeedDial(_ item: SpeedDialItem) async {

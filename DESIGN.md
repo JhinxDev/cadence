@@ -70,6 +70,11 @@ The Tauri 2 Windows client (`desktop/`) adapts the Cadence Obsidian tokens into 
 - **Widescreen Stage (`max-width: 1200px`):** Dynamic mood `--ambient-tint` wash behind a blurred Featured Hero Banner (`Open Mix` + `Play Radio`), Speed Dial grid, 2-column Quick Picks, and horizontal Mix/Artist/Album shelves with scroll chevrons.
 - **Slide-Over Right Drawer (`420px`) & Bottom Dock (`82px`):** Persistent bottom player bar with equal-power crossfade status badge (`Gapless` or `2s/4s/6s/8s Fade`), Windows SMTC media key sync, and a slide-over drawer switching cleanly across `Up Next` (with instant `Familiar` / `Balanced` / `Discover` pills), synced `Lyrics`, and `Related` tracks.
 
+## CarPlay & Dual-Mode Clarity (`2026-12-07`)
+
+- **Dual-Mode Consistency:** On iOS, Desktop, and CarPlay, sign-in and Settings explain **Direct Navidrome Mode** vs. **Discovery Companion Mode** clearly, and when `discovery_enabled == false`, CarPlay switches to a Library-first tab layout (`Library`, `Playlists`, `Albums`) without exposing broken companion mixes or radio.
+- **Non-Destructive CarPlay Updates:** Tab `CPListTemplate` instances update in place via `updateSections(_:)` as `AppState` refreshes, preserving the driver's selected tab and pushed screens, while `CPNowPlayingTemplate` dynamically reflects starred (`heart.fill` / `heart`) and discovery save (`plus.circle` / `checkmark.circle`) state alongside Album/Artist quick navigation.
+
 ## Source & License Provenance
 
 - Design system authored for **Cadence** (`2026-11-27`, Liquid Glass & performance update `2026-11-29`), MIT licensed.

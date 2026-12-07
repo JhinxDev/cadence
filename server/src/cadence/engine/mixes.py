@@ -33,6 +33,12 @@ SUPPORTED_MOODS = [
     "Workout",
     "Rap & Street",
 ]
+_MOOD_BY_LOWER = {m.lower(): m for m in SUPPORTED_MOODS}
+
+
+def _normalize_mood(mood: str) -> str:
+    return _MOOD_BY_LOWER.get(mood.strip().lower(), "All")
+
 
 MOOD_KEYWORDS: dict[str, tuple[str, ...]] = {
     "Energize": (
@@ -241,6 +247,7 @@ class _RadioPool:
     lib_candidates: list[TrackDTO]
     disc_candidates: list[TrackDTO]
     library_keys: set[str]
+    expanded_artists: set[str]
 
 
 def _blend_tracks(
@@ -251,13 +258,22 @@ def _blend_tracks(
     exclude_keys: set[str] | None = None,
 ) -> list[TrackDTO]:
     """Blend library & discovery pools with strict ratio guarantees (0% library for discover)."""
-    excluded = exclude_keys or set()
-    filtered_lib = [t for t in lib_candidates if normalize_key(t.artist, t.title) not in excluded]
-    filtered_disc = [
-        t
-        for t in disc_candidates
-        if not t.in_library and normalize_key(t.artist, t.title) not in excluded
-    ]
+    excluded = set(exclude_keys or set())
+    filtered_lib: list[TrackDTO] = []
+    for t in lib_candidates:
+        key = normalize_key(t.artist, t.title)
+        if key and key not in excluded:
+            excluded.add(key)
+            filtered_lib.append(t)
+
+    filtered_disc: list[TrackDTO] = []
+    for t in disc_candidates:
+        if t.in_library:
+            continue
+        key = normalize_key(t.artist, t.title)
+        if key and key not in excluded:
+            excluded.add(key)
+            filtered_disc.append(t)
 
     if mode == "discover":
         return filtered_disc[:count]
@@ -335,7 +351,7 @@ class DiscoveryEngine:
             self._radio_pools.pop(sid, None)
 
     def warm_home(self, username: str, password: str, mood: str = "All") -> None:
-        active_mood = mood if mood in SUPPORTED_MOODS else "All"
+        active_mood = _normalize_mood(mood)
         key = (username, active_mood)
         now = time.monotonic()
         cached = self._home_cache.get(key)
@@ -484,7 +500,7 @@ class DiscoveryEngine:
         mood: str = "All",
         force_refresh: bool = False,
     ) -> HomeFeedResponse:
-        active_mood = mood if mood in SUPPORTED_MOODS else "All"
+        active_mood = _normalize_mood(mood)
         key = (username, active_mood)
         now = time.monotonic()
         cached = self._home_cache.get(key)
@@ -676,7 +692,7 @@ class DiscoveryEngine:
         mood: str = "All",
         force_refresh: bool = False,
     ) -> MixDetailResponse:
-        active_mood = mood if mood in SUPPORTED_MOODS else "All"
+        active_mood = _normalize_mood(mood)
         key = (username, mix_id, active_mood)
         now = time.monotonic()
         cached = self._mix_cache.get(key)
@@ -1064,6 +1080,7 @@ class DiscoveryEngine:
             lib_candidates=lib_candidates,
             disc_candidates=disc_candidates,
             library_keys=set(profile.library_keys),
+            expanded_artists=set(),
         )
 
         if len(pool.disc_candidates) < min_disc_count:
@@ -1094,8 +1111,26 @@ class DiscoveryEngine:
         profile = await self.get_taste_profile(username, password)
         pool.library_keys.update(profile.library_keys)
 
+        # Prefer unexplored artists from the current discovery pool before repeating profile seeds
+        discovered_artists = [
+            t.artist
+            for t in pool.disc_candidates
+            if t.artist and t.artist.strip().lower() not in pool.expanded_artists
+        ]
+        seed_artists: list[str] = []
+        for candidate in [*profile.top_artists, *discovered_artists]:
+            low = candidate.strip().lower()
+            if low and low not in pool.expanded_artists and candidate not in seed_artists:
+                seed_artists.append(candidate)
+            if len(seed_artists) >= 4:
+                break
+        if not seed_artists:
+            seed_artists = profile.top_artists[:4]
+        for a in seed_artists:
+            pool.expanded_artists.add(a.strip().lower())
+
         rel_results = await asyncio.gather(
-            *[self.catalog.get_related_artists(a, limit=5) for a in profile.top_artists[:4]],
+            *[self.catalog.get_related_artists(a, limit=5) for a in seed_artists],
             return_exceptions=True,
         )
         top_tasks = []
@@ -1117,7 +1152,7 @@ class DiscoveryEngine:
             if len(top_tasks) >= 6:
                 break
 
-        for artist in profile.top_artists[:4]:
+        for artist in seed_artists:
             top_tasks.append(
                 self.catalog.get_artist_top_tracks(
                     artist, limit=6, reason=f"Because you listen to {artist}"

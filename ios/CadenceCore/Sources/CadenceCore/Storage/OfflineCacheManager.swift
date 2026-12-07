@@ -53,22 +53,44 @@ public actor OfflineCacheManager {
         if let existing = localFileURL(for: track.id) {
             return existing
         }
-        let safeId = track.id.replacingOccurrences(of: ":", with: "_").replacingOccurrences(of: "/", with: "_")
-        let ext = remoteURL.pathExtension.isEmpty ? "m4a" : remoteURL.pathExtension
+        let safeId = track.id
+            .replacingOccurrences(of: ":", with: "_")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+
+        if remoteURL.isFileURL {
+            let ext = Self.resolvedExtension(urlExt: remoteURL.pathExtension, suggestedFilename: nil, mimeType: nil)
+            let filename = "\(safeId).\(ext)"
+            let destination = directory.appendingPathComponent(filename)
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.copyItem(at: remoteURL, to: destination)
+            return try recordCachedFile(track: track, filename: filename, destination: destination)
+        }
+
+        let (tmpURL, response) = try await session.download(from: remoteURL)
+        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+            try? FileManager.default.removeItem(at: tmpURL)
+            throw URLError(.badServerResponse)
+        }
+        if let existing = localFileURL(for: track.id) {
+            try? FileManager.default.removeItem(at: tmpURL)
+            return existing
+        }
+
+        let mimeType = (response as? HTTPURLResponse)?.mimeType ?? response.mimeType
+        let ext = Self.resolvedExtension(
+            urlExt: remoteURL.pathExtension,
+            suggestedFilename: response.suggestedFilename,
+            mimeType: mimeType
+        )
         let filename = "\(safeId).\(ext)"
         let destination = directory.appendingPathComponent(filename)
         try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.moveItem(at: tmpURL, to: destination)
+        return try recordCachedFile(track: track, filename: filename, destination: destination)
+    }
 
-        if remoteURL.isFileURL {
-            try FileManager.default.copyItem(at: remoteURL, to: destination)
-        } else {
-            let (tmpURL, response) = try await session.download(from: remoteURL)
-            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                throw URLError(.badServerResponse)
-            }
-            try FileManager.default.moveItem(at: tmpURL, to: destination)
-        }
-
+    private func recordCachedFile(track: Track, filename: String, destination: URL) throws -> URL {
         let attrs = try FileManager.default.attributesOfItem(atPath: destination.path)
         let bytes = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         records[track.id] = CachedTrackRecord(
@@ -79,6 +101,34 @@ public actor OfflineCacheManager {
         )
         persistManifest()
         return destination
+    }
+
+    public static func resolvedExtension(
+        urlExt: String,
+        suggestedFilename: String?,
+        mimeType: String?
+    ) -> String {
+        let allowed: Set<String> = ["mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "aiff", "caf", "alac"]
+        if let suggestedFilename {
+            let suggestedExt = URL(fileURLWithPath: suggestedFilename).pathExtension.lowercased()
+            if allowed.contains(suggestedExt) {
+                return suggestedExt
+            }
+        }
+        let cleanUrlExt = urlExt.lowercased()
+        if allowed.contains(cleanUrlExt) {
+            return cleanUrlExt
+        }
+        if let mime = mimeType?.lowercased() {
+            if mime.contains("mpeg") || mime.contains("mp3") { return "mp3" }
+            if mime.contains("flac") { return "flac" }
+            if mime.contains("ogg") { return "ogg" }
+            if mime.contains("opus") { return "opus" }
+            if mime.contains("wav") { return "wav" }
+            if mime.contains("aiff") { return "aiff" }
+            if mime.contains("aac") || mime.contains("mp4") || mime.contains("m4a") { return "m4a" }
+        }
+        return "m4a"
     }
 
     public func remove(trackId: String) {

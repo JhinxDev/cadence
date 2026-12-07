@@ -31,4 +31,6 @@ cadence-ios-evidence/
 # Desktop / Node / Rust
 desktop/node_modules/
 desktop/dist/
+desktop/dist-release/
 desktop/src-tauri/target/
+*.log

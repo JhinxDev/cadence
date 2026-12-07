@@ -112,6 +112,7 @@ public final class AudioPlaybackController {
     #endif
     private var pausedAt: Date?
     private var lastPersistSync: Date = .distantPast
+    private var playbackGeneration: UInt64 = 0
 
     private let cacheManager: OfflineCacheManager
     private let apiClient: CadenceAPIClient
@@ -144,6 +145,7 @@ public final class AudioPlaybackController {
         radioMode: RadioMode = .balanced,
         contextTitle: String? = nil
     ) {
+        playbackGeneration &+= 1
         cancelCrossfadeAndStandby()
         queue.load(
             tracks: tracks,
@@ -156,6 +158,7 @@ public final class AudioPlaybackController {
     }
 
     public func restoreSession(_ snapshot: PlaybackSessionSnapshot) {
+        playbackGeneration &+= 1
         cancelCrossfadeAndStandby()
         #if canImport(AVFoundation)
         cleanupItemObservers()
@@ -225,6 +228,14 @@ public final class AudioPlaybackController {
     }
 
     public func togglePlayPause() {
+        if activeAccount?.isDemo == true {
+            if isPlaying {
+                pause()
+            } else {
+                resume()
+            }
+            return
+        }
         #if canImport(AVFoundation)
         guard let player else {
             if queue.currentTrack != nil {
@@ -238,15 +249,36 @@ public final class AudioPlaybackController {
         } else {
             resume()
         }
+        #else
+        if isPlaying {
+            pause()
+        } else {
+            resume()
+        }
         #endif
     }
 
     public func next() {
+        playbackGeneration &+= 1
         cancelCrossfadeAndStandby()
+        let wasRepeatOne = queue.repeatMode == .one
         guard queue.advance() != nil else {
             pause()
             return
         }
+        #if canImport(AVFoundation)
+        if wasRepeatOne,
+           activeAccount?.isDemo != true,
+           let player,
+           player.currentItem?.status == .readyToPlay {
+            seek(to: 0)
+            pausedAt = nil
+            player.play()
+            isPlaying = true
+            updateNowPlayingInfo()
+            return
+        }
+        #endif
         startCurrentTrack()
         if queue.shouldFetchMoreRadio() {
             prefetchRadioInBackground()
@@ -254,16 +286,18 @@ public final class AudioPlaybackController {
     }
 
     public func previous() {
-        cancelCrossfadeAndStandby()
         if currentTime > 4 {
             seek(to: 0)
             return
         }
+        playbackGeneration &+= 1
+        cancelCrossfadeAndStandby()
         guard queue.previous() != nil else { return }
         startCurrentTrack()
     }
 
     public func jump(to index: Int) {
+        playbackGeneration &+= 1
         cancelCrossfadeAndStandby()
         guard queue.jump(to: index) != nil else { return }
         startCurrentTrack()
@@ -285,6 +319,7 @@ public final class AudioPlaybackController {
     }
 
     public func pause() {
+        playbackGeneration &+= 1
         cancelCrossfadeAndStandby()
         #if canImport(AVFoundation)
         player?.pause()
@@ -368,12 +403,19 @@ public final class AudioPlaybackController {
         }
 
         isBuffering = true
+        let generation = playbackGeneration
         prefetchUpcoming(limit: 3)
         runWithBackgroundTask(name: "CadenceTrackTransition") { [weak self] in
             guard let self else { return }
             guard let streamURL = await self.resolveStreamURL(for: track) else {
-                self.isBuffering = false
-                self.isPlaying = false
+                if self.playbackGeneration == generation {
+                    self.isBuffering = false
+                    self.isPlaying = false
+                }
+                return
+            }
+            guard self.playbackGeneration == generation,
+                  self.queue.currentTrack?.id == track.id else {
                 return
             }
 
@@ -411,12 +453,12 @@ public final class AudioPlaybackController {
     }
 
     private func peekNextTrack() -> Track? {
-        guard !queue.isShuffled, queue.repeatMode != .one else { return nil }
+        guard queue.repeatMode != .one else { return nil }
         let nextIndex = queue.currentIndex + 1
         if nextIndex < queue.tracks.count {
             return queue.tracks[nextIndex]
         }
-        if queue.repeatMode == .all, !queue.tracks.isEmpty {
+        if queue.repeatMode == .all, !queue.tracks.isEmpty, !queue.isShuffled {
             return queue.tracks[0]
         }
         return nil
@@ -491,6 +533,7 @@ public final class AudioPlaybackController {
     #if canImport(AVFoundation)
     private func promotePreparedNext(_ upcoming: AVPlayer, fadeDuration: TimeInterval?) {
         guard queue.advance() != nil, let newTrack = queue.currentTrack else { return }
+        playbackGeneration &+= 1
         let oldPlayer = self.player
         cleanupItemObservers()
         nextPlayer = nil
@@ -664,6 +707,7 @@ public final class AudioPlaybackController {
     }
     #endif
 
+    #if canImport(AVFoundation)
     private func attachPlayerStatusObserver(_ avPlayer: AVPlayer) {
         statusObserver?.invalidate()
         statusObserver = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
@@ -685,6 +729,7 @@ public final class AudioPlaybackController {
             }
         }
     }
+    #endif
 
     private func cleanupItemObservers() {
         #if canImport(AVFoundation)

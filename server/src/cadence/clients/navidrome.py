@@ -138,19 +138,19 @@ class NavidromeClient:
             password,
             {"type": list_type, "size": size, "offset": offset},
         )
-        return data.get("albumList2", {}).get("album", [])
+        return (data.get("albumList2") or {}).get("album") or []
 
     async def get_album(self, username: str, password: str, album_id: str) -> dict[str, Any]:
         data = await self._call("getAlbum.view", username, password, {"id": album_id})
-        return data.get("album", {})
+        return data.get("album") or {}
 
     async def get_playlists(self, username: str, password: str) -> list[dict[str, Any]]:
         data = await self._call("getPlaylists.view", username, password)
-        return data.get("playlists", {}).get("playlist", [])
+        return (data.get("playlists") or {}).get("playlist") or []
 
     async def get_playlist(self, username: str, password: str, playlist_id: str) -> dict[str, Any]:
         data = await self._call("getPlaylist.view", username, password, {"id": playlist_id})
-        return data.get("playlist", {})
+        return data.get("playlist") or {}
 
     async def get_random_songs(
         self, username: str, password: str, size: int = 30, genre: str | None = None
@@ -159,7 +159,7 @@ class NavidromeClient:
         if genre:
             params["genre"] = genre
         data = await self._call("getRandomSongs.view", username, password, params)
-        return data.get("randomSongs", {}).get("song", [])
+        return (data.get("randomSongs") or {}).get("song") or []
 
     async def get_similar_songs2(
         self, username: str, password: str, item_id: str, count: int = 20
@@ -171,7 +171,7 @@ class NavidromeClient:
                 password,
                 {"id": item_id, "count": count},
             )
-            return data.get("similarSongs2", {}).get("song", [])
+            return (data.get("similarSongs2") or {}).get("song") or []
         except Exception:
             return []
 
@@ -298,3 +298,7 @@ class NavidromeClient:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get(url, params=params)
         resp.raise_for_status()
+        payload = resp.json().get("subsonic-response", {})
+        if payload.get("status") != "ok":
+            err = payload.get("error", {})
+            raise NavidromeError(err.get("message", "Navidrome error on createPlaylist.view"))

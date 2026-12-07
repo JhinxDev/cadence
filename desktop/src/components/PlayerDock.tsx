@@ -30,6 +30,7 @@ export function PlayerDock() {
     account,
     isDrawerOpen,
     setIsDrawerOpen,
+    setIsSettingsOpen,
     togglePlayPause,
     nextTrack,
     prevTrack,
@@ -58,11 +59,19 @@ export function PlayerDock() {
   const cachedOffline = currentTrack ? isDownloaded(currentTrack.id) : false;
   const currentInLibrary = currentTrack ? isTrackInLibrary(currentTrack) : false;
   const currentStarred = currentTrack ? isTrackStarred(currentTrack) : false;
+  const canSaveCurrent =
+    Boolean(currentTrack) &&
+    !currentInLibrary &&
+    (capabilities.save_to_library_enabled || account?.isDemo === true);
   const canDelete =
     Boolean(currentInLibrary) &&
-    (capabilities.save_to_library_enabled || account?.isDemo === true);
+    (account?.isDemo === true ||
+      (capabilities.library_delete_enabled ?? capabilities.save_to_library_enabled));
   const displayedTime = scrubDraft !== null ? scrubDraft : playerStatus.currentTime;
   const maxScrub = Math.max(1, Math.floor(playerStatus.duration));
+  const clampedScrub = Math.min(displayedTime, maxScrub);
+  const seekPct = `${Math.max(0, Math.min(100, (clampedScrub / maxScrub) * 100)).toFixed(1)}%`;
+  const volumePct = `${Math.max(0, Math.min(100, settings.volume * 100)).toFixed(1)}%`;
 
   const commitScrub = () => {
     pointerScrubbingRef.current = false;
@@ -81,6 +90,7 @@ export function PlayerDock() {
             <button
               type="button"
               className="dock-track-btn"
+              aria-expanded={isDrawerOpen}
               onClick={() => setIsDrawerOpen(!isDrawerOpen)}
               title="Open queue, lyrics, and radio tuner"
             >
@@ -98,7 +108,7 @@ export function PlayerDock() {
               </div>
             </button>
 
-            {!currentInLibrary && capabilities.save_to_library_enabled && (
+            {canSaveCurrent && currentTrack && (
               <button
                 type="button"
                 className="icon-btn"
@@ -115,6 +125,7 @@ export function PlayerDock() {
               className={`icon-btn${currentStarred ? " active" : ""}`}
               title={currentStarred ? "Remove like" : "Like song"}
               aria-label="Like current song"
+              aria-pressed={currentStarred}
               onClick={() => void toggleStar(currentTrack)}
             >
               <Heart size={16} fill={currentStarred ? "currentColor" : "none"} />
@@ -155,6 +166,7 @@ export function PlayerDock() {
             type="button"
             className={`icon-btn${queueSnapshot.isShuffled ? " active" : ""}`}
             aria-label="Toggle shuffle"
+            aria-pressed={queueSnapshot.isShuffled}
             onClick={toggleShuffle}
           >
             <Shuffle size={15} />
@@ -212,7 +224,8 @@ export function PlayerDock() {
             aria-label="Seek position"
             min={0}
             max={maxScrub}
-            value={Math.min(displayedTime, maxScrub)}
+            value={clampedScrub}
+            style={{ "--range-pct": seekPct } as React.CSSProperties}
             onPointerDown={() => {
               pointerScrubbingRef.current = true;
             }}
@@ -236,21 +249,25 @@ export function PlayerDock() {
       </div>
 
       <div className="dock-right">
-        <span
+        <button
+          type="button"
           className={`crossfade-pill${playerStatus.isCrossfading ? " active" : ""}`}
-          title="Equal-power crossfade duration (configurable in Settings)"
+          title="Equal-power crossfade settings"
+          aria-label="Open crossfade settings"
+          onClick={() => setIsSettingsOpen(true)}
         >
           {settings.crossfadeDuration === 0
             ? "Gapless"
             : playerStatus.isCrossfading
               ? "Crossfading"
               : `${settings.crossfadeDuration}s Fade`}
-        </span>
+        </button>
 
         <button
           type="button"
           className={`icon-btn${isDrawerOpen ? " active" : ""}`}
           aria-label="Toggle queue, lyrics, and radio drawer"
+          aria-expanded={isDrawerOpen}
           title="Queue, Lyrics & Radio"
           onClick={() => setIsDrawerOpen(!isDrawerOpen)}
         >
@@ -289,6 +306,7 @@ export function PlayerDock() {
             max={1}
             step={0.02}
             value={settings.volume}
+            style={{ "--range-pct": volumePct } as React.CSSProperties}
             onChange={(e) => updateSettings({ volume: Number(e.target.value) })}
           />
         </div>

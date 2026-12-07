@@ -65,7 +65,7 @@ public enum DemoCatalog {
             inLibrary: true,
             isPreview: false,
             isStarred: false,
-            reason: "Similar sound via Maestro",
+            reason: "Similar sound in your library",
             navidromeId: "demo-lib-4",
             year: 2008,
             genre: "R&B"

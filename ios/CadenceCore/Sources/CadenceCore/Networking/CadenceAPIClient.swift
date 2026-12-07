@@ -64,16 +64,15 @@ public struct DeleteTrackResult: Codable, Sendable {
 
 public final class CadenceAPIClient: Sendable {
     private let session: URLSession
-    private let decoder: JSONDecoder
 
     public init(session: URLSession = .shared) {
         self.session = session
-        self.decoder = JSONDecoder()
     }
 
     public static func normalizedBaseURL(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        guard !trimmed.isEmpty else { return "" }
         if !trimmed.lowercased().hasPrefix("http://") && !trimmed.lowercased().hasPrefix("https://") {
             trimmed = "https://\(trimmed)"
         }
@@ -82,13 +81,18 @@ public final class CadenceAPIClient: Sendable {
 
     public func probeCapabilities(serverURL: String) async -> ServerCapabilities? {
         let base = Self.normalizedBaseURL(serverURL)
-        guard let url = URL(string: "\(base)/api/v1/capabilities") else { return nil }
+        guard !base.isEmpty,
+              let url = URL(string: "\(base)/api/v1/capabilities"),
+              let host = url.host,
+              !host.isEmpty else {
+            return nil
+        }
         do {
             var req = URLRequest(url: url)
-            req.timeoutInterval = 5
+            req.timeoutInterval = 4
             let (data, resp) = try await session.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
-            let caps = try decoder.decode(ServerCapabilities.self, from: data)
+            let caps = try JSONDecoder().decode(ServerCapabilities.self, from: data)
             return caps.service == "cadence" ? caps : nil
         } catch {
             return nil
@@ -97,7 +101,11 @@ public final class CadenceAPIClient: Sendable {
 
     public func login(serverURL: String, username: String, password: String) async throws -> LoginResult {
         let base = Self.normalizedBaseURL(serverURL)
-        guard let url = URL(string: "\(base)/api/v1/auth/login") else { throw CadenceAPIError.invalidURL }
+        guard !base.isEmpty,
+              let url = URL(string: "\(base)/api/v1/auth/login"),
+              url.host != nil else {
+            throw CadenceAPIError.invalidURL
+        }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -106,9 +114,9 @@ public final class CadenceAPIClient: Sendable {
         guard let http = resp as? HTTPURLResponse else { throw CadenceAPIError.serverError("No HTTP response") }
         if http.statusCode == 401 { throw CadenceAPIError.unauthorized }
         guard http.statusCode == 200 else {
-            throw CadenceAPIError.serverError("Login failed (\(http.statusCode))")
+            throw CadenceAPIError.serverError(Self.extractErrorDetail(from: data) ?? "Login failed (\(http.statusCode))")
         }
-        return try decoder.decode(LoginResult.self, from: data)
+        return try JSONDecoder().decode(LoginResult.self, from: data)
     }
 
     public func fetchHome(account: UserAccount, mood: String = "All", refresh: Bool = false) async throws -> HomeFeed {
@@ -238,6 +246,7 @@ public final class CadenceAPIClient: Sendable {
             return URL(string: rawPathOrURL)
         }
         let base = Self.normalizedBaseURL(account.serverURL)
+        guard !base.isEmpty else { return nil }
         var components = URLComponents(string: "\(base)\(rawPathOrURL)")
         if let token = account.bearerToken, rawPathOrURL.hasPrefix("/api/v1/") {
             var items = components?.queryItems ?? []
@@ -250,6 +259,7 @@ public final class CadenceAPIClient: Sendable {
     public func streamURL(account: UserAccount, track: Track, subsonic: OpenSubsonicClient) -> URL? {
         if let token = account.bearerToken {
             let base = Self.normalizedBaseURL(account.serverURL)
+            guard !base.isEmpty else { return nil }
             let encodedId = track.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? track.id
             var components = URLComponents(string: "\(base)/api/v1/stream/\(encodedId)")
             components?.queryItems = [URLQueryItem(name: "token", value: token)]
@@ -272,7 +282,7 @@ public final class CadenceAPIClient: Sendable {
 
     private func get<T: Decodable>(account: UserAccount, path: String) async throws -> T {
         let base = Self.normalizedBaseURL(account.serverURL)
-        guard let url = URL(string: "\(base)\(path)") else { throw CadenceAPIError.invalidURL }
+        guard !base.isEmpty, let url = URL(string: "\(base)\(path)") else { throw CadenceAPIError.invalidURL }
         var req = URLRequest(url: url)
         if let token = account.bearerToken {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -281,14 +291,14 @@ public final class CadenceAPIClient: Sendable {
         guard let http = resp as? HTTPURLResponse else { throw CadenceAPIError.serverError("No response") }
         if http.statusCode == 401 { throw CadenceAPIError.unauthorized }
         guard http.statusCode < 400 else {
-            throw CadenceAPIError.serverError("HTTP \(http.statusCode)")
+            throw CadenceAPIError.serverError(Self.extractErrorDetail(from: data) ?? "HTTP \(http.statusCode)")
         }
-        return try decoder.decode(T.self, from: data)
+        return try JSONDecoder().decode(T.self, from: data)
     }
 
     private func post<B: Encodable, T: Decodable>(account: UserAccount, path: String, body: B) async throws -> T {
         let base = Self.normalizedBaseURL(account.serverURL)
-        guard let url = URL(string: "\(base)\(path)") else { throw CadenceAPIError.invalidURL }
+        guard !base.isEmpty, let url = URL(string: "\(base)\(path)") else { throw CadenceAPIError.invalidURL }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -300,14 +310,14 @@ public final class CadenceAPIClient: Sendable {
         guard let http = resp as? HTTPURLResponse else { throw CadenceAPIError.serverError("No response") }
         if http.statusCode == 401 { throw CadenceAPIError.unauthorized }
         guard http.statusCode < 400 else {
-            throw CadenceAPIError.serverError("HTTP \(http.statusCode)")
+            throw CadenceAPIError.serverError(Self.extractErrorDetail(from: data) ?? "HTTP \(http.statusCode)")
         }
-        return try decoder.decode(T.self, from: data)
+        return try JSONDecoder().decode(T.self, from: data)
     }
 
     private func delete<T: Decodable>(account: UserAccount, path: String) async throws -> T {
         let base = Self.normalizedBaseURL(account.serverURL)
-        guard let url = URL(string: "\(base)\(path)") else { throw CadenceAPIError.invalidURL }
+        guard !base.isEmpty, let url = URL(string: "\(base)\(path)") else { throw CadenceAPIError.invalidURL }
         var req = URLRequest(url: url)
         req.httpMethod = "DELETE"
         if let token = account.bearerToken {
@@ -317,8 +327,17 @@ public final class CadenceAPIClient: Sendable {
         guard let http = resp as? HTTPURLResponse else { throw CadenceAPIError.serverError("No response") }
         if http.statusCode == 401 { throw CadenceAPIError.unauthorized }
         guard http.statusCode < 400 else {
-            throw CadenceAPIError.serverError("HTTP \(http.statusCode)")
+            throw CadenceAPIError.serverError(Self.extractErrorDetail(from: data) ?? "HTTP \(http.statusCode)")
         }
-        return try decoder.decode(T.self, from: data)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private static func extractErrorDetail(from data: Data) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let detail = obj["detail"] as? String,
+              !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return detail
     }
 }

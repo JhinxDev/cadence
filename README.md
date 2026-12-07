@@ -4,10 +4,10 @@
 
 # Cadence
 
-**A self-hosted, open-source YouTube Music experience for your Navidrome & OpenSubsonic library.**
+**A clean-room, open-source YouTube Music experience for your Navidrome & OpenSubsonic library across iOS, Apple CarPlay, and Windows Desktop.**
 
 [![MIT License](https://img.shields.io/badge/license-MIT-FF3B5C?style=flat-square)](LICENSE)
-![Status: Beta](https://img.shields.io/badge/status-Beta-7C5CFF?style=flat-square)
+![Status: Early Public / Beta](https://img.shields.io/badge/status-Early%20Public%20%2F%20Beta-7C5CFF?style=flat-square)
 [![iOS 17+](https://img.shields.io/badge/iOS-17%2B%20SwiftUI-7C5CFF?style=flat-square)](ios/project.yml)
 [![Windows](https://img.shields.io/badge/Windows-Tauri%202%20Desktop-FF3B5C?style=flat-square)](desktop/package.json)
 [![Python 3.12+](https://img.shields.io/badge/backend-Python%203.12%20%2F%20FastAPI-2BD984?style=flat-square)](server/pyproject.toml)
@@ -15,7 +15,7 @@
 [![iOS CI](https://github.com/JhinxDev/cadence/actions/workflows/ios-simulator.yml/badge.svg)](https://github.com/JhinxDev/cadence/actions/workflows/ios-simulator.yml)
 [![Windows CI](https://github.com/JhinxDev/cadence/actions/workflows/desktop-windows.yml/badge.svg)](https://github.com/JhinxDev/cadence/actions/workflows/desktop-windows.yml)
 
-[Quick Start](#quick-start) · [Full Setup Guide](docs/SETUP.md) · [CarPlay Guide](docs/CARPLAY.md) · [Design System](DESIGN.md) · [Changelog](CHANGELOG.md)
+[Quick Start](#quick-start) · [What Is Navidrome vs. Cadence?](#what-is-navidrome-vs-what-is-cadence) · [Full Setup Guide](docs/SETUP.md) · [CarPlay Guide](docs/CARPLAY.md) · [Design System](DESIGN.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -30,45 +30,68 @@
   <img src="docs/images/library.png" width="22%" alt="Navidrome Library" />
 </p>
 
-## Why Cadence?
+## What Is Navidrome vs. What Is Cadence?
 
-Most self-hosted mobile players only browse what you already downloaded. **Cadence (Beta)** brings the streaming discovery loop to a clean-room, MIT-licensed native iOS, CarPlay, and desktop client powered by your own **Navidrome / OpenSubsonic** library:
+If you are new to self-hosted music streaming, it helps to separate the **music server** from the **player**:
 
-- **Vibe-Aware Home Feed:** Switch seamlessly between **`All`**, **`Chill`**, **`Energize`**, **`Discover`**, and customizable vibes (`Focus`, `Late Night`, `Workout`, `Rap & Street`). Every vibe updates Speed Dial, Quick Picks, Personalized Mixes, and Recommended Artists from your real playlists and listening history.
-- **Personalized Mixes:** *My Supermix*, *Discover Mix*, *Replay Mix*, *New Release Mix*, and *Forgotten Favorites* blend heavy rotation with new artists tailored to your taste.
-- **Infinite Multi-Mode Radio:** Start radio from any song, artist, or vibe and steer the queue live across **Familiar**, **Balanced**, and **Discover** without repeating tracks.
-- **Stream-Then-Save Discovery:** Hear new tracks outside your library right inside mixes and radio, then save or like favorites straight into Navidrome (when paired with a server audio provider hook).
-- **Live Typeahead Search & Synced Lyrics:** Instant search suggestions combining your Navidrome catalog and open music metadata, plus synced `.lrc` lyrics via Navidrome and LRCLIB.
-- **Reliable iOS Audio & CarPlay:** `AVAudioSession` background playback with KVO state sync, AirPods/Lock Screen controls, offline disk cache, AirPlay route picker, and native `CPTabBarTemplate` + `CPNowPlayingTemplate` Apple CarPlay integration.
+- **Navidrome (your music library server):** Stores, scans, and indexes your personal MP3, FLAC, and M4A collection and exposes the OpenSubsonic `/rest/*` API. Navidrome hosts what you already own.
+- **Cadence (your modern client & optional discovery layer):** Gives that library a fast, cohesive **YouTube Music x Apple Music** interface on **iPhone, Apple CarPlay, and Windows Desktop**, with two ways to connect:
+  1. **Direct Navidrome Mode (Client Only):** Point Cadence straight at your Navidrome or OpenSubsonic URL. Zero extra backend containers required.
+  2. **Discovery Companion Mode (Client + Docker Sidecar):** Run Cadence's lightweight FastAPI companion (`server/`) in front of Navidrome to unlock Vibe-Aware Home feeds, Personalized Mixes, Infinite Multi-Mode Radio, Live Search Suggestions, LRCLIB synced lyrics, and Stream-Then-Save discovery.
 
-## Standalone vs. Discovery Companion
+## Highlights
 
-You can point the Cadence iOS app at any OpenSubsonic server immediately, or run the companion Docker service to unlock external discovery:
+- **Dark Obsidian Craft:** Native SwiftUI with iOS 26 Liquid Glass (`#available(iOS 26, *)`) on iPhone, plus a widescreen Tauri 2 + React 19 + Rust Windows Desktop app with a movable floating Mini-Player and System Tray controls.
+- **Vibe-Aware Home Feed:** Switch across **`All`**, **`Chill`**, **`Energize`**, **`Discover`**, and customizable vibes (`Focus`, `Late Night`, `Workout`, `Rap & Street`) shaped by your real playlists and listening history.
+- **Personalized Mixes & Infinite Radio:** Play *My Supermix*, *Discover Mix*, *Replay Mix*, *New Release Mix*, and *Forgotten Favorites*, or steer infinite radio live between **Familiar**, **Balanced**, and **Discover**.
+- **Crossfade & Offline Caching:** Equal-power `cos`/`sin` crossfade with lookahead standby pre-buffering, local offline audio caches on both iOS and Windows (`cadence-cache` byte-range protocol), AirPods/Lock Screen remote commands, and Windows SMTC media key sync.
+- **Apple CarPlay Audio:** Native `CPTabBarTemplate` + `CPNowPlayingTemplate` driver with in-place tab updates, Album/Artist quick jump, dynamic Like and Save-to-Navidrome buttons, Up Next queue jumping, and cached row artwork.
+- **Try Without a Server:** Launch with `--demo-mode` or click **Preview Offline Demo** on the sign-in screen to explore the entire interface immediately.
 
-| Capability | Direct Navidrome / OpenSubsonic | With Cadence Companion (`server/`) |
+## Direct Navidrome vs. Discovery Companion
+
+| Capability | Path A: Direct Navidrome / OpenSubsonic | Path B: With Discovery Companion (`server/`) |
 | --- | --- | --- |
 | Library (`Playlists`, `Albums`, `Artists`, `Liked`, `Offline`) | Full access | Transparent `/rest/*` proxy |
-| Listen Again & Recently Added Shelves | Included | Included |
-| Playlist-Backed Home Vibes (`Chill`, `Energize`, `Discover`) | Standard view | Personalized taste & playlist engine |
+| Listen Again, Recently Added & Liked Rotation | Included | Included |
+| Equal-Power Crossfade, Offline Cache & CarPlay | Included | Included |
+| Playlist-Backed Home Vibes (`Chill`, `Energize`, `Discover`) | Library view | Personalized taste & playlist engine |
 | Recommended Artists & External Mixes | Library only | Blended open catalog + library |
-| Infinite Multi-Mode Radio & Live Search Suggest | Local fallback | Full radio & typeahead engine |
+| Infinite Multi-Mode Radio & Live Search Suggest | Library fallback | Full radio & typeahead engine |
 | Synced `.lrc` Lyrics | Navidrome tags | Navidrome + LRCLIB synced fallback |
-| Lookahead Stream Prefetch & One-Tap Save | N/A | HTTP `206` Range stream + atomic cache |
+| Stream-Then-Save Discovery & Library Cleanup | N/A | HTTP `206` Range stream + atomic save/delete |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  iOS["Cadence iOS + CarPlay (SwiftUI / CadenceCore)"] -->|"/api/v1/* (Bearer JWT)"| API["Discovery Companion (FastAPI)"]
-  iOS -->|"/rest/* (OpenSubsonic Proxy)"| API
-  API -->|"Playlists, Stars, Scans, Stream"| ND["Navidrome / OpenSubsonic"]
-  API -->|"Metadata, Related Artists, Lyrics"| CAT["Deezer / iTunes / LRCLIB + SQLite TTL"]
-  API -->|"Pluggable Audio Provider"| PROV["preview (default) or custom command"]
+  IOS["Cadence iOS + CarPlay (SwiftUI / CadenceCore)"]
+  DESK["Cadence Desktop for Windows (Tauri 2 / React 19 / Rust)"]
+  API["Discovery Companion (Python 3.12 / FastAPI)"]
+  ND["Navidrome / OpenSubsonic"]
+  CAT["Deezer / iTunes / LRCLIB + SQLite TTL"]
+  PROV["Pluggable Audio Provider (preview default or command)"]
+
+  IOS -->|"Path A: Direct /rest/*"| ND
+  DESK -->|"Path A: Direct /rest/*"| ND
+  IOS -->|"Path B: /api/v1/* + /rest/*"| API
+  DESK -->|"Path B: /api/v1/* + /rest/*"| API
+  API -->|"Playlists, Stars, Scans, Stream"| ND
+  API -->|"Metadata, Related Artists, Lyrics"| CAT
+  API -->|"Discovery Audio Resolution"| PROV
 ```
 
 ## Quick Start
 
-Start the **Discovery Companion** alongside your existing Navidrome instance:
+### Path A: Direct Navidrome (30 Seconds, No Extra Server)
+
+1. Install **Cadence** on Windows (`.exe` installer from GitHub Releases) or build/install the iOS app from `ios/project.yml`.
+2. Enter your existing Navidrome or OpenSubsonic URL (for example `https://music.example.com`), username, and password.
+3. Cadence automatically probes `/api/v1/capabilities` vs. OpenSubsonic `ping.view`, switches into **Direct Navidrome Mode**, and loads your playlists, albums, artists, liked tracks, and CarPlay library immediately.
+
+### Path B: Full Experience with Discovery Companion (Docker Compose)
+
+Run the companion container alongside your existing Navidrome instance:
 
 ```bash
 git clone https://github.com/JhinxDev/cadence.git
@@ -84,33 +107,33 @@ CADENCE_SECRET_KEY=replace-with-a-64-char-random-hex-secret
 CADENCE_PROVIDER=preview
 ```
 
-Launch the container and verify it can reach Navidrome:
+Launch the container and verify health and capabilities:
 
 ```bash
 docker compose up -d --build
 curl -fsS http://localhost:4545/health
 ```
 
-Expected response:
+Example health response:
 
 ```json
-{"status":"ok","service":"cadence","version":"0.1.4","provider":"preview","navidrome_reachable":true}
+{"status":"ok","service":"cadence","version":"0.3.0","mode":"companion","provider":"preview","navidrome_reachable":true}
 ```
 
-Then open **Cadence** on your iPhone (or build from source using `ios/project.yml`), enter your HTTPS server URL (`https://cadence.example.com`) and Navidrome credentials, and start listening.
+Then enter your HTTPS companion URL (`https://cadence.example.com`) and Navidrome credentials in Cadence on iOS or Windows. Cadence detects `/api/v1/capabilities` automatically and enables mixes, vibe chips, infinite radio, synced lyrics, and discovery.
 
-For reverse proxy setup, GitHub Actions TestFlight deployment, CarPlay entitlement activation, and custom provider hooks, see **[docs/SETUP.md](docs/SETUP.md)** and **[docs/CARPLAY.md](docs/CARPLAY.md)**.
+For reverse proxy / Cloudflare Tunnel setup, Windows Desktop builds, GitHub Actions TestFlight deployment, and CarPlay entitlement setup, see **[docs/SETUP.md](docs/SETUP.md)** and **[docs/CARPLAY.md](docs/CARPLAY.md)**.
 
 ## Repository Layout
 
 | Path | Description |
 | --- | --- |
 | `server/` | Python 3.12 / FastAPI Discovery Companion, taste engine, SQLite TTL cache, and `/rest/*` OpenSubsonic proxy |
-| `desktop/` | Tauri 2 + React 19 + TypeScript Windows desktop app with Web Audio crossfade, local offline cache, tray, and SMTC media keys |
+| `desktop/` | Tauri 2 + React 19 + TypeScript + Rust Windows desktop app with crossfade, floating Mini-Player, offline cache, tray, and SMTC media keys |
 | `ios/CadenceCore/` | SwiftPM networking, queue engine, offline cache manager, Keychain store, and `AudioPlaybackController` |
-| `ios/Cadence/` | Native SwiftUI iOS 17+ views (`HomeView`, `ExploreRadioView`, `LibraryView`, `SearchView`, `NowPlayingView`, `CarPlaySceneDelegate`) |
+| `ios/Cadence/` | Native SwiftUI iOS 17+ views (`HomeView`, `ExploreRadioView`, `LibraryView`, `SearchView`, `NowPlayingView`), DesignSystem, and `CarPlaySceneDelegate` |
 | `ios/CadenceUITests/` | Automated `XCUIApplication` smoke and screenshot verification suite (`--demo-mode`) |
-| `scripts/` | iOS Simulator qualification and TestFlight archive/upload automation scripts |
+| `scripts/` | App icon verifier, iOS Simulator qualification, and TestFlight archive/upload automation scripts |
 | `docs/` | Detailed [Setup Guide](docs/SETUP.md) and [CarPlay Guide](docs/CARPLAY.md) |
 
 ## Development & Tests
@@ -132,18 +155,18 @@ cd desktop
 npm ci
 npm test
 npm run typecheck
-npm run tauri build
+npm run build
+cd src-tauri && cargo check
 ```
 
-**iOS Core & Simulator Qualification (macOS + Xcode 16+ + XcodeGen):**
+**iOS Core, Icons & Simulator Qualification (macOS + Xcode 16+ + XcodeGen):**
 
 ```bash
+python3 scripts/verify_app_icons.py ios/Cadence/Resources/Assets.xcassets/AppIcon.appiconset
 swift test --package-path ios/CadenceCore
 bash scripts/qualify-ios.sh ./cadence-ios-evidence
 ```
 
-You can also launch the app without any server by passing `--demo-mode` as a launch argument in Xcode, or tapping **Preview Offline Demo** on the sign-in screen.
-
 ## License
 
-MIT License. See [LICENSE](LICENSE) for full text. Built clean-room from scratch so self-hosters keep full freedom over their code and App Store / TestFlight distribution.
+MIT License. See [LICENSE](LICENSE) for full text. Built clean-room from scratch so self-hosters keep full freedom over their code and distribution.

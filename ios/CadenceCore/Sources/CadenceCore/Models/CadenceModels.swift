@@ -15,7 +15,7 @@ public enum RadioMode: String, Codable, CaseIterable, Sendable {
 
     public var subtitle: String {
         switch self {
-        case .familiar: return "80% your library & Maestro picks"
+        case .familiar: return "80% your library & familiar favorites"
         case .balanced: return "Half your favorites, half fresh discoveries"
         case .discover: return "100% new music outside your library"
         }
@@ -46,6 +46,8 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
     public let previewURL: String?
     public let deezerId: String?
     public let isrc: String?
+    public let albumId: String?
+    public let artistId: String?
 
     enum CodingKeys: String, CodingKey {
         case id, title, artist, album, source, reason, year, genre, bpm, isrc
@@ -57,6 +59,8 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         case navidromeId = "navidrome_id"
         case previewURL = "preview_url"
         case deezerId = "deezer_id"
+        case albumId = "album_id"
+        case artistId = "artist_id"
     }
 
     public init(
@@ -77,7 +81,9 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         bpm: Double? = nil,
         previewURL: String? = nil,
         deezerId: String? = nil,
-        isrc: String? = nil
+        isrc: String? = nil,
+        albumId: String? = nil,
+        artistId: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -97,6 +103,8 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         self.previewURL = previewURL
         self.deezerId = deezerId
         self.isrc = isrc
+        self.albumId = albumId
+        self.artistId = artistId
     }
 
     public var formattedDuration: String {
@@ -450,17 +458,21 @@ public struct LyricsResult: Codable, Sendable {
 public struct ServerCapabilities: Codable, Sendable {
     public let service: String
     public let version: String
+    public let mode: String?
+    public let provider: String?
     public let discoveryEnabled: Bool
     public let fullDiscoveryStreaming: Bool
     public let saveToLibraryEnabled: Bool
+    public let libraryDeleteEnabled: Bool?
     public let lyricsEnabled: Bool
     public let subsonicProxyEnabled: Bool
 
     enum CodingKeys: String, CodingKey {
-        case service, version
+        case service, version, mode, provider
         case discoveryEnabled = "discovery_enabled"
         case fullDiscoveryStreaming = "full_discovery_streaming"
         case saveToLibraryEnabled = "save_to_library_enabled"
+        case libraryDeleteEnabled = "library_delete_enabled"
         case lyricsEnabled = "lyrics_enabled"
         case subsonicProxyEnabled = "subsonic_proxy_enabled"
     }
@@ -468,17 +480,23 @@ public struct ServerCapabilities: Codable, Sendable {
     public init(
         service: String = "cadence",
         version: String = "0.1.0",
+        mode: String? = nil,
+        provider: String? = nil,
         discoveryEnabled: Bool = true,
         fullDiscoveryStreaming: Bool = false,
         saveToLibraryEnabled: Bool = false,
+        libraryDeleteEnabled: Bool? = nil,
         lyricsEnabled: Bool = true,
         subsonicProxyEnabled: Bool = true
     ) {
         self.service = service
         self.version = version
+        self.mode = mode
+        self.provider = provider
         self.discoveryEnabled = discoveryEnabled
         self.fullDiscoveryStreaming = fullDiscoveryStreaming
         self.saveToLibraryEnabled = saveToLibraryEnabled
+        self.libraryDeleteEnabled = libraryDeleteEnabled
         self.lyricsEnabled = lyricsEnabled
         self.subsonicProxyEnabled = subsonicProxyEnabled
     }
@@ -486,9 +504,12 @@ public struct ServerCapabilities: Codable, Sendable {
     public static let standaloneSubsonic = ServerCapabilities(
         service: "opensubsonic",
         version: "1.16.1",
+        mode: "direct",
+        provider: "opensubsonic",
         discoveryEnabled: false,
         fullDiscoveryStreaming: false,
         saveToLibraryEnabled: false,
+        libraryDeleteEnabled: false,
         lyricsEnabled: true,
         subsonicProxyEnabled: true
     )
