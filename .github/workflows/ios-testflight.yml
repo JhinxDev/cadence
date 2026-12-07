@@ -21,7 +21,7 @@ on:
         required: false
         default: ""
       enable_carplay_entitlement:
-        description: Enable CarPlay Audio entitlement (requires Apple CarPlay approval on App ID)
+        description: Enable CarPlay Audio entitlement (requires Apple CarPlay approval on App ID; false shows generic Now Playing icon)
         type: boolean
         required: false
         default: false
@@ -88,6 +88,24 @@ jobs:
             args+=(--build-number "${TESTFLIGHT_BUILD_NUMBER}")
           fi
           bash scripts/deploy-testflight-ios.sh "${args[@]}"
+      - name: Write build summary
+        if: always()
+        run: |
+          receipt="$RUNNER_TEMP/cadence-ios-testflight/testflight-receipt.json"
+          if [ -f "$receipt" ]; then
+            python3 - "$receipt" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          print("### TestFlight iOS Build Receipt")
+          print(f"- **Version:** `{data.get('version')}` (build `{data.get('build_number')}`)")
+          print(f"- **Mode:** `{data.get('mode')}`")
+          print(f"- **CarPlay entitlement requested:** `{data.get('carplay_entitlement_requested')}`")
+          print(f"- **CarPlay entitlement signed:** `{data.get('carplay_entitlement_signed')}`")
+          PY
+          fi
       - name: Clean temporary build files
         if: always()
         run: rm -rf -- "$RUNNER_TEMP"/cadence-ios-testflight.* || true

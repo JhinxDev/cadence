@@ -56,7 +56,7 @@ struct NowPlayingView: View {
                                 }
                             }
 
-                            if !track.inLibrary {
+                            if !track.inLibrary && appState.canSaveToLibrary {
                                 Button("Save to Navidrome", systemImage: "plus.circle") {
                                     Task { await appState.saveToLibrary(track, star: false) }
                                 }
@@ -79,7 +79,7 @@ struct NowPlayingView: View {
                                 }
                             }
 
-                            if track.inLibrary && (appState.capabilities.saveToLibraryEnabled || appState.account?.isDemo == true) {
+                            if track.inLibrary && appState.canDeleteFromLibrary {
                                 Button("Delete from Navidrome", systemImage: "trash", role: .destructive) {
                                     appState.requestDeleteFromNavidrome(track)
                                 }
@@ -165,7 +165,7 @@ struct NowPlayingView: View {
                             .padding(.horizontal, 22)
 
                             // Instant Save-to-Library pill for discovery tracks
-                            if !track.inLibrary {
+                            if !track.inLibrary && appState.canSaveToLibrary {
                                 Button {
                                     Task { await appState.saveToLibrary(track, star: true) }
                                 } label: {
@@ -347,9 +347,15 @@ struct NowPlayingView: View {
         case .related:
             VStack(alignment: .leading, spacing: 12) {
                 Button {
-                    Task { await appState.playTrackAndStartRadio(current, mode: .discover) }
+                    let targetMode: RadioMode = appState.isDiscoveryCompanionActive ? .discover : .balanced
+                    Task { await appState.playTrackAndStartRadio(current, mode: targetMode) }
                 } label: {
-                    Label("Start Discover Mix from \(current.title)", systemImage: "dot.radiowaves.left.and.right")
+                    Label(
+                        appState.isDiscoveryCompanionActive
+                            ? "Start Discover Mix from \(current.title)"
+                            : "Start Similar Mix from \(current.title)",
+                        systemImage: "dot.radiowaves.left.and.right"
+                    )
                         .font(.system(size: 14, weight: .bold))
                         .frame(maxWidth: .infinity)
                         .frame(height: 44)
@@ -359,14 +365,22 @@ struct NowPlayingView: View {
                 .buttonStyle(CadencePressStyle(pressedScale: 0.97))
                 .padding(.horizontal, 20)
 
-                LazyVStack(spacing: 10) {
-                    ForEach(relatedTracks) { rel in
-                        TrackRowView(track: rel) {
-                            Task { await appState.playTrackAndStartRadio(rel) }
+                if relatedTracks.isEmpty {
+                    Text("No related tracks loaded yet. Tap above to start a mix from this song.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(CadencePalette.inkSecondary)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 6)
+                } else {
+                    LazyVStack(spacing: 10) {
+                        ForEach(relatedTracks) { rel in
+                            TrackRowView(track: rel) {
+                                Task { await appState.playTrackAndStartRadio(rel) }
+                            }
                         }
                     }
+                    .padding(.horizontal, 20)
                 }
-                .padding(.horizontal, 20)
             }
         }
     }
@@ -415,34 +429,22 @@ struct NowPlayingView: View {
     }
 
     private func loadTrackExtras(_ track: Track) async {
+        let trackId = track.id
         lyrics = nil
-        relatedTracks = appState.cachedRadioTracks(for: .discover).map { Array($0.prefix(10)) } ?? []
-        guard let account = appState.account else { return }
-        if account.isDemo {
-            lyrics = DemoCatalog.sampleLyrics
-            relatedTracks = DemoCatalog.discoveryTracks
-            return
-        }
-        if appState.capabilities.discoveryEnabled, account.bearerToken != nil {
-            lyrics = try? await appState.apiClient.fetchLyrics(account: account, track: track)
-            if drawerTab == .related && relatedTracks.isEmpty {
-                await loadRelatedTracks(track)
-            }
+        relatedTracks = []
+        let fetchedLyrics = await appState.fetchLyrics(for: track)
+        guard appState.player.queue.currentTrack?.id == trackId else { return }
+        lyrics = fetchedLyrics
+        if drawerTab == .related {
+            await loadRelatedTracks(track)
         }
     }
 
     private func loadRelatedTracks(_ track: Track) async {
-        if let cached = appState.cachedRadioTracks(for: .discover), !cached.isEmpty {
-            relatedTracks = Array(cached.prefix(10))
-            return
-        }
-        guard let account = appState.account,
-              !account.isDemo,
-              appState.capabilities.discoveryEnabled,
-              account.bearerToken != nil else { return }
-        if let batch = try? await appState.apiClient.startRadio(account: account, seedTrack: track, mode: .discover) {
-            relatedTracks = Array(batch.tracks.prefix(10))
-        }
+        let trackId = track.id
+        let fetched = await appState.loadRelatedTracks(for: track)
+        guard appState.player.queue.currentTrack?.id == trackId else { return }
+        relatedTracks = fetched
     }
 }
 
@@ -499,6 +501,20 @@ private struct NowPlayingScrubberView: View {
                         .offset(x: max(0, min(geo.size.width - 12, geo.size.width * ratio - 6)))
                 }
                 .frame(height: 26)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Playback position")
+            .accessibilityValue("\(formatSeconds(value)) of \(formatSeconds(total))")
+            .accessibilityAdjustableAction { direction in
+                let step = max(10, total * 0.05)
+                switch direction {
+                case .increment:
+                    appState.player.seek(to: min(total, value + step))
+                case .decrement:
+                    appState.player.seek(to: max(0, value - step))
+                @unknown default:
+                    break
+                }
+            }
                 .contentShape(Rectangle())
                 .animation(reduceMotion ? nil : .spring(duration: 0.2, bounce: 0.0), value: isDraggingScrubber)
                 .gesture(
@@ -516,6 +532,20 @@ private struct NowPlayingScrubberView: View {
                 )
             }
             .frame(height: 26)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Playback position")
+            .accessibilityValue("\(formatSeconds(value)) of \(formatSeconds(total))")
+            .accessibilityAdjustableAction { direction in
+                let step = max(10, total * 0.05)
+                switch direction {
+                case .increment:
+                    appState.player.seek(to: min(total, value + step))
+                case .decrement:
+                    appState.player.seek(to: max(0, value - step))
+                @unknown default:
+                    break
+                }
+            }
 
             HStack {
                 Text(formatSeconds(value))

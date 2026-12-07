@@ -26,7 +26,10 @@ struct SearchView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(CadencePalette.inkSecondary)
-                    TextField("Songs, artists, or discover new music", text: $query)
+                    TextField(
+                        appState.isDiscoveryCompanionActive ? "Songs, artists, or discover new music" : "Search songs, albums, or artists",
+                        text: $query
+                    )
                         .focused($isSearchFocused)
                         .foregroundStyle(CadencePalette.inkPrimary)
                         .textInputAutocapitalization(.never)
@@ -49,6 +52,7 @@ struct SearchView: View {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(CadencePalette.inkMuted)
                         }
+                        .accessibilityLabel("Clear search")
                     }
                 }
                 .padding(.horizontal, 14)
@@ -57,7 +61,7 @@ struct SearchView: View {
                 .padding(.horizontal, 16)
 
                 if isSearching && showingFullResults {
-                    ProgressView("Searching library & catalog...")
+                    ProgressView(appState.isDiscoveryCompanionActive ? "Searching library & catalog..." : "Searching Navidrome library...")
                         .frame(maxWidth: .infinity)
                         .padding(.top, 40)
                 } else if showingFullResults, let results {
@@ -309,6 +313,27 @@ struct SearchView: View {
                     }
                     .padding(.horizontal, 16)
                 }
+
+                if results.artists.isEmpty
+                    && results.libraryTracks.isEmpty
+                    && results.libraryAlbums.isEmpty
+                    && results.discoveryTracks.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 32))
+                            .foregroundStyle(CadencePalette.inkMuted)
+                        Text("No results for \"\(results.query)\"")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(CadencePalette.inkPrimary)
+                        Text("Try another song title, album, or artist name.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(CadencePalette.inkSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 36)
+                }
             }
             .padding(.bottom, 130)
         }
@@ -362,10 +387,18 @@ struct SearchView: View {
                 terms.append(clean)
             }
         }
-        for artist in appState.artists.prefix(3) { appendUnique(artist.name) }
-        for artist in (appState.homeFeed?.recommendedArtists ?? []).prefix(3) { appendUnique(artist.name) }
-        for fallback in ["French Rap", "R&B", "Lo-Fi", "Workout", "Late Night", "Chill"] {
-            appendUnique(fallback)
+        for artist in appState.artists.prefix(4) { appendUnique(artist.name) }
+        if appState.isDiscoveryCompanionActive {
+            for artist in (appState.homeFeed?.recommendedArtists ?? []).prefix(3) { appendUnique(artist.name) }
+            for fallback in ["French Rap", "R&B", "Lo-Fi", "Workout", "Late Night", "Chill"] {
+                appendUnique(fallback)
+            }
+        } else {
+            for album in appState.albums.prefix(4) { appendUnique(album.artist) }
+            for track in appState.starredTracks.prefix(3) { appendUnique(track.artist) }
+            for fallback in ["Rock", "Jazz", "Electronic", "Pop"] {
+                appendUnique(fallback)
+            }
         }
         return terms
     }
@@ -405,44 +438,38 @@ struct SearchView: View {
                 )
                 return
             }
-            if appState.capabilities.discoveryEnabled, account.bearerToken != nil {
+            if appState.isDiscoveryCompanionActive {
                 if let fetched = try? await appState.apiClient.searchSuggest(account: account, query: trimmed),
                    !Task.isCancelled {
                     suggestions = fetched
                 }
+            } else if let found = try? await appState.subsonicClient.search(
+                account: account,
+                query: trimmed,
+                songCount: 6,
+                albumCount: 4,
+                artistCount: 4
+            ), !Task.isCancelled {
+                suggestions = SearchSuggestions(
+                    query: trimmed,
+                    suggestions: found.libraryTracks.prefix(4).map { "\($0.artist) - \($0.title)" },
+                    topTracks: Array(found.libraryTracks.prefix(5)),
+                    topArtists: Array(found.artists.prefix(3))
+                )
             }
         }
     }
 
     private func submitSearch() async {
         let trimmed = trimmedQuery
-        guard !trimmed.isEmpty, let account = appState.account else { return }
+        guard !trimmed.isEmpty, appState.account != nil else { return }
         suggestTask?.cancel()
         isSearchFocused = false
         showingFullResults = true
         isSearching = true
         defer { isSearching = false }
 
-        if account.isDemo {
-            let lib = DemoCatalog.libraryTracks.filter {
-                $0.title.localizedCaseInsensitiveContains(trimmed) || $0.artist.localizedCaseInsensitiveContains(trimmed)
-            }
-            let disc = DemoCatalog.discoveryTracks.filter {
-                $0.title.localizedCaseInsensitiveContains(trimmed) || $0.artist.localizedCaseInsensitiveContains(trimmed)
-            }
-            results = SearchResults(
-                query: trimmed,
-                libraryTracks: lib.isEmpty ? DemoCatalog.libraryTracks : lib,
-                discoveryTracks: disc.isEmpty ? DemoCatalog.discoveryTracks : disc,
-                libraryAlbums: DemoCatalog.albums,
-                artists: DemoCatalog.artists
-            )
-            return
-        }
-
-        if appState.capabilities.discoveryEnabled, account.bearerToken != nil {
-            results = try? await appState.apiClient.search(account: account, query: trimmed)
-        }
+        results = await appState.searchCatalog(query: trimmed)
     }
 
     private func localMatchingTracks(for q: String) -> [Track] {

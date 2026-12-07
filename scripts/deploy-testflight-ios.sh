@@ -63,7 +63,23 @@ source_dir="$work/source/ios"
 
 tf_inject_server_origin "$source_dir/Cadence/Info.plist" "$server_origin"
 
+python3 "$repo/scripts/verify_app_icons.py" "$source_dir/Cadence/Resources/Assets.xcassets/AppIcon.appiconset"
+
+carplay_requested=false
 if [[ "${ENABLE_CARPLAY_ENTITLEMENT:-false}" == "true" ]]; then
+    carplay_requested=true
+    entitlements_file="$source_dir/Cadence/Cadence.CarPlay.entitlements"
+    [[ -f $entitlements_file ]] || fail "Missing CarPlay entitlements file at $entitlements_file."
+    python3 - "$entitlements_file" <<'PY'
+import plistlib
+import sys
+from pathlib import Path
+
+entitlements = plistlib.loads(Path(sys.argv[1]).read_bytes())
+assert entitlements.get("com.apple.developer.carplay-audio") is True, (
+    "Cadence.CarPlay.entitlements must set com.apple.developer.carplay-audio = true"
+)
+PY
     python3 - "$source_dir/project.yml" <<'PY'
 import sys
 from pathlib import Path
@@ -76,6 +92,9 @@ if "CODE_SIGN_ENTITLEMENTS" not in text:
     assert target in text, "Unable to locate Cadence iOS target settings in project.yml"
     yml_path.write_text(text.replace(target, replacement, 1), encoding="utf-8")
 PY
+    echo "CarPlay Audio entitlement enabled (CODE_SIGN_ENTITLEMENTS=Cadence/Cadence.CarPlay.entitlements)."
+else
+    echo "Note: ENABLE_CARPLAY_ENTITLELEMENT=false; archive will sign without com.apple.developer.carplay-audio (physical CarPlay will show Apple's generic Now Playing icon until enabled)."
 fi
 
 xcrun swift test --package-path "$source_dir/CadenceCore" --scratch-path "$work/swift-test"
@@ -121,7 +140,31 @@ app = plistlib.loads(Path(sys.argv[1]).read_bytes())
 assert app["CFBundleIdentifier"] == "dev.jhinx.cadence"
 assert app.get("ITSAppUsesNonExemptEncryption") is False, "ITSAppUsesNonExemptEncryption must be false"
 assert "arm64" in (app.get("UIRequiredDeviceCapabilities") or []), "Info.plist must require arm64"
+scene_configs = (app.get("UIApplicationSceneManifest") or {}).get("UISceneConfigurations") or {}
+carplay_scenes = scene_configs.get("CPTemplateApplicationSceneSessionRoleApplication") or []
+assert carplay_scenes, "Info.plist must declare CPTemplateApplicationSceneSessionRoleApplication for CarPlay"
 PY
+
+signed_entitlements_xml=$(codesign -d --entitlements - --xml "$archived_app" 2>/dev/null || true)
+carplay_signed=$(SIGNED_ENTITLEMENTS_XML="$signed_entitlements_xml" python3 - "$carplay_requested" <<'PY'
+import os
+import plistlib
+import sys
+
+requested = sys.argv[1] == "true"
+raw = os.environ.get("SIGNED_ENTITLEMENTS_XML", "").strip()
+entitlements = {}
+if raw and "<plist" in raw:
+    xml_text = raw[raw.index("<plist") :]
+    entitlements = plistlib.loads(xml_text.encode("utf-8"))
+
+has_carplay = entitlements.get("com.apple.developer.carplay-audio") is True
+if requested and not has_carplay:
+    sys.exit("ENABLE_CARPLAY_ENTITLEMENT check failed: com.apple.developer.carplay-audio missing from signed archive entitlements.")
+print("true" if has_carplay else "false")
+PY
+)
+echo "Signed archive CarPlay entitlement present: $carplay_signed"
 
 destination="upload"
 if [[ $mode == export-only ]]; then
@@ -175,14 +218,29 @@ CADENCE_DEFAULT_SERVER_URL="$server_origin" python3 - \
     "$sdk_version" \
     "$ipa_file" \
     "$ipa_sha256" \
-    "$certs_revoked" <<'PY'
+    "$certs_revoked" \
+    "$carplay_requested" \
+    "$carplay_signed" <<'PY'
 import json
 import os
 import plistlib
 import sys
 from pathlib import Path
 
-plist_path, receipt_path, commit, tree, mode, xcode_version, sdk_version, ipa_file, ipa_sha256, certs_revoked = sys.argv[1:]
+(
+    plist_path,
+    receipt_path,
+    commit,
+    tree,
+    mode,
+    xcode_version,
+    sdk_version,
+    ipa_file,
+    ipa_sha256,
+    certs_revoked,
+    carplay_requested,
+    carplay_signed,
+) = sys.argv[1:]
 app = plistlib.loads(Path(plist_path).read_bytes())
 receipt = {
     "status": "ok",
@@ -191,6 +249,8 @@ receipt = {
     "version": app.get("CFBundleShortVersionString"),
     "build_number": app.get("CFBundleVersion"),
     "default_server_url": os.environ.get("CADENCE_DEFAULT_SERVER_URL") or None,
+    "carplay_entitlement_requested": carplay_requested == "true",
+    "carplay_entitlement_signed": carplay_signed == "true",
     "commit": commit,
     "tree": tree,
     "xcode": xcode_version,

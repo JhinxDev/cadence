@@ -7,11 +7,13 @@ on:
     paths:
       - 'ios/**'
       - 'scripts/qualify-ios.sh'
+      - 'scripts/verify_app_icons.py'
       - '.github/workflows/ios-simulator.yml'
   pull_request:
     paths:
       - 'ios/**'
       - 'scripts/qualify-ios.sh'
+      - 'scripts/verify_app_icons.py'
       - '.github/workflows/ios-simulator.yml'
 
 permissions:

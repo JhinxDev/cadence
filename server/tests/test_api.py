@@ -178,6 +178,177 @@ def test_cors_headers_for_desktop_clients(test_client: TestClient) -> None:
     resp = test_client.get("/api/v1/capabilities", headers={"Origin": "http://tauri.localhost"})
     assert resp.status_code == 200
     assert resp.headers.get("access-control-allow-origin") == "*"
+    assert resp.headers.get("x-content-type-options") == "nosniff"
     exposed = resp.headers.get("access-control-expose-headers", "").lower()
     assert "content-range" in exposed
     assert "accept-ranges" in exposed
+
+
+def test_capabilities_and_health_preview_fallback_without_script(tmp_path: Path) -> None:
+    from conftest import FakeCatalogClient, FakeNavidromeClient
+
+    from cadence.config import Settings
+    from cadence.main import create_app
+
+    data_dir = tmp_path / "data"
+    music_dir = tmp_path / "music"
+    data_dir.mkdir()
+    music_dir.mkdir()
+
+    # CADENCE_PROVIDER=command without CADENCE_PROVIDER_SCRIPT must fall back to preview honestly
+    settings = Settings(
+        NAVIDROME_URL="http://fake-navidrome:4533",
+        CADENCE_DATA_DIR=data_dir,
+        CADENCE_MUSIC_DIR=music_dir,
+        CADENCE_SECRET_KEY="unit-test-secret-key-32-bytes-minimum",
+        CADENCE_PROVIDER="command",
+        CADENCE_PROVIDER_SCRIPT="",
+    )
+    app = create_app(settings=settings)
+    with TestClient(app) as client:
+        fake_nav = FakeNavidromeClient()
+        fake_cat = FakeCatalogClient(db=app.state.db, http_client=None)
+        app.state.navidrome = fake_nav
+        app.state.catalog = fake_cat
+        app.state.engine.navidrome = fake_nav
+        app.state.engine.catalog = fake_cat
+
+        caps = client.get("/api/v1/capabilities").json()
+        assert caps["mode"] == "companion"
+        assert caps["provider"] == "preview"
+        assert caps["discovery_enabled"] is True
+        assert caps["full_discovery_streaming"] is False
+        assert caps["save_to_library_enabled"] is False
+        assert caps["library_delete_enabled"] is True
+
+        health = client.get("/health").json()
+        assert health["status"] == "ok"
+        assert health["mode"] == "companion"
+        assert health["provider"] == "preview"
+        assert health["discovery_enabled"] is True
+        assert health["full_discovery_streaming"] is False
+        assert health["navidrome_reachable"] is True
+
+        token = client.post(
+            "/api/v1/auth/login", json={"username": "tester", "password": "secret123"}
+        ).json()["token"]
+        headers = {"Authorization": f"Bearer {token}"}
+        assert client.get("/api/v1/home", headers=headers).status_code == 200
+        save_resp = client.post(
+            "/api/v1/library/save",
+            headers=headers,
+            json={"track_id": "ext:deezer:2001", "star": False},
+        )
+        assert save_resp.status_code == 501
+
+
+def test_range_streaming_suffix_and_invalid_ranges(
+    test_client: TestClient, sample_audio_file: Path
+) -> None:
+    token = _login(test_client)
+    headers = {"Authorization": f"Bearer {token}"}
+    assert test_client.get("/api/v1/home", headers=headers).status_code == 200
+
+    file_bytes = sample_audio_file.read_bytes()
+    size = len(file_bytes)
+
+    # Suffix range: last 64 bytes
+    suffix = test_client.get(
+        "/api/v1/stream/ext:deezer:2001",
+        headers={**headers, "Range": "bytes=-64"},
+    )
+    assert suffix.status_code == 206
+    assert suffix.headers["content-range"] == f"bytes {size - 64}-{size - 1}/{size}"
+    assert suffix.content == file_bytes[-64:]
+
+    # Open-ended & case-insensitive Range header
+    open_end = test_client.get(
+        "/api/v1/stream/ext:deezer:2001",
+        headers={**headers, "Range": "BYTES=100-"},
+    )
+    assert open_end.status_code == 206
+    assert open_end.headers["content-range"] == f"bytes 100-{size - 1}/{size}"
+    assert open_end.content == file_bytes[100:]
+
+    # Malformed & unsatisfiable ranges return 416 with Content-Range: bytes */size
+    for bad_range in ("bytes=abc-def", "bytes=100", "bytes=-", "bytes=9999999-"):
+        bad = test_client.get(
+            "/api/v1/stream/ext:deezer:2001",
+            headers={**headers, "Range": bad_range},
+        )
+        assert bad.status_code == 416, bad_range
+        assert bad.headers.get("content-range") == f"bytes */{size}"
+
+    missing = test_client.get("/api/v1/stream/ext:deezer:does-not-exist", headers=headers)
+    assert missing.status_code == 404
+
+
+def test_subsonic_proxy_repeated_params_traversal_and_upstream_error(
+    test_client: TestClient,
+) -> None:
+    seen_urls: list[str] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        return httpx.Response(200, json={"subsonic-response": {"status": "ok"}})
+
+    orig_client = test_client.app.state.http_client  # type: ignore[attr-defined]
+    test_client.app.state.http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+        transport=httpx.MockTransport(ok_handler)
+    )
+    try:
+        resp = test_client.get("/rest/createPlaylist.view?name=Test&songId=1&songId=2")
+        assert resp.status_code == 200
+        assert "songId=1" in seen_urls[0] and "songId=2" in seen_urls[0]
+
+        # Path traversal attempts are rejected
+        bad = test_client.get("/rest/..%2Fadmin/users")
+        assert bad.status_code == 400
+    finally:
+        test_client.app.state.http_client = orig_client  # type: ignore[attr-defined]
+
+    def fail_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    test_client.app.state.http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+        transport=httpx.MockTransport(fail_handler)
+    )
+    try:
+        down = test_client.get("/rest/ping.view")
+        assert down.status_code == 502
+    finally:
+        test_client.app.state.http_client = orig_client  # type: ignore[attr-defined]
+
+
+def test_artwork_rejects_non_image_payload_and_respects_sync_toggle(
+    test_client: TestClient,
+) -> None:
+    token = _login(test_client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    def json_error_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/json"},
+            json={"subsonic-response": {"status": "failed"}},
+        )
+
+    orig_client = test_client.app.state.http_client  # type: ignore[attr-defined]
+    test_client.app.state.http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+        transport=httpx.MockTransport(json_error_handler)
+    )
+    try:
+        art = test_client.get("/api/v1/artwork/missing-cover", headers=headers)
+        assert art.status_code == 404
+    finally:
+        test_client.app.state.http_client = orig_client  # type: ignore[attr-defined]
+
+    # Disabling CADENCE_SYNC_PLAYLISTS skips Navidrome playlist writes
+    orig_sync = test_client.app.state.settings.cadence_sync_playlists  # type: ignore[attr-defined]
+    test_client.app.state.settings.cadence_sync_playlists = False  # type: ignore[attr-defined]
+    try:
+        sync_resp = test_client.post("/api/v1/playlists/sync-to-navidrome", headers=headers)
+        assert sync_resp.status_code == 200
+        assert sync_resp.json() == {"synced_playlists": 0}
+    finally:
+        test_client.app.state.settings.cadence_sync_playlists = orig_sync  # type: ignore[attr-defined]

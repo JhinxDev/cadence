@@ -549,7 +549,7 @@ struct TrackRowView: View {
             .buttonStyle(CadencePressStyle(pressedScale: 0.985))
             .accessibilityElement(children: .combine)
 
-            if !track.inLibrary {
+            if !track.inLibrary && appState.canSaveToLibrary {
                 Button {
                     Task { await appState.saveToLibrary(track, star: false) }
                 } label: {
@@ -578,7 +578,7 @@ struct TrackRowView: View {
                     }
                 }
 
-                if !track.inLibrary {
+                if !track.inLibrary && appState.canSaveToLibrary {
                     Button("Save to Navidrome", systemImage: "plus.circle") {
                         Task { await appState.saveToLibrary(track, star: false) }
                     }
@@ -607,7 +607,7 @@ struct TrackRowView: View {
                     }
                 }
 
-                if track.inLibrary && (appState.capabilities.saveToLibraryEnabled || appState.account?.isDemo == true) {
+                if track.inLibrary && appState.canDeleteFromLibrary {
                     Button("Delete from Navidrome", systemImage: "trash", role: .destructive) {
                         appState.requestDeleteFromNavidrome(track)
                     }

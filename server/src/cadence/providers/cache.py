@@ -14,7 +14,10 @@ def enforce_cache_limit(cache_dir: Path, max_mb: int) -> None:
     for path in cache_dir.iterdir():
         if not path.is_file():
             continue
-        stat = path.stat()
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
         total += stat.st_size
         files.append((stat.st_atime or stat.st_mtime, stat.st_size, path))
 

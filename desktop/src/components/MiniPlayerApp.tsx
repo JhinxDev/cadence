@@ -70,6 +70,7 @@ export function MiniPlayerApp() {
   );
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const [imgFailed, setImgFailed] = useState(false);
+  const [scrubDraft, setScrubDraft] = useState<number | null>(null);
 
   const lastNonZeroVolumeRef = useRef(0.9);
   if (state.volume > 0.02) {
@@ -78,6 +79,7 @@ export function MiniPlayerApp() {
 
   const seekLockUntilRef = useRef(0);
   const volumeLockUntilRef = useRef(0);
+  const pointerScrubbingRef = useRef(false);
 
   useEffect(() => {
     setImgFailed(false);
@@ -183,6 +185,22 @@ export function MiniPlayerApp() {
   };
 
   const track = state.track;
+  const maxScrub = Math.max(1, Math.floor(state.duration));
+  const displayedTime = scrubDraft !== null ? scrubDraft : state.currentTime;
+  const clampedScrub = Math.min(displayedTime, maxScrub);
+  const seekPct = `${Math.max(0, Math.min(100, (clampedScrub / maxScrub) * 100)).toFixed(1)}%`;
+  const volumePct = `${Math.max(0, Math.min(100, state.volume * 100)).toFixed(1)}%`;
+
+  const commitScrub = () => {
+    pointerScrubbingRef.current = false;
+    if (scrubDraft !== null) {
+      const nextTime = scrubDraft;
+      setScrubDraft(null);
+      seekLockUntilRef.current = Date.now() + 250;
+      setState((prev) => ({ ...prev, currentTime: nextTime }));
+      dispatchAction({ action: "seek", value: nextTime });
+    }
+  };
 
   return (
     <main
@@ -191,7 +209,14 @@ export function MiniPlayerApp() {
       data-tauri-drag-region
       onMouseDown={handleBackgroundMouseDown}
     >
-      <div className="mini-ambient" aria-hidden="true" />
+      <div className="mini-ambient" aria-hidden="true">
+        {track?.artworkUrl && !imgFailed && (
+          <div
+            className="mini-ambient-art"
+            style={{ backgroundImage: `url(${track.artworkUrl})` }}
+          />
+        )}
+      </div>
 
       <div className="mini-top" data-tauri-drag-region>
         {track?.artworkUrl && !imgFailed ? (
@@ -247,20 +272,32 @@ export function MiniPlayerApp() {
       </div>
 
       <div className="mini-progress">
-        <span className="timecode mini-timecode">{formatDuration(state.currentTime)}</span>
+        <span className="timecode mini-timecode">{formatDuration(displayedTime)}</span>
         <input
           type="range"
           className="range-slider mini-seek-slider"
           aria-label="Seek position"
           min={0}
-          max={Math.max(1, Math.floor(state.duration))}
-          value={Math.min(state.currentTime, Math.max(1, state.duration))}
+          max={maxScrub}
+          value={clampedScrub}
+          style={{ "--range-pct": seekPct } as React.CSSProperties}
+          onPointerDown={() => {
+            pointerScrubbingRef.current = true;
+          }}
           onChange={(e) => {
             const nextTime = Number(e.target.value);
-            seekLockUntilRef.current = Date.now() + 250;
-            setState((prev) => ({ ...prev, currentTime: nextTime }));
-            dispatchAction({ action: "seek", value: nextTime });
+            if (pointerScrubbingRef.current) {
+              setScrubDraft(nextTime);
+            } else {
+              setScrubDraft(null);
+              seekLockUntilRef.current = Date.now() + 250;
+              setState((prev) => ({ ...prev, currentTime: nextTime }));
+              dispatchAction({ action: "seek", value: nextTime });
+            }
           }}
+          onPointerUp={commitScrub}
+          onPointerCancel={commitScrub}
+          onBlur={commitScrub}
         />
         <span className="timecode mini-timecode" style={{ textAlign: "right" }}>
           {formatDuration(state.duration)}
@@ -273,6 +310,7 @@ export function MiniPlayerApp() {
             type="button"
             className={`icon-btn mini-icon-btn${track?.isStarred ? " active" : ""}`}
             aria-label={track?.isStarred ? "Remove like" : "Like song"}
+            aria-pressed={Boolean(track?.isStarred)}
             title={track?.isStarred ? "Remove like" : "Like song"}
             disabled={!track}
             onClick={() => dispatchAction({ action: "like" })}
@@ -289,7 +327,7 @@ export function MiniPlayerApp() {
               disabled={state.isSaving}
               onClick={() => dispatchAction({ action: "save" })}
             >
-              <PlusCircle size={15} />
+              {state.isSaving ? <Loader2 size={15} className="spin" /> : <PlusCircle size={15} />}
             </button>
           )}
         </div>
@@ -353,6 +391,7 @@ export function MiniPlayerApp() {
             max={1}
             step={0.02}
             value={state.volume}
+            style={{ "--range-pct": volumePct } as React.CSSProperties}
             onChange={(e) => {
               const vol = Number(e.target.value);
               volumeLockUntilRef.current = Date.now() + 200;

@@ -39,6 +39,7 @@ public final class AppState {
     private var lastHomeRefreshAt: [String: Date] = [:]
     private var lastLibraryRefreshAt: Date?
     private var isRefreshingSession: Bool = false
+    private var activeHomeRequests: Int = 0
     private var radioModeCache: [String: [RadioMode: [Track]]] = [:]
     private var radioSessionOrder: [String] = []
     private var mixDetailCache: [String: [Track]] = [:]
@@ -51,8 +52,32 @@ public final class AppState {
     public var trackPendingDeletion: Track?
     public var activeToast: String?
     public var isNowPlayingPresented: Bool = false
-    public var autoSaveOnLike: Bool = true
-    public var preferredRadioMode: RadioMode = .balanced
+
+    private static let autoSaveOnLikeKey = "cadence.autoSaveOnLike"
+    public var autoSaveOnLike: Bool = true {
+        didSet {
+            UserDefaults.standard.set(autoSaveOnLike, forKey: Self.autoSaveOnLikeKey)
+        }
+    }
+
+    private static let preferredRadioModeKey = "cadence.preferredRadioMode"
+    public var preferredRadioMode: RadioMode = .balanced {
+        didSet {
+            UserDefaults.standard.set(preferredRadioMode.rawValue, forKey: Self.preferredRadioModeKey)
+        }
+    }
+
+    public var isDiscoveryCompanionActive: Bool {
+        account?.isDemo == true || (capabilities.discoveryEnabled && account?.bearerToken != nil)
+    }
+
+    public var canSaveToLibrary: Bool {
+        account?.isDemo == true || capabilities.saveToLibraryEnabled
+    }
+
+    public var canDeleteFromLibrary: Bool {
+        account?.isDemo == true || (capabilities.libraryDeleteEnabled ?? capabilities.saveToLibraryEnabled)
+    }
 
     private static let crossfadeDurationKey = "cadence.crossfadeDuration"
     public var crossfadeDuration: TimeInterval = 4.0 {
@@ -92,6 +117,14 @@ public final class AppState {
             savedCrossfade = 4.0
         }
         self.crossfadeDuration = savedCrossfade
+
+        if UserDefaults.standard.object(forKey: Self.autoSaveOnLikeKey) != nil {
+            self.autoSaveOnLike = UserDefaults.standard.bool(forKey: Self.autoSaveOnLikeKey)
+        }
+        if let rawRadioMode = UserDefaults.standard.string(forKey: Self.preferredRadioModeKey),
+           let parsedMode = RadioMode(rawValue: rawRadioMode) {
+            self.preferredRadioMode = parsedMode
+        }
 
         let cache = OfflineCacheManager()
         self.cacheManager = cache
@@ -293,24 +326,27 @@ public final class AppState {
             return
         }
 
-        if let caps = await apiClient.probeCapabilities(serverURL: account.serverURL) {
-            capabilities = caps
-            if account.bearerToken == nil,
-               let login = try? await apiClient.login(
-                   serverURL: account.serverURL,
-                   username: account.username,
-                   password: account.password
-               ) {
-                var updated = account
-                updated.bearerToken = login.token
-                self.account = updated
-                keychain.saveAccount(updated)
-                player.setAccount(updated)
+        if force || homeFeed == nil {
+            if let caps = await apiClient.probeCapabilities(serverURL: account.serverURL) {
+                capabilities = caps
+                if account.bearerToken == nil,
+                   let login = try? await apiClient.login(
+                       serverURL: account.serverURL,
+                       username: account.username,
+                       password: account.password
+                   ) {
+                    var updated = account
+                    updated.bearerToken = login.token
+                    self.account = updated
+                    keychain.saveAccount(updated)
+                    player.setAccount(updated)
+                }
+            } else {
+                capabilities = .standaloneSubsonic
             }
-        } else if homeFeed == nil {
-            capabilities = .standaloneSubsonic
         }
         await loadAllData(force: force)
+        persistContentCache()
     }
 
     public func loadAllData(force: Bool = false) async {
@@ -353,9 +389,13 @@ public final class AppState {
             }
         }
 
+        activeHomeRequests += 1
         isLoadingHome = true
         homeError = nil
-        defer { isLoadingHome = false }
+        defer {
+            activeHomeRequests = max(0, activeHomeRequests - 1)
+            isLoadingHome = activeHomeRequests > 0
+        }
 
         do {
             let fetched: HomeFeed
@@ -377,7 +417,7 @@ public final class AppState {
                     fetched = try await apiClient.fetchHome(account: updated, mood: mood, refresh: force)
                 }
             } else {
-                fetched = try await subsonicClient.fetchStandaloneHome(account: account)
+                fetched = try await subsonicClient.fetchStandaloneHome(account: account, mood: mood)
             }
             homeFeedsByMood[mood] = fetched
             lastHomeRefreshAt[mood] = Date()
@@ -396,7 +436,7 @@ public final class AppState {
 
     public func playMixImmediately(_ mix: MixCard) async {
         guard let account else { return }
-        if account.isDemo || !capabilities.discoveryEnabled || account.bearerToken == nil {
+        if account.isDemo {
             let demoPool: [Track]
             if mix.id == "discover-mix" || mix.id == "new-releases" {
                 demoPool = DemoCatalog.discoveryTracks
@@ -405,13 +445,24 @@ public final class AppState {
             } else {
                 demoPool = DemoCatalog.libraryTracks + DemoCatalog.discoveryTracks
             }
-            player.play(tracks: demoPool, startAt: 0)
+            player.play(tracks: demoPool, startAt: 0, contextTitle: mix.title)
+            return
+        }
+        if !isDiscoveryCompanionActive {
+            let tracks = await loadMixTracks(mixId: mix.id, mood: selectedMood)
+            guard !tracks.isEmpty else {
+                showToast("No tracks found for \(mix.title)")
+                return
+            }
+            player.play(tracks: tracks, startAt: 0, contextTitle: mix.title)
             return
         }
         if let detail = try? await apiClient.fetchMix(account: account, mixId: mix.id, mood: selectedMood),
            !detail.tracks.isEmpty {
             player.play(tracks: detail.tracks, startAt: 0, contextTitle: mix.title)
             player.prefetchUpcoming(limit: 3)
+        } else {
+            showToast("Could not load \(mix.title)")
         }
     }
 
@@ -469,39 +520,63 @@ public final class AppState {
         libraryError = nil
         defer { isLoadingLibrary = false }
 
+        enum LibraryFetchResult: Sendable {
+            case playlists([PlaylistSummary])
+            case albums([AlbumCard])
+            case artists([ArtistCard])
+            case starred([Track])
+            case failure(Error)
+        }
+
         var firstError: Error?
         var succeededCount = 0
 
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { @MainActor in
+        let client = self.subsonicClient
+        await withTaskGroup(of: LibraryFetchResult.self) { group in
+            group.addTask {
                 do {
-                    self.playlists = try await self.subsonicClient.fetchPlaylists(account: account)
-                    succeededCount += 1
+                    return .playlists(try await client.fetchPlaylists(account: account))
                 } catch {
-                    firstError = firstError ?? error
+                    return .failure(error)
                 }
             }
-            group.addTask { @MainActor in
+            group.addTask {
                 do {
-                    self.albums = try await self.subsonicClient.fetchAlbums(account: account, type: "alphabeticalByName", size: 60)
-                    succeededCount += 1
+                    return .albums(try await client.fetchAlbums(account: account, type: "alphabeticalByName", size: 60))
                 } catch {
-                    firstError = firstError ?? error
+                    return .failure(error)
                 }
             }
-            group.addTask { @MainActor in
+            group.addTask {
                 do {
-                    self.artists = try await self.subsonicClient.fetchArtists(account: account)
-                    succeededCount += 1
+                    return .artists(try await client.fetchArtists(account: account))
                 } catch {
-                    firstError = firstError ?? error
+                    return .failure(error)
                 }
             }
-            group.addTask { @MainActor in
+            group.addTask {
                 do {
-                    self.starredTracks = try await self.subsonicClient.fetchStarredTracks(account: account)
-                    succeededCount += 1
+                    return .starred(try await client.fetchStarredTracks(account: account))
                 } catch {
+                    return .failure(error)
+                }
+            }
+
+            for await result in group {
+                switch result {
+                case .playlists(let list):
+                    self.playlists = list
+                    succeededCount += 1
+                case .albums(let list):
+                    self.albums = list
+                    succeededCount += 1
+                case .artists(let list):
+                    self.artists = list
+                    succeededCount += 1
+                case .starred(let list):
+                    self.starredTracks = list
+                    succeededCount += 1
+                case .failure(let error):
                     firstError = firstError ?? error
                 }
             }
@@ -519,9 +594,26 @@ public final class AppState {
         let activeMode = mode ?? preferredRadioMode
         let mixTitle = contextTitle ?? "\(track.title) Mix"
         guard let account else { return }
-        if account.isDemo || !capabilities.discoveryEnabled || account.bearerToken == nil {
+        if account.isDemo {
             let pool = [track] + DemoCatalog.discoveryTracks + DemoCatalog.libraryTracks.filter { $0.id != track.id }
-            player.play(tracks: pool, startAt: 0, radioSessionId: "local-radio", radioMode: activeMode, contextTitle: mixTitle)
+            player.play(tracks: pool, startAt: 0, radioSessionId: "demo-radio", radioMode: activeMode, contextTitle: mixTitle)
+            return
+        }
+        if !isDiscoveryCompanionActive {
+            player.play(tracks: [track], startAt: 0, radioSessionId: nil, radioMode: activeMode, contextTitle: mixTitle)
+            let upcoming = await standaloneRadioTracks(seedTrack: track, mode: activeMode)
+            if !upcoming.isEmpty {
+                let sessionId = "subsonic-track-\(track.id)"
+                if player.queue.currentTrack?.id == track.id {
+                    player.queue.attachRadio(
+                        sessionId: sessionId,
+                        mode: activeMode,
+                        upcomingTracks: upcoming,
+                        contextTitle: mixTitle
+                    )
+                    persistPlaybackSession()
+                }
+            }
             return
         }
         player.play(tracks: [track], startAt: 0, radioSessionId: nil, radioMode: activeMode, contextTitle: mixTitle)
@@ -552,11 +644,32 @@ public final class AppState {
         let activeMode = mode ?? preferredRadioMode
         let radioTitle = mood == "All" ? "Personal Radio" : "\(mood) Mix"
         guard let account else { return }
-        if account.isDemo || !capabilities.discoveryEnabled || account.bearerToken == nil {
+        if account.isDemo {
             player.play(
                 tracks: DemoCatalog.discoveryTracks + DemoCatalog.libraryTracks,
                 startAt: 0,
                 radioSessionId: "demo-mood",
+                radioMode: activeMode,
+                contextTitle: radioTitle
+            )
+            return
+        }
+        if !isDiscoveryCompanionActive {
+            let tracks = (try? await subsonicClient.fetchStandaloneMixTracks(
+                account: account,
+                mixId: "mood-\(mood)",
+                mood: mood,
+                mode: activeMode,
+                starredFallback: starredTracks
+            )) ?? []
+            guard !tracks.isEmpty else {
+                showToast("No tracks found in your Navidrome library yet")
+                return
+            }
+            player.play(
+                tracks: tracks,
+                startAt: 0,
+                radioSessionId: "subsonic-mood-\(mood)",
                 radioMode: activeMode,
                 contextTitle: radioTitle
             )
@@ -578,11 +691,32 @@ public final class AppState {
         let activeMode = mode ?? preferredRadioMode
         let radioTitle = "\(artistName) Mix"
         guard let account else { return }
-        if account.isDemo || !capabilities.discoveryEnabled || account.bearerToken == nil {
+        if account.isDemo {
             player.play(
                 tracks: DemoCatalog.discoveryTracks + DemoCatalog.libraryTracks,
                 startAt: 0,
                 radioSessionId: "demo-artist",
+                radioMode: activeMode,
+                contextTitle: radioTitle
+            )
+            return
+        }
+        if !isDiscoveryCompanionActive {
+            let artistTracks = await loadArtistTracks(artistName: artistName)
+            var pool = artistTracks
+            if let seed = artistTracks.first,
+               let similar = try? await subsonicClient.fetchSimilarSongs(account: account, id: seed.navidromeId ?? seed.id, count: 15) {
+                let seen = Set(pool.map(\.id))
+                pool.append(contentsOf: similar.filter { !seen.contains($0.id) })
+            }
+            guard !pool.isEmpty else {
+                showToast("No tracks found for \(artistName)")
+                return
+            }
+            player.play(
+                tracks: pool,
+                startAt: 0,
+                radioSessionId: "subsonic-artist-\(artistName)",
                 radioMode: activeMode,
                 contextTitle: radioTitle
             )
@@ -632,6 +766,18 @@ public final class AppState {
                 pool = DemoCatalog.libraryTracks + Array(DemoCatalog.discoveryTracks.prefix(1))
             }
             player.queue.replaceUpcoming(with: pool, mode: mode)
+            return
+        }
+        if !isDiscoveryCompanionActive {
+            player.queue.radioMode = mode
+            isSwitchingRadioMode = true
+            defer { isSwitchingRadioMode = false }
+            let seed = player.queue.currentTrack
+            let pool = await standaloneRadioTracks(seedTrack: seed, mode: mode)
+            if player.queue.radioMode == mode, !pool.isEmpty {
+                player.queue.replaceUpcoming(with: pool, mode: mode)
+                persistPlaybackSession()
+            }
             return
         }
         guard let sessionId = player.queue.radioSessionId else {
@@ -684,6 +830,14 @@ public final class AppState {
     public func appendMoreRadio() async {
         guard let account else { return }
         if account.isDemo { return }
+        if !isDiscoveryCompanionActive {
+            let extra = await standaloneRadioTracks(seedTrack: player.queue.currentTrack, mode: player.queue.radioMode)
+            if !extra.isEmpty {
+                player.queue.appendRadioTracks(extra)
+                persistPlaybackSession()
+            }
+            return
+        }
         if let sessionId = player.queue.radioSessionId,
            let batch = try? await apiClient.nextRadio(account: account, sessionId: sessionId, mode: player.queue.radioMode) {
             cacheRadioBatch(batch)
@@ -703,6 +857,10 @@ public final class AppState {
 
     public func saveToLibrary(_ track: Track, star: Bool = false) async {
         guard let account, !savingTrackIds.contains(track.id) else { return }
+        if !canSaveToLibrary {
+            showToast("Saving discovery tracks requires a Cadence Companion server with save enabled")
+            return
+        }
         savingTrackIds.insert(track.id)
         defer { savingTrackIds.remove(track.id) }
 
@@ -729,6 +887,7 @@ public final class AppState {
         guard let account else { return }
         let newStar = !track.isStarred
         player.queue.setStarred(trackId: track.id, starred: newStar)
+        updateLocalStarredCache(for: track, starred: newStar)
         persistPlaybackSession()
 
         if account.isDemo {
@@ -739,17 +898,48 @@ public final class AppState {
             return
         }
 
-        if capabilities.discoveryEnabled, account.bearerToken != nil {
-            if let res = try? await apiClient.starTrack(
-                account: account,
-                trackId: track.id,
-                starred: newStar,
-                autoSave: autoSaveOnLike
-            ), let navId = res.savedNavidromeId {
-                player.queue.markTrackSaved(extId: track.id, navidromeId: navId)
-                persistPlaybackSession()
-                showToast("Saved & liked in Navidrome")
+        if isDiscoveryCompanionActive {
+            do {
+                let res = try await apiClient.starTrack(
+                    account: account,
+                    trackId: track.id,
+                    starred: newStar,
+                    autoSave: autoSaveOnLike
+                )
+                if let navId = res.savedNavidromeId {
+                    player.queue.markTrackSaved(extId: track.id, navidromeId: navId)
+                    persistPlaybackSession()
+                    showToast("Saved & liked in Navidrome")
+                }
+            } catch {
+                player.queue.setStarred(trackId: track.id, starred: track.isStarred)
+                updateLocalStarredCache(for: track, starred: track.isStarred)
+                showToast(error.localizedDescription)
             }
+        } else {
+            let songId = track.navidromeId ?? track.id
+            do {
+                try await subsonicClient.starTrack(account: account, songId: songId, starred: newStar)
+            } catch {
+                player.queue.setStarred(trackId: track.id, starred: track.isStarred)
+                updateLocalStarredCache(for: track, starred: track.isStarred)
+                showToast(error.localizedDescription)
+            }
+        }
+        persistContentCache()
+    }
+
+    private func updateLocalStarredCache(for track: Track, starred: Bool) {
+        if starred {
+            if let idx = starredTracks.firstIndex(where: { $0.id == track.id }) {
+                starredTracks[idx].isStarred = true
+            } else {
+                var updated = track
+                updated.isStarred = true
+                starredTracks.insert(updated, at: 0)
+            }
+        } else {
+            starredTracks.removeAll { $0.id == track.id }
         }
     }
 
@@ -783,7 +973,7 @@ public final class AppState {
     public func loadMixTracks(mixId: String, mood: String?) async -> [Track] {
         let key = "\(mixId)|\(mood ?? "All")"
         guard let account else { return mixDetailCache[key] ?? [] }
-        if account.isDemo || !capabilities.discoveryEnabled {
+        if account.isDemo {
             let demo: [Track]
             if mixId == "discover-mix" || mixId == "new-releases" {
                 demo = DemoCatalog.discoveryTracks
@@ -794,6 +984,19 @@ public final class AppState {
             }
             mixDetailCache[key] = demo
             return demo.filter { !deletedTrackIds.contains($0.id) }
+        }
+        if !isDiscoveryCompanionActive {
+            if let fetched = try? await subsonicClient.fetchStandaloneMixTracks(
+                account: account,
+                mixId: mixId,
+                mood: mood,
+                mode: preferredRadioMode,
+                starredFallback: starredTracks
+            ) {
+                mixDetailCache[key] = fetched
+                return fetched.filter { !deletedTrackIds.contains($0.id) }
+            }
+            return (mixDetailCache[key] ?? []).filter { !deletedTrackIds.contains($0.id) }
         }
         if let detail = try? await apiClient.fetchMix(account: account, mixId: mixId, mood: mood ?? "All") {
             let fetched = detail.tracks
@@ -848,6 +1051,10 @@ public final class AppState {
         guard let account else { return }
 
         if !account.isDemo {
+            guard canDeleteFromLibrary else {
+                showToast("Deleting tracks requires a Cadence Companion server with delete enabled")
+                return
+            }
             do {
                 let res = try await apiClient.deleteTrack(account: account, trackId: track.id)
                 deletedTrackIds.insert(res.trackId)
@@ -914,6 +1121,158 @@ public final class AppState {
             showToast("Smart playlists cannot be edited directly. Use Delete from Navidrome.")
             return false
         }
+    }
+
+    public func loadArtistTracks(artistName: String, artistId: String? = nil) async -> [Track] {
+        guard let account else { return [] }
+        if account.isDemo {
+            let matching = (DemoCatalog.libraryTracks + DemoCatalog.discoveryTracks).filter {
+                $0.artist.localizedCaseInsensitiveContains(artistName)
+            }
+            return matching.isEmpty ? DemoCatalog.libraryTracks : matching
+        }
+        let resolvedId = artistId ?? artists.first(where: { $0.name.caseInsensitiveCompare(artistName) == .orderedSame })?.id
+        return (try? await subsonicClient.fetchArtistTracks(account: account, artistId: resolvedId, artistName: artistName)) ?? []
+    }
+
+    public func loadAlbumOrArtistTracks(for track: Track) async -> (title: String, tracks: [Track]) {
+        guard let account else { return (track.artist, []) }
+        if account.isDemo {
+            let albumTracks = DemoCatalog.libraryTracks.filter {
+                !track.album.isEmpty && $0.album.caseInsensitiveCompare(track.album) == .orderedSame
+            }
+            if !albumTracks.isEmpty {
+                return (track.album, albumTracks)
+            }
+            let artistTracks = (DemoCatalog.libraryTracks + DemoCatalog.discoveryTracks).filter {
+                $0.artist.localizedCaseInsensitiveContains(track.artist)
+            }
+            return (track.artist, artistTracks.isEmpty ? DemoCatalog.libraryTracks : artistTracks)
+        }
+
+        if let albumId = track.albumId {
+            let tracks = await loadAlbumTracks(albumId: albumId)
+            if !tracks.isEmpty {
+                return (track.album.isEmpty ? "Album" : track.album, tracks)
+            }
+        }
+
+        if !track.album.isEmpty {
+            if let matchedAlbum = albums.first(where: {
+                $0.title.caseInsensitiveCompare(track.album) == .orderedSame
+                    && ($0.artist.caseInsensitiveCompare(track.artist) == .orderedSame || track.artist.isEmpty)
+            }) ?? albums.first(where: { $0.title.caseInsensitiveCompare(track.album) == .orderedSame }) {
+                let tracks = await loadAlbumTracks(albumId: matchedAlbum.id)
+                if !tracks.isEmpty {
+                    return (matchedAlbum.title, tracks)
+                }
+            }
+
+            if let search = try? await subsonicClient.search(account: account, query: track.album, songCount: 10, albumCount: 5, artistCount: 2),
+               let matchedAlbum = search.libraryAlbums.first(where: {
+                   $0.title.caseInsensitiveCompare(track.album) == .orderedSame
+               }) ?? search.libraryAlbums.first {
+                let tracks = await loadAlbumTracks(albumId: matchedAlbum.id)
+                if !tracks.isEmpty {
+                    return (matchedAlbum.title, tracks)
+                }
+            }
+        }
+
+        let artistTracks = await loadArtistTracks(artistName: track.artist, artistId: track.artistId)
+        return (track.artist.isEmpty ? "Artist" : track.artist, artistTracks)
+    }
+
+    public func searchCatalog(query: String) async -> SearchResults? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let account else { return nil }
+        if account.isDemo {
+            let lib = DemoCatalog.libraryTracks.filter {
+                $0.title.localizedCaseInsensitiveContains(trimmed) || $0.artist.localizedCaseInsensitiveContains(trimmed)
+            }
+            let disc = DemoCatalog.discoveryTracks.filter {
+                $0.title.localizedCaseInsensitiveContains(trimmed) || $0.artist.localizedCaseInsensitiveContains(trimmed)
+            }
+            let albs = DemoCatalog.albums.filter {
+                $0.title.localizedCaseInsensitiveContains(trimmed) || $0.artist.localizedCaseInsensitiveContains(trimmed)
+            }
+            let arts = DemoCatalog.artists.filter { $0.name.localizedCaseInsensitiveContains(trimmed) }
+            return SearchResults(
+                query: trimmed,
+                libraryTracks: lib.isEmpty ? DemoCatalog.libraryTracks : lib,
+                discoveryTracks: disc.isEmpty ? DemoCatalog.discoveryTracks : disc,
+                libraryAlbums: albs.isEmpty ? DemoCatalog.albums : albs,
+                artists: arts.isEmpty ? DemoCatalog.artists : arts
+            )
+        }
+        if isDiscoveryCompanionActive {
+            return try? await apiClient.search(account: account, query: trimmed)
+        }
+        return try? await subsonicClient.search(account: account, query: trimmed)
+    }
+
+    public func fetchLyrics(for track: Track) async -> LyricsResult? {
+        guard let account else { return nil }
+        if account.isDemo {
+            return DemoCatalog.sampleLyrics
+        }
+        if isDiscoveryCompanionActive {
+            if let res = try? await apiClient.fetchLyrics(account: account, track: track) {
+                return res
+            }
+        }
+        return try? await subsonicClient.fetchLyrics(account: account, track: track)
+    }
+
+    public func loadRelatedTracks(for track: Track) async -> [Track] {
+        guard let account else { return [] }
+        if account.isDemo {
+            return DemoCatalog.discoveryTracks.filter { $0.id != track.id }
+        }
+        if isDiscoveryCompanionActive {
+            if let batch = try? await apiClient.startRadio(account: account, seedTrack: track, mode: .discover) {
+                cacheRadioBatch(batch)
+                return Array(batch.tracks.prefix(10))
+            }
+            return []
+        }
+        let similar = (try? await subsonicClient.fetchSimilarSongs(account: account, id: track.navidromeId ?? track.id, count: 12)) ?? []
+        if !similar.isEmpty {
+            return Array(similar.prefix(10))
+        }
+        let artistTracks = await loadArtistTracks(artistName: track.artist, artistId: track.artistId)
+        let filtered = artistTracks.filter { $0.id != track.id }
+        if !filtered.isEmpty {
+            return Array(filtered.prefix(10))
+        }
+        let random = (try? await subsonicClient.fetchRandomSongs(account: account, size: 10)) ?? []
+        return random.filter { $0.id != track.id }
+    }
+
+    private func standaloneRadioTracks(seedTrack: Track?, mode: RadioMode) async -> [Track] {
+        guard let account else { return [] }
+        var pool: [Track] = []
+        if let seedTrack, mode != .discover {
+            let similar = (try? await subsonicClient.fetchSimilarSongs(
+                account: account,
+                id: seedTrack.navidromeId ?? seedTrack.id,
+                count: 15
+            )) ?? []
+            pool.append(contentsOf: similar)
+        }
+        let mixTracks = (try? await subsonicClient.fetchStandaloneMixTracks(
+            account: account,
+            mixId: "supermix",
+            mood: selectedMood,
+            mode: mode,
+            starredFallback: starredTracks
+        )) ?? []
+        pool.append(contentsOf: mixTracks)
+        var seen: Set<String> = []
+        if let seedId = seedTrack?.id {
+            seen.insert(seedId)
+        }
+        return pool.filter { seen.insert($0.id).inserted }
     }
 
     public func artworkURL(for raw: String?) -> URL? {

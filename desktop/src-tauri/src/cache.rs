@@ -1,11 +1,12 @@
 use http::{header, Method, Request, Response, StatusCode};
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,7 +61,9 @@ impl CacheManager {
             if let Ok(raw) = fs::read_to_string(&index_path) {
                 if let Ok(list) = serde_json::from_str::<Vec<CachedTrackRecord>>(&raw) {
                     for rec in list {
-                        if root_dir.join(&rec.file_name).exists() {
+                        if Self::is_safe_file_name(&rec.file_name)
+                            && root_dir.join(&rec.file_name).exists()
+                        {
                             map.insert(rec.id.clone(), rec);
                         }
                     }
@@ -69,6 +72,8 @@ impl CacheManager {
         }
 
         let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(120))
             .build()
             .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
 
@@ -80,9 +85,19 @@ impl CacheManager {
         })
     }
 
+    fn is_safe_file_name(name: &str) -> bool {
+        !name.is_empty()
+            && !name.contains("..")
+            && Path::new(name).file_name().and_then(|n| n.to_str()) == Some(name)
+    }
+
+    fn lock_entries(&self) -> MutexGuard<'_, HashMap<String, CachedTrackRecord>> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn persist_index_locked(&self, map: &HashMap<String, CachedTrackRecord>) -> Result<(), String> {
         let mut records: Vec<&CachedTrackRecord> = map.values().collect();
-        records.sort_by(|a, b| b.saved_at.cmp(&a.saved_at));
+        records.sort_by_key(|a| Reverse(a.saved_at));
         let json = serde_json::to_string_pretty(&records)
             .map_err(|e| format!("Failed to serialize cache index: {e}"))?;
         let tmp = self.root_dir.join("index.json.tmp");
@@ -93,14 +108,14 @@ impl CacheManager {
     }
 
     pub fn list(&self) -> Vec<CachedTrackRecord> {
-        let map = self.entries.lock().expect("cache mutex poisoned");
+        let map = self.lock_entries();
         let mut out: Vec<CachedTrackRecord> = map.values().cloned().collect();
-        out.sort_by(|a, b| b.saved_at.cmp(&a.saved_at));
+        out.sort_by_key(|a| Reverse(a.saved_at));
         out
     }
 
     pub fn stats(&self) -> CacheStats {
-        let map = self.entries.lock().expect("cache mutex poisoned");
+        let map = self.lock_entries();
         let total_bytes: u64 = map.values().map(|r| r.byte_size).sum();
         CacheStats {
             count: map.len(),
@@ -110,7 +125,7 @@ impl CacheManager {
     }
 
     pub fn get(&self, track_id: &str) -> Option<CachedTrackRecord> {
-        let map = self.entries.lock().expect("cache mutex poisoned");
+        let map = self.lock_entries();
         map.get(track_id).cloned()
     }
 
@@ -167,7 +182,12 @@ impl CacheManager {
                 }
             })
             .collect();
-        let file_name = format!("{safe_id}.{ext}");
+        let safe_stem = if safe_id.is_empty() {
+            "track".to_string()
+        } else {
+            safe_id
+        };
+        let file_name = format!("{safe_stem}.{ext}");
         let dest_path = self.root_dir.join(&file_name);
         let tmp_path = self.root_dir.join(format!("{file_name}.part"));
 
@@ -212,18 +232,20 @@ impl CacheManager {
             saved_at,
         };
 
-        let mut map = self.entries.lock().expect("cache mutex poisoned");
+        let mut map = self.lock_entries();
         map.insert(record.id.clone(), record.clone());
         self.persist_index_locked(&map)?;
         Ok(record)
     }
 
     pub fn remove(&self, track_id: &str) -> Result<bool, String> {
-        let mut map = self.entries.lock().expect("cache mutex poisoned");
+        let mut map = self.lock_entries();
         if let Some(removed) = map.remove(track_id) {
-            let path = self.root_dir.join(&removed.file_name);
-            if path.exists() {
-                let _ = fs::remove_file(path);
+            if Self::is_safe_file_name(&removed.file_name) {
+                let path = self.root_dir.join(&removed.file_name);
+                if path.exists() {
+                    let _ = fs::remove_file(path);
+                }
             }
             self.persist_index_locked(&map)?;
             return Ok(true);
@@ -232,11 +254,13 @@ impl CacheManager {
     }
 
     pub fn clear_all(&self) -> Result<(), String> {
-        let mut map = self.entries.lock().expect("cache mutex poisoned");
+        let mut map = self.lock_entries();
         for rec in map.values() {
-            let path = self.root_dir.join(&rec.file_name);
-            if path.exists() {
-                let _ = fs::remove_file(path);
+            if Self::is_safe_file_name(&rec.file_name) {
+                let path = self.root_dir.join(&rec.file_name);
+                if path.exists() {
+                    let _ = fs::remove_file(path);
+                }
             }
         }
         map.clear();

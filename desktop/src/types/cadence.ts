@@ -10,6 +10,9 @@ export interface ServerCapabilities {
   save_to_library_enabled: boolean;
   lyrics_enabled: boolean;
   subsonic_proxy_enabled: boolean;
+  mode?: string;
+  provider?: string;
+  library_delete_enabled?: boolean;
 }
 
 export interface LoginResponse {
@@ -194,4 +197,6 @@ export const STANDALONE_CAPABILITIES: ServerCapabilities = {
   save_to_library_enabled: false,
   lyrics_enabled: false,
   subsonic_proxy_enabled: true,
+  mode: "direct",
+  library_delete_enabled: false,
 };

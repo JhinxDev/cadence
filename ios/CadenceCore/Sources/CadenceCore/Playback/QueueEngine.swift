@@ -15,6 +15,7 @@ public struct QueueEngine: Sendable {
     public var radioSessionId: String?
     public var radioMode: RadioMode = .balanced
     public var contextTitle: String?
+    private var unshuffledIds: [String]?
 
     public init() {}
 
@@ -41,6 +42,7 @@ public struct QueueEngine: Sendable {
         self.isRadioActive = radioSessionId != nil
         self.radioMode = radioMode
         self.contextTitle = contextTitle
+        self.unshuffledIds = nil
     }
 
     public mutating func appendRadioTracks(_ more: [Track]) {
@@ -79,10 +81,29 @@ public struct QueueEngine: Sendable {
 
     public mutating func toggleShuffle() {
         isShuffled.toggle()
-        if isShuffled, currentIndex + 1 < tracks.count {
-            let head = Array(tracks.prefix(currentIndex + 1))
-            let tail = Array(tracks[(currentIndex + 1)...]).shuffled()
-            tracks = head + tail
+        guard currentIndex + 1 < tracks.count else {
+            if !isShuffled { unshuffledIds = nil }
+            return
+        }
+        let head = Array(tracks.prefix(currentIndex + 1))
+        let tail = Array(tracks[(currentIndex + 1)...])
+        if isShuffled {
+            if unshuffledIds == nil {
+                unshuffledIds = tracks.map(\.id)
+            }
+            tracks = head + tail.shuffled()
+        } else if let order = unshuffledIds {
+            var rank: [String: Int] = [:]
+            for (idx, id) in order.enumerated() where rank[id] == nil {
+                rank[id] = idx
+            }
+            let restoredTail = tail.enumerated().sorted { lhs, rhs in
+                let r1 = rank[lhs.element.id] ?? (order.count + lhs.offset)
+                let r2 = rank[rhs.element.id] ?? (order.count + rhs.offset)
+                return r1 < r2
+            }.map(\.element)
+            tracks = head + restoredTail
+            unshuffledIds = nil
         }
     }
 
@@ -103,18 +124,18 @@ public struct QueueEngine: Sendable {
         if repeatMode == .one {
             return currentTrack
         }
-        if isShuffled, tracks.count > 2 {
-            let candidates = tracks.indices.filter { $0 != currentIndex }
-            if let nextIdx = candidates.randomElement() {
-                currentIndex = nextIdx
-                return currentTrack
-            }
-        }
         if currentIndex + 1 < tracks.count {
             currentIndex += 1
             return currentTrack
         }
         if repeatMode == .all {
+            if isShuffled, tracks.count > 2 {
+                let lastId = currentTrack?.id
+                tracks.shuffle()
+                if tracks.first?.id == lastId {
+                    tracks.swapAt(0, tracks.count - 1)
+                }
+            }
             currentIndex = 0
             return currentTrack
         }
@@ -149,12 +170,16 @@ public struct QueueEngine: Sendable {
 
     public mutating func moveUpcoming(from source: IndexSet, to destination: Int) {
         let baseOffset = currentIndex + 1
+        guard baseOffset < tracks.count else { return }
         var upcoming = Array(tracks[baseOffset...])
-        let moving = source.sorted().map { upcoming[$0] }
-        for index in source.sorted(by: >) {
+        let validSource = source.filter { upcoming.indices.contains($0) }.sorted()
+        guard !validSource.isEmpty else { return }
+        let moving = validSource.map { upcoming[$0] }
+        for index in validSource.reversed() {
             upcoming.remove(at: index)
         }
-        let adjustedDest = min(max(0, destination - source.filter { $0 < destination }.count), upcoming.count)
+        let removedBeforeDest = validSource.filter { $0 < destination }.count
+        let adjustedDest = min(max(0, destination - removedBeforeDest), upcoming.count)
         upcoming.insert(contentsOf: moving, at: adjustedDest)
         tracks = Array(tracks.prefix(baseOffset)) + upcoming
     }

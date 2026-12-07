@@ -4,16 +4,21 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from cadence import __version__
+
 RadioMode = Literal["familiar", "balanced", "discover"]
 TrackSource = Literal["library", "discovery"]
 
 
 class CapabilitiesResponse(BaseModel):
     service: str = "cadence"
-    version: str = "0.1.0"
+    version: str = __version__
+    mode: str = "companion"
+    provider: str = "preview"
     discovery_enabled: bool = True
     full_discovery_streaming: bool = False
     save_to_library_enabled: bool = False
+    library_delete_enabled: bool = False
     lyrics_enabled: bool = True
     subsonic_proxy_enabled: bool = True
 

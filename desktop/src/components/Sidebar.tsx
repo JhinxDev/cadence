@@ -5,13 +5,23 @@ import { Artwork } from "./Artwork";
 export function Sidebar() {
   const {
     account,
+    capabilities,
     route,
     setRoute,
     playlists,
+    isLoadingHome,
+    isLoadingLibrary,
     setIsSettingsOpen,
     triggerSearchFocus,
     refreshAll,
   } = useCadence();
+
+  const isRefreshing = isLoadingHome || isLoadingLibrary;
+  const modeLabel = account?.isDemo
+    ? "Demo Mode"
+    : capabilities.discovery_enabled
+      ? "Companion"
+      : "Direct Navidrome";
 
   return (
     <aside className="sidebar" aria-label="Primary navigation">
@@ -25,9 +35,10 @@ export function Sidebar() {
           className="icon-btn"
           title="Refresh library and mixes"
           aria-label="Refresh library and mixes"
+          disabled={isRefreshing}
           onClick={() => void refreshAll(true)}
         >
-          <RefreshCw size={15} />
+          <RefreshCw size={15} className={isRefreshing ? "spin" : undefined} />
         </button>
       </div>
 
@@ -75,26 +86,57 @@ export function Sidebar() {
 
       <div className="sidebar-section-label">Playlists</div>
       <div className="sidebar-playlists cadence-scroll">
-        {playlists.map((pl) => {
-          const active = route.view === "playlist" && route.playlist.id === pl.id;
-          return (
-            <button
-              key={pl.id}
-              type="button"
-              className={`playlist-nav-item${active ? " active" : ""}`}
-              onClick={() => setRoute({ view: "playlist", playlist: pl })}
-            >
-              <Artwork src={pl.artworkUrl} alt={pl.name} size={34} radius={6} />
-              <div className="playlist-nav-meta">
-                <div className="playlist-nav-name">{pl.name}</div>
-                <div className="playlist-nav-count">{pl.songCount} tracks</div>
+        {isLoadingLibrary && playlists.length === 0 ? (
+          <div className="sidebar-skeleton-list" aria-busy="true" aria-label="Loading playlists">
+            {Array.from({ length: 5 }).map((_, idx) => (
+              <div key={idx} className="sidebar-playlist-skeleton">
+                <div className="skeleton-block sidebar-skeleton-art" />
+                <div className="sidebar-skeleton-lines">
+                  <div className="skeleton-block sidebar-skeleton-line" />
+                  <div className="skeleton-block sidebar-skeleton-line short" />
+                </div>
               </div>
-            </button>
-          );
-        })}
+            ))}
+          </div>
+        ) : playlists.length === 0 ? (
+          <div style={{ padding: "8px 10px", fontSize: 12, color: "var(--ink-muted)" }}>
+            No playlists in Navidrome yet
+          </div>
+        ) : (
+          playlists.map((pl) => {
+            const active = route.view === "playlist" && route.playlist.id === pl.id;
+            return (
+              <button
+                key={pl.id}
+                type="button"
+                className={`playlist-nav-item${active ? " active" : ""}`}
+                onClick={() => setRoute({ view: "playlist", playlist: pl })}
+              >
+                <Artwork src={pl.artworkUrl} alt={pl.name} size={34} radius={6} />
+                <div className="playlist-nav-meta">
+                  <div className="playlist-nav-name">{pl.name}</div>
+                  <div className="playlist-nav-count">{pl.songCount} tracks</div>
+                </div>
+              </button>
+            );
+          })
+        )}
       </div>
 
       <div className="sidebar-footer">
+        <div className="sidebar-mode-row">
+          <span
+            className={`mode-dot ${
+              account?.isDemo
+                ? "companion"
+                : capabilities.discovery_enabled
+                  ? "companion"
+                  : "direct"
+            }`}
+            aria-hidden="true"
+          />
+          <span>{modeLabel}</span>
+        </div>
         <button
           type="button"
           className="nav-item"

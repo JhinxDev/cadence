@@ -78,10 +78,11 @@ export function LibraryView() {
           </div>
 
           <div className="search-input-wrap" style={{ minWidth: 280 }}>
-            <Search size={16} color="var(--ink-muted)" />
+            <Search size={16} color="var(--ink-muted)" aria-hidden="true" />
             <input
               type="search"
               className="search-input"
+              aria-label={`Filter ${segment}`}
               placeholder={`Filter ${segment}...`}
               value={filterText}
               onChange={(e) => setFilterText(e.target.value)}
@@ -104,73 +105,97 @@ export function LibraryView() {
           ))}
         </div>
 
-        {segment === "playlists" && (
-          <div className="catalog-grid">
-            {filteredPlaylists.map((pl) => (
-              <button
-                key={pl.id}
-                type="button"
-                className="media-card"
-                style={{ flex: "unset" }}
-                onClick={() => setRoute({ view: "playlist", playlist: pl })}
-              >
-                <div className="media-card-art">
-                  <Artwork src={pl.artworkUrl} alt={pl.name} size={162} radius={12} />
-                  <span className="card-play-overlay" aria-hidden="true">
-                    <Play size={16} fill="currentColor" />
-                  </span>
-                </div>
-                <div className="media-card-title">{pl.name}</div>
-                <div className="media-card-sub">{pl.songCount} tracks</div>
-              </button>
-            ))}
-          </div>
-        )}
+        {segment === "playlists" &&
+          (filteredPlaylists.length === 0 ? (
+            <div className="empty-state-card">
+              <div className="kicker">PLAYLISTS</div>
+              <p className="empty-state-copy">
+                {q ? "No playlists match your filter." : "No playlists found in your Navidrome library yet."}
+              </p>
+            </div>
+          ) : (
+            <div className="catalog-grid">
+              {filteredPlaylists.map((pl) => (
+                <button
+                  key={pl.id}
+                  type="button"
+                  className="media-card"
+                  style={{ flex: "unset" }}
+                  onClick={() => setRoute({ view: "playlist", playlist: pl })}
+                >
+                  <div className="media-card-art">
+                    <Artwork src={pl.artworkUrl} alt={pl.name} size={162} radius={12} />
+                    <span className="card-play-overlay" aria-hidden="true">
+                      <Play size={16} fill="currentColor" />
+                    </span>
+                  </div>
+                  <div className="media-card-title">{pl.name}</div>
+                  <div className="media-card-sub">{pl.songCount} tracks</div>
+                </button>
+              ))}
+            </div>
+          ))}
 
-        {segment === "albums" && (
-          <div className="catalog-grid">
-            {filteredAlbums.map((alb) => (
-              <button
-                key={alb.id}
-                type="button"
-                className="media-card"
-                style={{ flex: "unset" }}
-                onClick={() => setRoute({ view: "album", album: alb })}
-              >
-                <div className="media-card-art">
-                  <Artwork src={alb.artwork_url} alt={alb.title} size={162} radius={12} />
-                  <span className="card-play-overlay" aria-hidden="true">
-                    <Play size={16} fill="currentColor" />
-                  </span>
-                </div>
-                <div className="media-card-title">{alb.title}</div>
-                <div className="media-card-sub">
-                  {alb.year ? `${alb.artist} · ${alb.year}` : alb.artist}
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
+        {segment === "albums" &&
+          (filteredAlbums.length === 0 ? (
+            <div className="empty-state-card">
+              <div className="kicker">ALBUMS</div>
+              <p className="empty-state-copy">
+                {q ? "No albums match your filter." : "No albums found in your Navidrome library yet."}
+              </p>
+            </div>
+          ) : (
+            <div className="catalog-grid">
+              {filteredAlbums.map((alb) => (
+                <button
+                  key={alb.id}
+                  type="button"
+                  className="media-card"
+                  style={{ flex: "unset" }}
+                  onClick={() => setRoute({ view: "album", album: alb })}
+                >
+                  <div className="media-card-art">
+                    <Artwork src={alb.artwork_url} alt={alb.title} size={162} radius={12} />
+                    <span className="card-play-overlay" aria-hidden="true">
+                      <Play size={16} fill="currentColor" />
+                    </span>
+                  </div>
+                  <div className="media-card-title">{alb.title}</div>
+                  <div className="media-card-sub">
+                    {alb.year ? `${alb.artist} · ${alb.year}` : alb.artist}
+                  </div>
+                </button>
+              ))}
+            </div>
+          ))}
 
-        {segment === "artists" && (
-          <div className="catalog-grid">
-            {filteredArtists.map((art) => (
-              <button
-                key={art.id}
-                type="button"
-                className="artist-card"
-                style={{ flex: "unset" }}
-                onClick={() => void playArtistRadio(art.name, "familiar")}
-              >
-                <Artwork src={art.artwork_url} alt={art.name} size={114} circle />
-                <div className="media-card-title" style={{ width: "100%" }}>
-                  {art.name}
-                </div>
-                <div className="media-card-sub">Start Artist Mix</div>
-              </button>
-            ))}
-          </div>
-        )}
+        {segment === "artists" &&
+          (filteredArtists.length === 0 ? (
+            <div className="empty-state-card">
+              <div className="kicker">ARTISTS</div>
+              <p className="empty-state-copy">
+                {q ? "No artists match your filter." : "No artists found in your Navidrome library yet."}
+              </p>
+            </div>
+          ) : (
+            <div className="catalog-grid">
+              {filteredArtists.map((art) => (
+                <button
+                  key={art.id}
+                  type="button"
+                  className="artist-card"
+                  style={{ flex: "unset" }}
+                  onClick={() => void playArtistRadio(art.name, "familiar")}
+                >
+                  <Artwork src={art.artwork_url} alt={art.name} size={114} circle />
+                  <div className="media-card-title" style={{ width: "100%" }}>
+                    {art.name}
+                  </div>
+                  <div className="media-card-sub">Start Artist Mix</div>
+                </button>
+              ))}
+            </div>
+          ))}
 
         {segment === "liked" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>

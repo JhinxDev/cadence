@@ -4,9 +4,19 @@ All notable changes to Cadence will be documented in this file.
 
 ## Unreleased
 
+## [0.3.0] - 2026-12-07
+
+### Added & Improved
+- **CarPlay App Icon & Scene Polish:** Added explicit opaque RGB `idiom: "car"` icon variants (`AppIcon-Car-120.png` at `60x60@2x` and `AppIcon-Car-180.png` at `60x60@3x`) generated from the Play Prism C master icon alongside `scripts/verify_app_icons.py` checks in iOS CI and TestFlight packaging. Replaced the 2-second CarPlay root-template reset with in-place `CPListTemplate.updateSections` updates, implemented `nowPlayingTemplateAlbumArtistButtonTapped` for album/artist browsing, added dynamic Like and Save-to-Navidrome Now Playing buttons, added async cached row artwork, and added Direct Navidrome CarPlay tabs.
+- **Direct Navidrome vs. Discovery Companion Dual-Mode UX:** Upgraded iOS `LoginView` and Desktop `LoginScreen` with live capability probing (`/api/v1/capabilities` vs. OpenSubsonic `ping.view`) and clear mode cards explaining what Navidrome hosts versus what the optional Cadence Discovery Companion unlocks. Hardened standalone Direct Navidrome mode across iOS, CarPlay, and Windows Desktop with real OpenSubsonic `search3.view`, `getRandomSongs.view`, `getSimilarSongs2.view`, `getTopSongs.view`, `getLyricsBySongId.view`, and `star.view`/`unstar.view` without Demo Catalog fallbacks or broken companion calls.
+- **App Store Review Hygiene & Swift Concurrency Fixes:** Audited all iOS strings and `Info.plist` for App Store compliance, fixed `AppState.loadLibrary` `withTaskGroup` capture safety, `CadenceAPIClient` `Sendable` decoder safety, `AudioPlaybackController` track-switch race guards and Demo pause/resume, `QueueEngine` shuffle/unshuffle determinism, and `OfflineCacheManager` audio extension resolution.
+- **Desktop Front-End & Rust Hardening:** Fixed Rust clippy warnings, mutex recovery, and cache filename traversal checks in `desktop/src-tauri/src/cache.rs`; gated companion-only settings cleanly; added filled progress and volume sliders, cold-load Obsidian skeletons, interactive crossfade Settings pill, mini-player artwork glow and pointer-drag scrubbing, native Direct Navidrome OpenSubsonic lyrics (`getLyricsBySongId.view` / `getLyrics.view`), `inert` drawer handling, reduced-motion accessibility improvements, WCAG AA `--ink-muted` contrast adjustments, and 8 new dual-mode unit tests (`desktop/src/__tests__/dualMode.test.tsx`).
+- **Companion Backend Hardening:** Fixed `/api/v1/capabilities` and `/health` reporting when `CADENCE_PROVIDER=command` lacks `CADENCE_PROVIDER_SCRIPT`, added optional `mode`/`provider`/`library_delete_enabled` capability fields, hardened OpenSubsonic proxy path/query handling, fixed HTTP suffix byte ranges (`416` responses), added `asyncio.Lock` + `busy_timeout` SQLite concurrency protection, added `cadence_root` containment in `saver.py`, and expanded backend tests to 25 passing cases.
+- **Repository & Documentation Overhaul:** Rewrote `README.md`, `docs/SETUP.md`, `docs/CARPLAY.md`, `AGENTS.md`, `docker-compose.yml`, and `.env.example` with clear two-path onboarding (Direct Navidrome vs. Discovery Companion), kept Early Public / Beta framing on GitHub, and updated TestFlight receipt diagnostics.
+
 ### Documentation
 
-- Added Beta status badge and wording to `README.md`.
+- Added Early Public / Beta status badge and evergreen release links to `README.md`.
 
 ## [0.2.4] - 2026-12-02
 

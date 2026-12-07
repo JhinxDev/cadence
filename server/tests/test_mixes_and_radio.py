@@ -244,3 +244,48 @@ def test_mix_detail_swr_cache_hit(test_client: TestClient, monkeypatch: pytest.M
     assert m2.status_code == 200
     assert m2.json() == m1.json()
     assert starred_calls == 1
+
+
+def test_home_mood_normalization_and_unknown_fallback(test_client: TestClient) -> None:
+    headers = _auth_headers(test_client)
+    lower_chill = test_client.get("/api/v1/home?mood=chill", headers=headers)
+    assert lower_chill.status_code == 200
+    assert lower_chill.json()["mood"] == "Chill"
+
+    unknown = test_client.get("/api/v1/home?mood=nonexistent-vibe", headers=headers)
+    assert unknown.status_code == 200
+    assert unknown.json()["mood"] == "All"
+
+
+def test_radio_next_expands_using_discovered_artists(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    headers = _auth_headers(test_client)
+    cat = test_client.app.state.catalog  # type: ignore[attr-defined]
+    queried_artists: list[str] = []
+    orig_top = cat.get_artist_top_tracks
+
+    async def tracked_top(artist_id_or_name: str, limit: int = 10, reason: str | None = None):  # type: ignore[no-untyped-def]
+        queried_artists.append(artist_id_or_name)
+        return await orig_top(artist_id_or_name, limit=limit, reason=reason)
+
+    monkeypatch.setattr(cat, "get_artist_top_tracks", tracked_top)
+
+    start = test_client.post(
+        "/api/v1/radio/start",
+        headers=headers,
+        json={"mode": "discover", "count": 5},
+    )
+    assert start.status_code == 200
+    sdata = start.json()
+    first_ids = {t["id"] for t in sdata["tracks"]}
+
+    nxt = test_client.post(
+        "/api/v1/radio/next",
+        headers=headers,
+        json={"session_id": sdata["session_id"], "count": 5},
+    )
+    assert nxt.status_code == 200
+    next_ids = {t["id"] for t in nxt.json()["tracks"]}
+    assert first_ids.isdisjoint(next_ids)
+    assert len(queried_artists) >= 1

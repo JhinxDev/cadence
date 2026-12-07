@@ -82,14 +82,27 @@ def _get_http_client(request: Request) -> httpx.AsyncClient | None:
     return getattr(request.app.state, "http_client", None)
 
 
-def _capabilities(settings: Settings) -> CapabilitiesResponse:
-    is_command = settings.cadence_provider.lower() == "command"
+def _capabilities(
+    settings: Settings, provider: AudioProvider | None = None
+) -> CapabilitiesResponse:
+    if provider is not None:
+        full_enabled = bool(getattr(provider, "supports_full_save", False))
+        provider_name = str(getattr(provider, "name", "preview"))
+    else:
+        full_enabled = settings.cadence_provider.strip().lower() == "command" and bool(
+            settings.cadence_provider_script.strip()
+        )
+        provider_name = "command" if full_enabled else "preview"
+
     return CapabilitiesResponse(
         service="cadence",
         version=__version__,
+        mode="companion",
+        provider=provider_name,
         discovery_enabled=True,
-        full_discovery_streaming=is_command,
-        save_to_library_enabled=is_command,
+        full_discovery_streaming=full_enabled,
+        save_to_library_enabled=full_enabled,
+        library_delete_enabled=settings.cadence_music_dir.exists(),
         lyrics_enabled=True,
         subsonic_proxy_enabled=True,
     )
@@ -121,7 +134,7 @@ def _get_settings(request: Request) -> Settings:
 
 @router.get("/capabilities", response_model=CapabilitiesResponse)
 async def get_capabilities(request: Request) -> CapabilitiesResponse:
-    return _capabilities(_get_settings(request))
+    return _capabilities(_get_settings(request), _get_provider(request))
 
 
 @router.post("/auth/login", response_model=LoginResponse)
@@ -144,7 +157,7 @@ async def login(
         token=token,
         username=payload.username,
         expires_at=expires_at,
-        capabilities=_capabilities(settings),
+        capabilities=_capabilities(settings, _get_provider(request)),
     )
 
 
@@ -425,6 +438,65 @@ def _stream_file_range(
     return iterator()
 
 
+def _parse_byte_range(range_header: str, size: int) -> tuple[int, int]:
+    """Parse an HTTP Range header ('bytes=...') against a file size, or raise 416."""
+    spec = range_header[6:].split(",")[0].strip()
+    if "-" not in spec:
+        raise HTTPException(
+            status_code=416,
+            detail="Requested range not satisfiable",
+            headers={"Content-Range": f"bytes */{size}"},
+        )
+    if size <= 0:
+        raise HTTPException(
+            status_code=416,
+            detail="Requested range not satisfiable",
+            headers={"Content-Range": "bytes */0"},
+        )
+    start_str, _, end_str = spec.partition("-")
+    start_str = start_str.strip()
+    end_str = end_str.strip()
+    if not start_str and not end_str:
+        raise HTTPException(
+            status_code=416,
+            detail="Requested range not satisfiable",
+            headers={"Content-Range": f"bytes */{size}"},
+        )
+    if not start_str:
+        # Suffix byte range: bytes=-N means the last N bytes
+        if not end_str.isdigit():
+            raise HTTPException(
+                status_code=416,
+                detail="Requested range not satisfiable",
+                headers={"Content-Range": f"bytes */{size}"},
+            )
+        suffix_len = int(end_str)
+        if suffix_len <= 0:
+            raise HTTPException(
+                status_code=416,
+                detail="Requested range not satisfiable",
+                headers={"Content-Range": f"bytes */{size}"},
+            )
+        return max(0, size - suffix_len), size - 1
+
+    if not start_str.isdigit() or (end_str and not end_str.isdigit()):
+        raise HTTPException(
+            status_code=416,
+            detail="Requested range not satisfiable",
+            headers={"Content-Range": f"bytes */{size}"},
+        )
+    start = int(start_str)
+    end = int(end_str) if end_str else size - 1
+    end = min(end, size - 1)
+    if start < 0 or start > end or start >= size:
+        raise HTTPException(
+            status_code=416,
+            detail="Requested range not satisfiable",
+            headers={"Content-Range": f"bytes */{size}"},
+        )
+    return start, end
+
+
 @router.get("/stream/{track_id}")
 async def stream_track(
     track_id: str,
@@ -455,18 +527,18 @@ async def stream_track(
             url, request.headers.get("range"), http_client=_get_http_client(request)
         )
 
-    resolved = await provider.resolve_stream(track)
+    try:
+        resolved = await provider.resolve_stream(track)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (FileNotFoundError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
     if resolved.file_path is not None and resolved.file_path.exists():
         size = resolved.file_path.stat().st_size
         range_header = request.headers.get("range")
-        if range_header and range_header.startswith("bytes="):
-            spec = range_header.removeprefix("bytes=").split(",")[0].strip()
-            start_str, _, end_str = spec.partition("-")
-            start = int(start_str) if start_str else 0
-            end = int(end_str) if end_str else size - 1
-            end = min(end, size - 1)
-            if start > end or start >= size:
-                raise HTTPException(status_code=416, detail="Requested range not satisfiable")
+        if range_header and range_header.lower().startswith("bytes="):
+            start, end = _parse_byte_range(range_header, size)
             headers = {
                 "Content-Range": f"bytes {start}-{end}/{size}",
                 "Accept-Ranges": "bytes",
@@ -477,6 +549,14 @@ async def stream_track(
                 status_code=206,
                 media_type=resolved.mime_type,
                 headers=headers,
+            )
+
+        if size == 0:
+            return Response(
+                content=b"",
+                status_code=200,
+                media_type=resolved.mime_type,
+                headers={"Accept-Ranges": "bytes", "Content-Length": "0"},
             )
 
         return StreamingResponse(
@@ -508,10 +588,21 @@ async def _proxy_upstream_stream(
     owns_client = http_client is None
     client = http_client or httpx.AsyncClient(timeout=30.0, follow_redirects=True)
     req = client.build_request("GET", url, headers=req_headers)
-    upstream = await client.send(req, stream=True)
+    try:
+        upstream = await client.send(req, stream=True)
+    except httpx.HTTPError as exc:
+        if owns_client:
+            await client.aclose()
+        raise HTTPException(status_code=502, detail="Upstream audio stream unavailable") from exc
 
+    has_content_encoding = "content-encoding" in {k.lower() for k in upstream.headers}
+    allowed = (
+        ("content-type", "content-range", "accept-ranges")
+        if has_content_encoding
+        else ("content-type", "content-length", "content-range", "accept-ranges")
+    )
     passthrough = {}
-    for hdr in ("content-type", "content-length", "content-range", "accept-ranges"):
+    for hdr in allowed:
         if hdr in upstream.headers:
             passthrough[hdr.title()] = upstream.headers[hdr]
 
@@ -557,14 +648,20 @@ async def get_artwork(
         {"id": art_id, "size": size},
     )
     shared_client = _get_http_client(request)
-    if shared_client is not None:
-        resp = await shared_client.get(url, timeout=10.0)
-    else:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(url)
-    if resp.status_code != 200:
+    try:
+        if shared_client is not None:
+            resp = await shared_client.get(url, timeout=10.0)
+        else:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(url)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502, detail="Unable to fetch artwork from Navidrome"
+        ) from exc
+
+    media_type = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+    if resp.status_code != 200 or not media_type.lower().startswith("image/"):
         raise HTTPException(status_code=404, detail="Artwork not found")
-    media_type = resp.headers.get("content-type", "image/jpeg")
     art_cache.put(cache_key, resp.content, media_type)
     return Response(
         content=resp.content,
@@ -604,17 +701,22 @@ async def save_track(
             detail="Full track saving requires a configured server audio provider.",
         )
 
-    saved = await save_discovery_track(
-        track=track,
-        username=session.username,
-        password=session.password,
-        db=db,
-        navidrome=navidrome,
-        provider=provider,
-        music_dir=settings.cadence_music_dir,
-        staging_dir=settings.stream_cache_dir,
-        star=payload.star,
-    )
+    try:
+        saved = await save_discovery_track(
+            track=track,
+            username=session.username,
+            password=session.password,
+            db=db,
+            navidrome=navidrome,
+            provider=provider,
+            music_dir=settings.cadence_music_dir,
+            staging_dir=settings.stream_cache_dir,
+            star=payload.star,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (RuntimeError, FileNotFoundError, OSError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     _get_engine(request).invalidate_user(session.username)
     return saved
 
@@ -716,7 +818,10 @@ async def sync_mixes_to_navidrome(
     request: Request,
     session: UserSession = Depends(require_session),
 ) -> dict[str, int]:
-    """Sync library-only portions of Cadence mixes so desktop clients (Feishin) see them too."""
+    """Sync library-only portions of Cadence mixes so desktop clients see them too."""
+    settings = _get_settings(request)
+    if not settings.cadence_sync_playlists:
+        return {"synced_playlists": 0}
     engine = _get_engine(request)
     navidrome = _get_navidrome(request)
     synced = 0

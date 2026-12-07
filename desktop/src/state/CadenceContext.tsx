@@ -267,6 +267,10 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   routeRef.current = route;
   const homeFeedRef = useRef(homeFeed);
   homeFeedRef.current = homeFeed;
+  const deletedTrackIdsRef = useRef(deletedTrackIds);
+  deletedTrackIdsRef.current = deletedTrackIds;
+  const starredTracksRef = useRef(starredTracks);
+  starredTracksRef.current = starredTracks;
   const starredOverridesRef = useRef(starredOverrides);
   starredOverridesRef.current = starredOverrides;
   const savedNavidromeMapRef = useRef(savedNavidromeMap);
@@ -281,6 +285,14 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   const playlistCacheRef = useRef<Record<string, Track[]>>({});
   const radioModeCacheRef = useRef<Record<string, Partial<Record<RadioMode, Track[]>>>>({});
   const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setActiveToast(message);
@@ -432,6 +444,19 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   appendMoreRadioRef.current = async () => {
     const acct = accountRef.current;
     if (!acct || acct.isDemo) return;
+    if (!capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+      try {
+        const more = await subsonicApi.fetchRandomSongs(acct, 12);
+        const filtered = more.filter((t) => !deletedTrackIdsRef.current.has(t.id));
+        if (filtered.length) {
+          queueRef.current.appendRadioTracks(filtered);
+          syncQueueState();
+        }
+      } catch {
+        // Ignore transient background fetch issues
+      }
+      return;
+    }
     const sessionId = queueRef.current.radioSessionId;
     const mode = queueRef.current.radioMode;
     try {
@@ -479,14 +504,49 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
           setHomeFeed(feed);
           setHomeFeedsByMood((prev) => ({ ...prev, [mood]: feed }));
         } else {
-          const [recent, newest] = await Promise.all([
+          const [recent, newest, randomSongs] = await Promise.all([
             subsonicApi.fetchAlbums(acct, "recent", 16),
             subsonicApi.fetchAlbums(acct, "newest", 16),
+            subsonicApi.fetchRandomSongs(acct, 12).catch(() => []),
           ]);
+          const artList = (albumsList: AlbumCard[]) =>
+            albumsList
+              .map((a) => a.artwork_url)
+              .filter((u): u is string => Boolean(u))
+              .slice(0, 4);
+          const directMixes: MixCard[] = [
+            {
+              id: "library-shuffle",
+              title: "Library Shuffle",
+              subtitle: "Random gems across your Navidrome collection",
+              accent_hex: "#7C5CFF",
+              track_count: Math.max(20, randomSongs.length),
+              artwork_urls: artList(recent),
+              badge: "LIBRARY RADIO",
+            },
+            {
+              id: "library-replay",
+              title: "Liked & Replay Mix",
+              subtitle: "Your starred favorites and heavy rotation",
+              accent_hex: "#FF3B5C",
+              track_count: 25,
+              artwork_urls: artList([...recent].reverse()),
+              badge: "YOUR LIBRARY",
+            },
+            {
+              id: "library-recent",
+              title: "Freshly Added",
+              subtitle: "Tracks from your newest Navidrome albums",
+              accent_hex: "#F59E0B",
+              track_count: 20,
+              artwork_urls: artList(newest),
+              badge: "RECENTLY ADDED",
+            },
+          ];
           const fallbackFeed: HomeFeed = {
-            mood,
+            mood: "All",
             moods: ["All"],
-            speed_dial: recent.slice(0, 9).map((a) => ({
+            speed_dial: recent.slice(0, 8).map((a) => ({
               id: a.id,
               kind: "album",
               title: a.title,
@@ -495,13 +555,14 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
               target_id: a.id,
               tracks: [],
             })),
-            quick_picks: [],
-            made_for_you: [],
+            quick_picks: randomSongs.slice(0, 10),
+            made_for_you: directMixes,
             listen_again: recent,
             recommended_artists: [],
             new_in_library: newest,
           };
           setHomeFeed(fallbackFeed);
+          setHomeFeedsByMood({ All: fallbackFeed });
         }
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Unable to load home feed");
@@ -706,6 +767,11 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
           };
           setCapabilities(loginRes.capabilities);
           setAccount(acct);
+          setRoute({ view: "home" });
+          setSelectedMood("All");
+          setDeletedTrackIds(new Set());
+          setStarredOverrides({});
+          setSavedNavidromeMap({});
           localStorage.setItem(STORAGE_KEYS.account, JSON.stringify(acct));
           await Promise.all([
             loadHome(acct, loginRes.capabilities, "All", true),
@@ -724,6 +790,11 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         await subsonicApi.pingSubsonic(subAcct);
         setCapabilities(STANDALONE_CAPABILITIES);
         setAccount(subAcct);
+        setRoute({ view: "home" });
+        setSelectedMood("All");
+        setDeletedTrackIds(new Set());
+        setStarredOverrides({});
+        setSavedNavidromeMap({});
         localStorage.setItem(STORAGE_KEYS.account, JSON.stringify(subAcct));
         await Promise.all([loadHome(subAcct, STANDALONE_CAPABILITIES, "All", true), loadLibrary(subAcct)]);
       } catch (err) {
@@ -745,16 +816,25 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     };
     const demoCaps: ServerCapabilities = {
       service: "cadence",
-      version: "0.2.4",
+      version: "demo",
       discovery_enabled: true,
       full_discovery_streaming: true,
       save_to_library_enabled: true,
       lyrics_enabled: true,
       subsonic_proxy_enabled: true,
+      mode: "demo",
+      library_delete_enabled: true,
     };
+    setAuthError(null);
+    setRoute({ view: "home" });
+    setSelectedMood("All");
+    setStarredOverrides({});
+    setSavedNavidromeMap({});
+    setDeletedTrackIds(new Set());
     setAccount(demoAcct);
     setCapabilities(demoCaps);
     setHomeFeed(DEMO_HOME_FEED);
+    setHomeFeedsByMood({ All: DEMO_HOME_FEED });
     setPlaylists(DEMO_PLAYLISTS);
     setAlbums(DEMO_ALBUMS);
     setArtists(DEMO_ARTISTS);
@@ -775,7 +855,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(() => {
-    audioEngineRef.current?.pause();
+    audioEngineRef.current?.reset();
     localStorage.removeItem(STORAGE_KEYS.account);
     localStorage.removeItem(STORAGE_KEYS.content);
     localStorage.removeItem(STORAGE_KEYS.session);
@@ -786,6 +866,12 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     queueRef.current.load({ tracks: [] });
     setQueueSnapshot(queueRef.current.snapshot());
     setAccount(null);
+    setCapabilities(STANDALONE_CAPABILITIES);
+    setRoute({ view: "home" });
+    setSelectedMood("All");
+    setIsDrawerOpen(false);
+    setIsSettingsOpen(false);
+    setAuthError(null);
     setHomeFeed(null);
     setHomeFeedsByMood({});
     setPlaylists([]);
@@ -815,12 +901,39 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
       const targetMode = mode ?? settingsRef.current.preferredRadioMode;
       const acct = accountRef.current;
       if (!acct) return;
-      if (acct.isDemo || !capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+      if (acct.isDemo) {
         playTracks([track, ...DEMO_DISCOVERY_TRACKS], 0, {
           radioSessionId: "demo-radio",
           radioMode: targetMode,
           contextTitle: contextTitle ?? `${track.title} Mix`,
         });
+        return;
+      }
+
+      if (!capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+        playTracks([track], 0, {
+          radioSessionId: "subsonic-radio",
+          radioMode: targetMode,
+          contextTitle: contextTitle ?? `${track.title} Mix`,
+        });
+        try {
+          const seedId = track.navidrome_id ?? track.id;
+          let similar = await subsonicApi.fetchSimilarSongs(acct, seedId, 18);
+          if (similar.length < 8) {
+            const extra = await subsonicApi.fetchRandomSongs(acct, 18, track.genre ?? undefined);
+            const seen = new Set([track.id, ...similar.map((t) => t.id)]);
+            similar = [...similar, ...extra.filter((t) => !seen.has(t.id))];
+          }
+          const upcoming = similar.filter(
+            (t) => t.id !== track.id && !deletedTrackIdsRef.current.has(t.id)
+          );
+          if (upcoming.length) {
+            queueRef.current.attachRadio("subsonic-radio", targetMode, upcoming);
+            syncQueueState();
+          }
+        } catch {
+          // Keep playing the seed track cleanly
+        }
         return;
       }
 
@@ -858,12 +971,35 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
       const targetMode = mode ?? settingsRef.current.preferredRadioMode;
       const acct = accountRef.current;
       if (!acct) return;
-      if (acct.isDemo || !capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+      if (acct.isDemo) {
         playTracks([...DEMO_DISCOVERY_TRACKS, ...DEMO_LIBRARY_TRACKS], 0, {
           radioSessionId: "demo-artist-radio",
           radioMode: targetMode,
           contextTitle: `${artistName} Mix`,
         });
+        return;
+      }
+      if (!capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+        try {
+          const searchRes = await subsonicApi.searchSubsonic(acct, artistName);
+          const artistTracks = searchRes.library_tracks.filter(
+            (t) => !deletedTrackIdsRef.current.has(t.id)
+          );
+          const tracks = artistTracks.length
+            ? artistTracks
+            : await subsonicApi.fetchRandomSongs(acct, 20);
+          if (!tracks.length) {
+            showToast(`No library tracks found for ${artistName}`);
+            return;
+          }
+          playTracks(tracks, 0, {
+            radioSessionId: "subsonic-artist-radio",
+            radioMode: targetMode,
+            contextTitle: `${artistName} Mix`,
+          });
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : "Failed starting artist mix");
+        }
         return;
       }
       try {
@@ -898,12 +1034,31 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
       const acct = accountRef.current;
       if (!acct) return;
       const targetMode = settingsRef.current.preferredRadioMode;
-      if (acct.isDemo || !capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+      if (acct.isDemo) {
         playTracks([...DEMO_LIBRARY_TRACKS, ...DEMO_DISCOVERY_TRACKS], 0, {
           radioSessionId: "demo-radio",
           radioMode: targetMode,
           contextTitle: mood === "All" ? "Personal Radio" : `${mood} Radio`,
         });
+        return;
+      }
+      if (!capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+        try {
+          const randomSongs = await subsonicApi.fetchRandomSongs(acct, 24);
+          const pool = randomSongs.length ? randomSongs : starredTracksRef.current;
+          const filtered = pool.filter((t) => !deletedTrackIdsRef.current.has(t.id));
+          if (!filtered.length) {
+            showToast("No playable tracks found in your Navidrome library yet");
+            return;
+          }
+          playTracks(filtered, 0, {
+            radioSessionId: "subsonic-radio",
+            radioMode: targetMode,
+            contextTitle: "Library Radio",
+          });
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : "Unable to start library radio");
+        }
         return;
       }
       try {
@@ -985,6 +1140,27 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      if (!capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+        setIsSwitchingRadioMode(true);
+        try {
+          const randoms = await subsonicApi.fetchRandomSongs(acct, 18);
+          const pool =
+            mode === "familiar" && starredTracksRef.current.length > 0
+              ? [...starredTracksRef.current, ...randoms]
+              : randoms;
+          queueRef.current.replaceUpcoming(
+            pool.filter((t) => !deletedTrackIdsRef.current.has(t.id)),
+            mode
+          );
+          syncQueueState();
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : "Failed refreshing library queue");
+        } finally {
+          setIsSwitchingRadioMode(false);
+        }
+        return;
+      }
+
       setIsSwitchingRadioMode(true);
       try {
         if (sessionId) {
@@ -1028,6 +1204,10 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     async (track: Track, star = false) => {
       const acct = accountRef.current;
       if (!acct || savingTrackIds.has(track.id)) return;
+      if (!acct.isDemo && (!capabilitiesRef.current.save_to_library_enabled || !acct.bearerToken)) {
+        showToast("Saving discovery tracks requires Cadence Companion in command mode");
+        return;
+      }
       setSavingTrackIds((prev) => new Set(prev).add(track.id));
       try {
         if (acct.isDemo) {
@@ -1121,6 +1301,20 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
           syncQueueState();
           showToast(err instanceof Error ? err.message : "Failed updating like status");
         }
+      } else {
+        const navId =
+          track.navidrome_id ??
+          savedNavidromeMapRef.current[track.id] ??
+          (track.in_library ? track.id : null);
+        if (!navId) return;
+        try {
+          await subsonicApi.starTrackSubsonic(acct, navId, newStar);
+        } catch (err) {
+          setStarredOverrides((prev) => ({ ...prev, [track.id]: previousStar }));
+          queueRef.current.setStarred(track.id, previousStar);
+          syncQueueState();
+          showToast(err instanceof Error ? err.message : "Failed updating like status");
+        }
       }
     },
     [showToast, syncQueueState, withAuthRetry]
@@ -1190,11 +1384,24 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
       setTrackPendingDeletion(null);
       const acct = accountRef.current;
       if (!acct) return;
+      const canDelete =
+        acct.isDemo ||
+        Boolean(
+          acct.bearerToken &&
+            (capabilitiesRef.current.library_delete_enabled ??
+              capabilitiesRef.current.save_to_library_enabled)
+        );
+      if (!canDelete) {
+        showToast("Deleting files from Navidrome requires Cadence Companion");
+        return;
+      }
       const idsToHide = new Set([track.id]);
 
       if (!acct.isDemo) {
         try {
-          const res = await cadenceApi.deleteTrack(acct, track.id);
+          const res = await withAuthRetry(acct, (active) =>
+            cadenceApi.deleteTrack(active, track.id)
+          );
           idsToHide.add(res.track_id);
         } catch (err) {
           showToast(err instanceof Error ? err.message : "Delete failed");
@@ -1210,7 +1417,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         const replacement = queueRef.current.currentTrack;
         if (!replacement) {
           audioEngineRef.current?.pause();
-        } else if (playerStatus.isPlaying) {
+        } else if (playerStatusRef.current.isPlaying) {
           void audioEngineRef.current?.playTrack(replacement);
         }
       }
@@ -1232,7 +1439,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         void refreshAll(true);
       }
     },
-    [playerStatus.isPlaying, refreshAll, refreshOfflineCache, showToast, syncQueueState]
+    [refreshAll, refreshOfflineCache, showToast, syncQueueState, withAuthRetry]
   );
 
   const removeTrackFromPlaylist = useCallback(
@@ -1273,13 +1480,30 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
       const key = `${mixId}|${mood}`;
       const acct = accountRef.current;
       if (!acct) return mixCacheRef.current[key] ?? [];
-      if (acct.isDemo || !capabilitiesRef.current.discovery_enabled) {
+      if (acct.isDemo) {
         const list =
           mixId === "discover-mix" || mixId === "new-releases"
             ? DEMO_DISCOVERY_TRACKS
             : mixId === "replay-mix"
               ? DEMO_LIBRARY_TRACKS
               : [...DEMO_LIBRARY_TRACKS, ...DEMO_DISCOVERY_TRACKS];
+        mixCacheRef.current[key] = list;
+        return list.filter((t) => !deletedTrackIds.has(t.id));
+      }
+      if (!capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+        let list: Track[] = [];
+        if (mixId === "library-replay") {
+          const starred = await subsonicApi.fetchStarredTracks(acct).catch(() => []);
+          list = starred.length ? starred : await subsonicApi.fetchRandomSongs(acct, 25);
+        } else if (mixId === "library-recent") {
+          const newestAlbums = await subsonicApi.fetchAlbums(acct, "newest", 4);
+          const albumLists = await Promise.all(
+            newestAlbums.map((alb) => subsonicApi.fetchAlbumTracks(acct, alb.id).catch(() => []))
+          );
+          list = albumLists.flat().slice(0, 30);
+        } else {
+          list = await subsonicApi.fetchRandomSongs(acct, 25);
+        }
         mixCacheRef.current[key] = list;
         return list.filter((t) => !deletedTrackIds.has(t.id));
       }
@@ -1326,12 +1550,14 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     const acct = accountRef.current;
     if (!acct) return null;
     if (acct.isDemo) return DEMO_LYRICS;
-    if (!capabilitiesRef.current.lyrics_enabled || !acct.bearerToken) return null;
-    try {
-      return await cadenceApi.fetchLyrics(acct, track);
-    } catch {
-      return null;
+    if (capabilitiesRef.current.lyrics_enabled && acct.bearerToken) {
+      try {
+        return await cadenceApi.fetchLyrics(acct, track);
+      } catch {
+        return null;
+      }
     }
+    return await subsonicApi.fetchSubsonicLyrics(acct, track);
   }, []);
 
   const getCachedMixTracks = useCallback(

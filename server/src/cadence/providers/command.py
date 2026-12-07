@@ -2,12 +2,15 @@
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 from cadence.models import TrackDTO
 from cadence.providers.base import ResolvedAudio
 from cadence.providers.cache import enforce_cache_limit, touch_cache_file
 from cadence.providers.preview import PreviewAudioProvider
+
+_UNSAFE_ID_CHARS = re.compile(r"[^a-zA-Z0-9_-]")
 
 
 class CommandAudioProvider:
@@ -30,14 +33,19 @@ class CommandAudioProvider:
         self._prefetch_sem = asyncio.Semaphore(3)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def _safe_stem(ext_id: str) -> str:
+        cleaned = _UNSAFE_ID_CHARS.sub("_", ext_id).strip(".")
+        return cleaned or "track"
+
     def is_cached(self, ext_id: str) -> bool:
         return self._cached_candidate(ext_id) is not None
 
     def _cached_candidate(self, ext_id: str) -> Path | None:
-        safe = ext_id.replace(":", "_")
+        safe = self._safe_stem(ext_id)
         for ext in ("m4a", "flac", "mp3", "opus", "ogg"):
             cand = self.cache_dir / f"{safe}.{ext}"
-            if cand.exists() and cand.stat().st_size > 4096:
+            if cand.exists() and cand.is_file() and cand.stat().st_size > 4096:
                 return cand
         return None
 
@@ -64,14 +72,21 @@ class CommandAudioProvider:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(payload), timeout=90.0)
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(payload), timeout=90.0)
+        except BaseException:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            raise
+
         if proc.returncode != 0:
             err = stderr.decode("utf-8", errors="replace").strip()
             raise RuntimeError(f"Provider hook exited {proc.returncode}: {err}")
 
         data = json.loads(stdout.decode("utf-8"))
         file_path = Path(data["file_path"])
-        if not file_path.exists() or file_path.stat().st_size == 0:
+        if not file_path.exists() or not file_path.is_file() or file_path.stat().st_size == 0:
             raise RuntimeError(f"Provider returned missing audio file: {file_path}")
 
         return ResolvedAudio(
@@ -82,7 +97,7 @@ class CommandAudioProvider:
         )
 
     async def _resolve_uncached(self, track: TrackDTO) -> ResolvedAudio:
-        safe = track.id.replace(":", "_")
+        safe = self._safe_stem(track.id)
         try:
             resolved = await self._invoke("resolve", track, self.cache_dir / safe)
             enforce_cache_limit(self.cache_dir, self.max_cache_mb)
@@ -109,16 +124,20 @@ class CommandAudioProvider:
             )
 
         existing = self._inflight.get(track.id)
-        if existing is not None:
+        if existing is not None and not existing.done():
             return await asyncio.shield(existing)
 
         task = asyncio.create_task(self._resolve_uncached(track))
         self._inflight[track.id] = task
-        try:
-            return await asyncio.shield(task)
-        finally:
-            if self._inflight.get(track.id) is task and task.done():
-                self._inflight.pop(track.id, None)
+
+        def _cleanup(done_task: asyncio.Task[ResolvedAudio], tid: str = track.id) -> None:
+            if self._inflight.get(tid) is done_task:
+                self._inflight.pop(tid, None)
+            if not done_task.cancelled():
+                _ = done_task.exception()
+
+        task.add_done_callback(_cleanup)
+        return await asyncio.shield(task)
 
     def schedule_prefetch(self, tracks: list[TrackDTO], limit: int = 3) -> int:
         queued = 0
@@ -176,5 +195,5 @@ class CommandAudioProvider:
                 source_label="cache",
             )
 
-        safe = track.id.replace(":", "_")
+        safe = self._safe_stem(track.id)
         return await self._invoke("acquire", track, target_dir / safe)

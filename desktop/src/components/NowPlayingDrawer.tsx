@@ -1,6 +1,7 @@
 import { PlusCircle, Radio, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import * as cadenceApi from "../api/cadenceClient";
+import * as subsonicApi from "../api/subsonicClient";
 import { DEMO_DISCOVERY_TRACKS } from "../api/demoCatalog";
 import { useCadence } from "../state/CadenceContext";
 import type { LyricsResponse, RadioMode, Track } from "../types/cadence";
@@ -42,6 +43,10 @@ export function NowPlayingDrawer() {
   const currentTrack = queueSnapshot.tracks[queueSnapshot.currentIndex] ?? null;
   const upcoming = queueSnapshot.tracks.slice(queueSnapshot.currentIndex + 1);
   const currentInLibrary = currentTrack ? isTrackInLibrary(currentTrack) : true;
+  const hasCompanionDiscovery = Boolean(capabilities.discovery_enabled || account?.isDemo);
+  const canSaveCurrent = Boolean(
+    currentTrack && !currentInLibrary && (capabilities.save_to_library_enabled || account?.isDemo)
+  );
 
   useEffect(() => {
     if (!currentTrack || !isDrawerOpen) return;
@@ -61,12 +66,14 @@ export function NowPlayingDrawer() {
     const cachedDiscover = getCachedRadioTracks("discover");
     setRelated(cachedDiscover ? cachedDiscover.slice(0, 10) : []);
 
-    if (
+    if (account?.isDemo) {
+      setRelated(DEMO_DISCOVERY_TRACKS);
+    } else if (
       tab === "related" &&
       !cachedDiscover?.length &&
       account &&
-      !account.isDemo &&
-      capabilities.discovery_enabled
+      capabilities.discovery_enabled &&
+      account.bearerToken
     ) {
       void cadenceApi
         .startRadio(account, { seedTrack: currentTrack, mode: "discover", count: 10 })
@@ -74,8 +81,13 @@ export function NowPlayingDrawer() {
           if (active) setRelated(batch.tracks.slice(0, 10));
         })
         .catch(() => {});
-    } else if (account?.isDemo) {
-      setRelated(DEMO_DISCOVERY_TRACKS);
+    } else if (tab === "related" && account && !capabilities.discovery_enabled) {
+      void subsonicApi
+        .fetchSimilarSongs(account, currentTrack.navidrome_id ?? currentTrack.id, 10)
+        .then((list) => {
+          if (active) setRelated(list);
+        })
+        .catch(() => {});
     }
 
     return () => {
@@ -103,7 +115,13 @@ export function NowPlayingDrawer() {
 
   useEffect(() => {
     if (tab === "lyrics" && activeLineIdx >= 0) {
-      activeLyricRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      const reduced =
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      activeLyricRef.current?.scrollIntoView({
+        behavior: reduced ? "auto" : "smooth",
+        block: "center",
+      });
     }
   }, [tab, activeLineIdx]);
 
@@ -121,6 +139,7 @@ export function NowPlayingDrawer() {
         className={`now-playing-drawer${isDrawerOpen ? "" : " closed"}`}
         aria-label="Queue, lyrics, and radio panel"
         aria-hidden={!isDrawerOpen}
+        inert={!isDrawerOpen ? true : undefined}
       >
         <div className="drawer-header">
           <span className="kicker">
@@ -136,7 +155,7 @@ export function NowPlayingDrawer() {
           </button>
         </div>
 
-        {currentTrack && (
+        {currentTrack ? (
           <div className="drawer-hero">
             <Artwork src={currentTrack.artwork_url} alt={currentTrack.title} size={68} radius={12} />
             <div style={{ minWidth: 0, flex: 1 }}>
@@ -146,7 +165,7 @@ export function NowPlayingDrawer() {
               <div style={{ fontSize: 13, color: "var(--ink-secondary)", marginTop: 2 }}>
                 {currentTrack.artist}
               </div>
-              {!currentInLibrary && capabilities.save_to_library_enabled && (
+              {canSaveCurrent && currentTrack && (
                 <button
                   type="button"
                   className="btn-glass"
@@ -158,6 +177,13 @@ export function NowPlayingDrawer() {
                 </button>
               )}
             </div>
+          </div>
+        ) : (
+          <div className="empty-state-card" style={{ padding: "14px 16px" }}>
+            <div style={{ fontSize: 14, fontWeight: 650 }}>Nothing playing yet</div>
+            <p className="empty-state-copy" style={{ fontSize: 12.5 }}>
+              Start any mix, album, or song to inspect Up Next, lyrics, and related tracks here.
+            </p>
           </div>
         )}
 
@@ -194,19 +220,26 @@ export function NowPlayingDrawer() {
         <div className="drawer-body cadence-scroll">
           {tab === "up_next" && (
             <>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", paddingBottom: 4 }}>
-                {RADIO_MODES.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    disabled={isSwitchingRadioMode}
-                    className={`chip discovery${queueSnapshot.radioMode === m.id ? " active" : ""}`}
-                    onClick={() => void switchRadioMode(m.id)}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
+              {hasCompanionDiscovery ? (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", paddingBottom: 4 }}>
+                  {RADIO_MODES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={isSwitchingRadioMode}
+                      className={`chip discovery${queueSnapshot.radioMode === m.id ? " active" : ""}`}
+                      onClick={() => void switchRadioMode(m.id)}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="mode-inline-note">
+                  <span className="mode-dot direct" aria-hidden="true" />
+                  Direct Navidrome Queue
+                </div>
+              )}
 
               {upcoming.length === 0 ? (
                 <div style={{ padding: 12, color: "var(--ink-secondary)", fontSize: 13 }}>
@@ -219,7 +252,7 @@ export function NowPlayingDrawer() {
                       onClick={() => void playTrackAndStartRadio(currentTrack)}
                     >
                       <Radio size={14} />
-                      Start Infinite Mix
+                      {hasCompanionDiscovery ? "Start Infinite Mix" : "Start Library Mix"}
                     </button>
                   )}
                 </div>
@@ -240,9 +273,16 @@ export function NowPlayingDrawer() {
           {tab === "lyrics" && (
             <>
               {!lyrics || (!lyrics.lines.length && !lyrics.plain_text) ? (
-                <p style={{ color: "var(--ink-secondary)", fontSize: 13, padding: 8 }}>
-                  No lyrics available for {currentTrack?.title ?? "this track"}.
-                </p>
+                <div style={{ padding: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+                  <p style={{ color: "var(--ink-secondary)", fontSize: 13, margin: 0, lineHeight: 1.5 }}>
+                    No lyrics available for {currentTrack?.title ?? "this track"}.
+                  </p>
+                  {!capabilities.lyrics_enabled && !account?.isDemo && (
+                    <p style={{ color: "var(--ink-muted)", fontSize: 12, margin: 0, lineHeight: 1.45 }}>
+                      Direct Navidrome displays embedded or server-provided lyrics. Connect the optional Cadence Companion server for LRCLIB synced lyrics.
+                    </p>
+                  )}
+                </div>
               ) : lyrics.lines.length ? (
                 lyrics.lines.map((line, i) => (
                   <button
@@ -285,20 +325,35 @@ export function NowPlayingDrawer() {
                   type="button"
                   className="btn-glass"
                   style={{ justifyContent: "center" }}
-                  onClick={() => void playTrackAndStartRadio(currentTrack, "discover")}
+                  onClick={() =>
+                    void playTrackAndStartRadio(
+                      currentTrack,
+                      hasCompanionDiscovery ? "discover" : "familiar"
+                    )
+                  }
                 >
                   <Radio size={15} />
-                  Start Discover Mix from {currentTrack.title}
+                  {hasCompanionDiscovery
+                    ? `Start Discover Mix from ${currentTrack.title}`
+                    : `Start Library Mix from ${currentTrack.title}`}
                 </button>
               )}
-              {related.map((rel) => (
-                <TrackRow
-                  key={rel.id}
-                  track={rel}
-                  onPlay={() => void playTrackAndStartRadio(rel)}
-                  onStartRadio={() => void playTrackAndStartRadio(rel)}
-                />
-              ))}
+              {related.length === 0 ? (
+                <p style={{ color: "var(--ink-secondary)", fontSize: 13, padding: 8, lineHeight: 1.5 }}>
+                  {currentTrack
+                    ? "No related tracks found for this song yet."
+                    : "Start playing a track to see related songs."}
+                </p>
+              ) : (
+                related.map((rel) => (
+                  <TrackRow
+                    key={rel.id}
+                    track={rel}
+                    onPlay={() => void playTrackAndStartRadio(rel)}
+                    onStartRadio={() => void playTrackAndStartRadio(rel)}
+                  />
+                ))
+              )}
             </>
           )}
         </div>

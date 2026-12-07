@@ -1,3 +1,17 @@
+# Cadence Discovery Companion - Docker Compose
+#
+# Quick start:
+#   1. Copy .env.example to .env and generate CADENCE_SECRET_KEY (openssl rand -hex 32).
+#   2. Point NAVIDROME_URL at your Navidrome instance (see network note below).
+#   3. Run: docker compose up -d --build
+#   4. Verify: curl http://127.0.0.1:4545/health
+#
+# Connecting to an existing Navidrome container:
+#   - Option A (LAN / host port): Leave default networking and set NAVIDROME_URL in .env
+#     to your server's LAN IP or host URL (for example http://192.168.1.50:4533).
+#   - Option B (Shared Docker network): Keep NAVIDROME_URL=http://navidrome:4533,
+#     uncomment the external "networks" blocks below, and match your Navidrome network name.
+
 services:
   cadence:
     build:
@@ -5,22 +19,44 @@ services:
       dockerfile: Dockerfile
     container_name: cadence
     restart: unless-stopped
+    # Reads CADENCE_SECRET_KEY, NAVIDROME_URL, CADENCE_PROVIDER, etc. from .env
     env_file:
       - .env
     environment:
-      TZ: America/Toronto
+      TZ: ${TZ:-UTC}
+      # Reachable URL of your Navidrome server from inside this container
       NAVIDROME_URL: ${NAVIDROME_URL:-http://navidrome:4533}
+      # Persistent SQLite database and artwork/stream caches live under /data
       CADENCE_DATA_DIR: /data
+      # Must match Navidrome's music mount when saving or deleting library tracks
       CADENCE_MUSIC_DIR: /music
+      # Safe public default: "preview" streams 30s catalog previews from open APIs.
+      # Optional: set "command" + CADENCE_PROVIDER_SCRIPT for a self-hosted resolver hook.
       CADENCE_PROVIDER: ${CADENCE_PROVIDER:-preview}
     volumes:
       - ./server/data:/data
+      # Mount as :ro if you only use preview mode and never save/delete library files
       - ${HOST_MUSIC_DIR:-./music}:/music
     ports:
       - "4545:4545"
+    # Healthcheck verifies the FastAPI companion is responding on /health
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4545/health', timeout=3)"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:4545/health', timeout=3).status == 200 else 1)",
+        ]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 10s
+    # Uncomment to attach Cadence to an existing Navidrome Docker network:
+    # networks:
+    #   - navidrome_net
+
+# networks:
+#   navidrome_net:
+#     external: true
+#     name: navidrome_default

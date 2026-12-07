@@ -1,21 +1,69 @@
 # Cadence Setup & Self-Hosting Guide
 
-This guide walks through deploying the **Cadence Discovery Companion**, exposing it securely over HTTPS, and building/distributing the **Cadence iOS app** for personal TestFlight use or Xcode sideloading.
+Cadence supports two ways to connect to your music: **Direct Navidrome Mode** (zero extra server setup) and **Discovery Companion Mode** (a lightweight Docker sidecar adding mixes, infinite radio, live search suggestions, LRCLIB synced lyrics, and stream-then-save discovery).
 
 ---
 
-## 1. Prerequisites
+## 1. Choose Your Setup Path
 
-- **Navidrome** (or any OpenSubsonic 1.16.1+ compatible server) running and reachable over HTTP/HTTPS.
-- **Docker** and **Docker Compose** on the host running the companion service.
-- **HTTPS domain or tunnel** (iOS App Transport Security requires HTTPS for remote playback outside local HTTP development).
-- **Optional (iOS builds):** A Mac with Xcode 16+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen), or a GitHub fork with an Apple Developer membership for automated GitHub Actions TestFlight builds.
+| Path | What You Run | Best For |
+| --- | --- | --- |
+| **Path A: Direct Navidrome** | Just your existing Navidrome / OpenSubsonic server + Cadence app | Listening to your personal library on iPhone, CarPlay, and Windows in 30 seconds |
+| **Path B: Discovery Companion** | Navidrome + `server/` Docker container + Cadence app | Full YouTube Music experience (vibe mixes, multi-mode radio, synced lyrics, discovery) |
 
 ---
 
-## 2. Deploy the Discovery Companion
+## 2. Path A: Direct Navidrome Quick Start
 
-Clone the repository and create your environment file:
+1. Confirm your Navidrome (or OpenSubsonic 1.16.1+ server) is reachable over HTTPS (recommended for mobile/remote use) or local HTTP.
+2. Open **Cadence** on Windows or iOS.
+3. Type your Navidrome URL (for example `https://music.example.com`), username, and password.
+4. Cadence probes `/api/v1/capabilities` first, falls back cleanly to OpenSubsonic `ping.view`, and connects directly to your library.
+
+Without the companion container, you still get full access to Playlists, Albums, Artists, Liked Songs, Listen Again, Recently Added, offline audio caching, equal-power crossfade, Windows SMTC / Mini-Player, and Library-first Apple CarPlay.
+
+---
+
+## 3. Windows Desktop Setup (`desktop/`)
+
+### Install from Release
+
+Download the latest `Cadence_x.y.z_x64-setup.exe` NSIS installer (and verify against `SHA256SUMS.txt`) from GitHub Releases. The installer targets the current user (`WebView2` runtime is built into Windows 10/11).
+
+### Build Locally from Source
+
+Prerequisites: **Node.js 22+**, **Rust stable toolchain**, and **Visual Studio C++ Build Tools** (plus Windows WebView2 runtime).
+
+```powershell
+cd desktop
+npm ci
+npm test
+npm run typecheck
+npm run build
+cd src-tauri
+cargo check
+cd ..
+npm run tauri build
+```
+
+The NSIS installer is written to `desktop/src-tauri/target/release/bundle/nsis/`.
+
+Key desktop features:
+- **Floating Mini-Player (`376x126`):** Pop out from the player dock or Windows System Tray menu, with always-on-top pinning, scrub bar, Like, Save (`+`), and mute/volume controls.
+- **Windows Offline Cache:** Downloads tracks locally and serves them through the `cadence-cache` HTTP `206` byte-range custom protocol for instant seeking.
+- **Media Keys & System Tray:** Integrates with Windows System Media Transport Controls (SMTC) and optional close-to-tray persistence.
+
+---
+
+## 4. Path B: Deploy the Discovery Companion (`server/`)
+
+### Prerequisites
+
+- **Navidrome** (or OpenSubsonic 1.16.1+ compatible server) reachable from Docker.
+- **Docker** and **Docker Compose**.
+- **HTTPS domain or tunnel** (required by iOS App Transport Security for remote connections).
+
+### Configure and Launch
 
 ```bash
 git clone https://github.com/JhinxDev/cadence.git
@@ -23,35 +71,38 @@ cd cadence
 cp .env.example .env
 ```
 
-Generate a random signing key and edit `.env`:
+Generate a random 64-character signing secret:
 
 ```bash
 openssl rand -hex 32
 ```
 
+Set your values in `.env`:
+
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
 | `NAVIDROME_URL` | Yes | `http://navidrome:4533` | URL Navidrome is reachable at from inside the `cadence` container |
-| `CADENCE_SECRET_KEY` | Yes | (change me) | Secret used to sign short-lived bearer sessions and seal Navidrome credentials |
-| `CADENCE_PROVIDER` | No | `preview` | `preview` serves clean 30s catalog previews; `command` calls `CADENCE_PROVIDER_SCRIPT` |
+| `CADENCE_SECRET_KEY` | Yes | (change me) | Secret used to sign bearer JWT sessions and seal Navidrome credentials |
+| `CADENCE_PROVIDER` | No | `preview` | `preview` serves legal 30s catalog previews; `command` calls `CADENCE_PROVIDER_SCRIPT` |
 | `CADENCE_PROVIDER_SCRIPT` | If `command` | empty | Executable path inside container implementing the JSON stdin/stdout provider contract |
-| `CADENCE_DATA_DIR` | No | `/data` | SQLite cache database (`cadence.db`) and stream cache location |
-| `CADENCE_MUSIC_DIR` | No | `/music` | Music library mount target used when saving discovery tracks to Navidrome |
-| `CADENCE_CACHE_MAX_MB` | No | `2048` | LRU disk cap in MB for cached resolved streams |
+| `CADENCE_DATA_DIR` | No | `/data` | SQLite cache database (`cadence.db`) and stream cache directory |
+| `CADENCE_MUSIC_DIR` | No | `/music` | Music library mount target used when saving or deleting tracks in Navidrome |
+| `CADENCE_CACHE_MAX_MB` | No | `2048` | LRU disk cap in MB for cached discovery streams |
 | `CADENCE_SYNC_PLAYLISTS` | No | `true` | Enables syncing mix subsets back to Navidrome playlists |
 
-If Navidrome runs in another Docker Compose stack on the same host, attach `docker-compose.yml` to that external Docker network (or point `NAVIDROME_URL` at your LAN/container host address):
+If Navidrome runs in a separate Docker Compose stack on the same host, attach `docker-compose.yml` to that external Docker network (or point `NAVIDROME_URL` at your LAN/container host address), then start the service:
 
 ```bash
 docker compose up -d --build
 curl -fsS http://localhost:4545/health
+curl -fsS http://localhost:4545/api/v1/capabilities
 ```
 
-Confirm `"navidrome_reachable": true` in the JSON output before continuing.
+Confirm `"navidrome_reachable": true` in `/health` before connecting clients.
 
 ### Tip: Organize Playlists for Vibe Chips
 
-Navidrome libraries without ID3 `genre` or `bpm` tags still get full vibe filtering in Cadence when playlists include clear mood words in their names:
+Navidrome libraries without ID3 `genre` or `bpm` tags still get full vibe filtering in Cadence when playlists include mood keywords in their names:
 
 - **Chill / Late Night:** playlists whose names include `Chill`, `Late Night`, `Soft`, `Jazz`, or `Acoustic`
 - **Energize / Workout:** playlists whose names include `Energize`, `Club`, `Pop`, `Heavy`, `Fast`, or `Workout`
@@ -62,16 +113,16 @@ Users can toggle which vibe chips appear on Home and Mixes under **Settings -> H
 
 ---
 
-## 3. Expose Over HTTPS
+## 5. Expose Over HTTPS
 
-iOS requires HTTPS for remote streaming. Point your reverse proxy or tunnel to port `4545` on the host running Cadence:
+iOS requires HTTPS for remote playback outside local HTTP development. Point your reverse proxy or tunnel to port `4545` on the host running the companion (or port `4533` for Direct Navidrome).
 
 ### Option A: Nginx Proxy Manager / Caddy / Nginx
 
 Forward `https://cadence.example.com` to `http://<host-ip>:4545` with:
 - SSL/TLS certificate (Let's Encrypt) with **Force SSL** and **HTTP/2** enabled
-- **WebSockets Support** enabled (helpful for future live updates)
-- Preserve HTTP `Range` headers (`Accept-Ranges: bytes` / `206 Partial Content` for `AVPlayer` scrubbing)
+- **WebSockets Support** enabled
+- HTTP `Range` headers preserved (`Accept-Ranges: bytes` / `206 Partial Content` for `AVPlayer` and WebView2 scrubbing)
 
 ### Option B: Cloudflare Tunnel (Zero Open Router Ports)
 
@@ -79,11 +130,11 @@ Create a tunnel ingress hostname:
 - **Hostname:** `cadence.example.com`
 - **Service:** `http://<host-ip>:4545`
 
-If you use local split-horizon DNS (such as AdGuard Home or Pi-hole resolving `cadence.example.com` locally to your reverse proxy while public DNS points to Cloudflare), your iPhone uses your fast LAN at home and the encrypted tunnel away from home seamlessly.
+With local split-horizon DNS (such as AdGuard Home or Pi-hole resolving `cadence.example.com` locally to your reverse proxy while public DNS points to Cloudflare), your iPhone uses fast LAN at home and the encrypted tunnel away from home seamlessly.
 
 ---
 
-## 4. Custom `CADENCE_PROVIDER=command` Contract (Optional)
+## 6. Custom `CADENCE_PROVIDER=command` Contract (Optional)
 
 The repository ships with `CADENCE_PROVIDER=preview` enabled by default and zero third-party downloader code inside the project. Self-hosters who supply their own licensed external audio resolver can set `CADENCE_PROVIDER=command` and point `CADENCE_PROVIDER_SCRIPT` to an executable inside the container.
 
@@ -115,14 +166,15 @@ The script must exit `0` and print one JSON object to stdout pointing to an exis
 
 ---
 
-## 5. Build & Install the iOS App
+## 7. Build & Install the iOS App
 
 ### Local Xcode Build
 
 1. Open `ios/project.yml` and set your `PRODUCT_BUNDLE_IDENTIFIER` (`dev.example.cadence`) and `DEVELOPMENT_TEAM`.
-2. Generate the Xcode project and open it:
+2. Verify app icons and generate the Xcode project:
 
 ```bash
+python3 scripts/verify_app_icons.py ios/Cadence/Resources/Assets.xcassets/AppIcon.appiconset
 cd ios
 xcodegen generate
 open Cadence.xcodeproj
@@ -132,9 +184,9 @@ open Cadence.xcodeproj
 
 ### Automated GitHub Actions -> TestFlight
 
-If you have an Apple Developer account and want zero-Mac updates on your iPhone via Apple TestFlight:
+If you have an Apple Developer account and want automated updates via Apple TestFlight:
 
-1. Register an explicit App ID in Apple Developer matching your bundle identifier (`dev.example.cadence`) and create the app record in **App Store Connect** with an Internal Testing group (`Enable automatic distribution`).
+1. Register an explicit App ID in Apple Developer matching your bundle identifier and create the app record in **App Store Connect** with an Internal Testing group (`Enable automatic distribution`).
 2. Generate an **App Store Connect API Key** (`Users and Access -> Integrations -> App Store Connect API`, `Admin` role) and download its `.p8` file once.
 3. Add these **Repository Secrets** on GitHub (**Settings -> Secrets and variables -> Actions**):
 
@@ -146,12 +198,14 @@ If you have an Apple Developer account and want zero-Mac updates on your iPhone 
 | `ASC_KEY_P8_BASE64` | Base64-encoded contents of `AuthKey_<KEY_ID>.p8` (`base64 -w0` on Linux, `[Convert]::ToBase64String([IO.File]::ReadAllBytes(...))` on PowerShell) |
 | `CADENCE_DEFAULT_SERVER_URL` | Optional `https://cadence.example.com` pre-filled on the iOS sign-in screen |
 
-4. Run **Actions -> TestFlight iOS Build** (`mode: upload`), wait 5 to 15 minutes for App Store Connect processing, and install **Cadence** from TestFlight on your iPhone.
+4. Run **Actions -> TestFlight iOS Build** (`mode: upload`). To enable Apple CarPlay on physical vehicles, see **[docs/CARPLAY.md](docs/CARPLAY.md)** before toggling `enable_carplay_entitlement: true`.
 
 ---
 
-## 6. Troubleshooting
+## 8. Troubleshooting
 
 - **`navidrome_reachable: false` in `/health`:** Check `NAVIDROME_URL` in `.env` and ensure both containers share a Docker network or the host firewall allows port `4533`.
+- **Direct Navidrome mode vs. Companion mode confusion:** Check `GET https://your-host/api/v1/capabilities`. If it returns `404`, you are hitting Navidrome directly (Direct Mode works automatically, without companion mixes/radio). If it returns JSON with `"service": "cadence"`, Companion Mode is active.
 - **Library tabs empty behind a reverse proxy:** Ensure your proxy does not mismatch gzip `Content-Encoding` headers on `/rest/*` (`subsonic_proxy.py` handles this automatically by forcing `accept-encoding: identity` upstream).
-- **Audio won't seek on iOS:** Confirm your reverse proxy supports HTTP `Range` requests and passes `206 Partial Content` responses without buffering the entire file.
+- **Audio will not seek on iOS or Windows:** Confirm your reverse proxy supports HTTP `Range` requests and passes `206 Partial Content` responses without buffering the entire file.
+- **CarPlay shows Apple's generic Now Playing icon instead of Cadence:** Your build is either missing the `com.apple.developer.carplay-audio` entitlement (`enable_carplay_entitlement: false`) or missing opaque RGB `idiom: "car"` icons in `AppIcon.appiconset`. See **[docs/CARPLAY.md](docs/CARPLAY.md)**.

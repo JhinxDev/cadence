@@ -5,29 +5,36 @@ struct SettingsView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @State private var cacheBytes: Int64 = 0
+    @State private var isRefreshing = false
 
     var body: some View {
         @Bindable var bindableState = appState
         NavigationStack {
             Form {
                 Section("Server Connection") {
-                    LabeledContent("Server", value: appState.account?.serverURL ?? "Demo")
+                    LabeledContent("Server", value: serverDisplayLabel)
                     LabeledContent("User", value: appState.account?.username ?? "-")
-                    LabeledContent(
-                        "Discovery Engine",
-                        value: appState.capabilities.discoveryEnabled
-                            ? (appState.capabilities.fullDiscoveryStreaming ? "Full Discovery + Save" : "Catalog Preview Mode")
-                            : "Standard OpenSubsonic"
-                    )
+                    LabeledContent("Connection Mode", value: modeTitle)
+
+                    modeSummaryRow
                 }
 
-                Section("Discovery & Radio") {
-                    Toggle("Auto-save liked discovery songs", isOn: $bindableState.autoSaveOnLike)
+                Section {
+                    if appState.canSaveToLibrary {
+                        Toggle("Auto-save liked discovery songs", isOn: $bindableState.autoSaveOnLike)
+                    } else if appState.isDiscoveryCompanionActive {
+                        LabeledContent("Save to Navidrome", value: "Catalog preview only")
+                    }
+
                     Picker("Default Radio Mode", selection: $bindableState.preferredRadioMode) {
                         ForEach(RadioMode.allCases, id: \.self) { mode in
                             Text(mode.displayTitle).tag(mode)
                         }
                     }
+                } header: {
+                    Text(appState.isDiscoveryCompanionActive ? "Discovery & Radio" : "Library Radio")
+                } footer: {
+                    Text(radioSectionFooter)
                 }
 
                 Section {
@@ -66,12 +73,26 @@ struct SettingsView: View {
                         "Feed Snapshot",
                         value: appState.lastCacheSavedAt.map { $0.formatted(.relative(presentation: .named)) } ?? "Live session"
                     )
-                    Button("Refresh Home & Library Now") {
+                    Button {
+                        guard !isRefreshing else { return }
+                        isRefreshing = true
                         Task {
                             await appState.refreshSessionAndHome(force: true)
+                            isRefreshing = false
                             appState.showToast("Refreshed Home and Library")
                         }
+                    } label: {
+                        HStack {
+                            Text("Refresh Home & Library Now")
+                            Spacer()
+                            if isRefreshing {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
                     }
+                    .disabled(isRefreshing)
+
                     Button("Clear Offline Downloads", role: .destructive) {
                         Task {
                             await appState.cacheManager.clearAll()
@@ -98,5 +119,72 @@ struct SettingsView: View {
                 cacheBytes = await appState.cacheManager.totalBytes()
             }
         }
+    }
+
+    private var serverDisplayLabel: String {
+        if appState.account?.isDemo == true {
+            return "Demo Catalog"
+        }
+        return appState.account?.serverURL ?? "Not connected"
+    }
+
+    private var modeTitle: String {
+        if appState.account?.isDemo == true {
+            return "Demo Mode"
+        }
+        if appState.isDiscoveryCompanionActive {
+            return appState.capabilities.fullDiscoveryStreaming
+                ? "Companion (Full Discovery + Save)"
+                : "Companion (Catalog Preview)"
+        }
+        return "Direct Navidrome / OpenSubsonic"
+    }
+
+    private var modeDescription: String {
+        if appState.account?.isDemo == true {
+            return "Exploring local sample tracks, mixes, and synced lyrics without a live server."
+        }
+        if appState.isDiscoveryCompanionActive {
+            if appState.capabilities.fullDiscoveryStreaming {
+                return "Connected to Cadence Discovery Companion v\(appState.capabilities.version). Personalized mood mixes, outside-library radio, and saving to Navidrome are active."
+            }
+            return "Connected to Cadence Discovery Companion v\(appState.capabilities.version) in preview mode. Personalized mixes and radio previews are active alongside your Navidrome library."
+        }
+        return "Connected directly to your Navidrome server. Library streaming, playlists, albums, liked rotation, offline downloads, and lyrics are active. Connect through a Cadence Companion server to unlock outside-library discovery."
+    }
+
+    private var modeIcon: String {
+        if appState.isDiscoveryCompanionActive {
+            return "sparkles"
+        }
+        return "music.note.house.fill"
+    }
+
+    private var modeAccent: Color {
+        appState.isDiscoveryCompanionActive ? CadencePalette.accentDiscovery : CadencePalette.accentSuccess
+    }
+
+    private var modeSummaryRow: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: modeIcon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(modeAccent)
+                .frame(width: 28, height: 28)
+                .background(modeAccent.opacity(0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            Text(modeDescription)
+                .font(.system(size: 12))
+                .foregroundStyle(CadencePalette.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var radioSectionFooter: String {
+        if appState.isDiscoveryCompanionActive {
+            return "Choose how mixes and infinite radio balance your Navidrome library with new discoveries."
+        }
+        return "Controls how Library Radio balances your starred favorites with deeper cuts across your Navidrome collection."
     }
 }

@@ -26,7 +26,13 @@ function ScrollShelf({
   const scrollerRef = useRef<HTMLDivElement>(null);
 
   const nudge = (dir: number) => {
-    scrollerRef.current?.scrollBy({ left: dir * 520, behavior: "smooth" });
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    scrollerRef.current?.scrollBy({
+      left: dir * 520,
+      behavior: reduced ? "auto" : "smooth",
+    });
   };
 
   return (
@@ -64,6 +70,8 @@ function ScrollShelf({
 
 export function HomeView() {
   const {
+    account,
+    capabilities,
     visibleMoods,
     selectedMood,
     selectMood,
@@ -79,6 +87,7 @@ export function HomeView() {
     artworkUrlFor,
   } = useCadence();
 
+  const isDirectMode = !capabilities.discovery_enabled && !account?.isDemo;
   const ambientHex = MOOD_ACCENTS[selectedMood] ?? "#FF3B5C";
   const featuredMix = homeFeed?.made_for_you[0] ?? null;
   const featuredArt = featuredMix?.artwork_urls[0]
@@ -87,25 +96,68 @@ export function HomeView() {
       ? artworkUrlFor(homeFeed.listen_again[0].artwork_url)
       : null;
 
+  const showColdSkeleton = isLoadingHome && !homeFeed;
+
   return (
     <div style={{ "--ambient-tint": ambientHex } as React.CSSProperties}>
       <div className="ambient-backdrop" />
       <div className="content-container">
-        <div className="top-bar">
-          <div className="mood-bar" role="tablist" aria-label="Home Vibes">
-            {visibleMoods.map((mood) => (
-              <button
-                key={mood}
-                type="button"
-                role="tab"
-                aria-selected={selectedMood === mood}
-                className={`chip${selectedMood === mood ? " active" : ""}`}
-                onClick={() => selectMood(mood)}
-              >
-                {mood}
-              </button>
-            ))}
+        {showColdSkeleton ? (
+          <div className="home-skeleton" aria-busy="true" aria-label="Loading Cadence home feed">
+            <div className="top-bar">
+              <div className="mood-bar">
+                <div className="skeleton-block skeleton-pill" />
+                <div className="skeleton-block skeleton-pill" />
+                <div className="skeleton-block skeleton-pill" />
+                <div className="skeleton-block skeleton-pill" />
+              </div>
+              <div className="skeleton-block skeleton-pill" style={{ width: 96 }} />
+            </div>
+
+            <div className="skeleton-block skeleton-hero" />
+
+            <section>
+              <div className="skeleton-block skeleton-heading" />
+              <div className="speed-dial-grid">
+                {Array.from({ length: 8 }).map((_, idx) => (
+                  <div key={idx} className="skeleton-block skeleton-tile" />
+                ))}
+              </div>
+            </section>
+
+            <section>
+              <div className="skeleton-block skeleton-heading" />
+              <div className="skeleton-shelf">
+                {Array.from({ length: 5 }).map((_, idx) => (
+                  <div key={idx} className="skeleton-block skeleton-card" />
+                ))}
+              </div>
+            </section>
           </div>
+        ) : (
+          <>
+            <div className="top-bar">
+          {isDirectMode ? (
+            <div className="mode-pill direct">
+              <span className="mode-dot direct" aria-hidden="true" />
+              Direct Navidrome Mode
+            </div>
+          ) : (
+            <div className="mood-bar" role="tablist" aria-label="Home Vibes">
+              {visibleMoods.map((mood) => (
+                <button
+                  key={mood}
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedMood === mood}
+                  className={`chip${selectedMood === mood ? " active" : ""}`}
+                  onClick={() => selectMood(mood)}
+                >
+                  {mood}
+                </button>
+              ))}
+            </div>
+          )}
 
           <button
             type="button"
@@ -113,7 +165,7 @@ export function HomeView() {
             onClick={() => void refreshAll(true)}
             disabled={isLoadingHome}
           >
-            <RefreshCw size={15} />
+            <RefreshCw size={15} className={isLoadingHome ? "spin" : undefined} />
             {isLoadingHome ? "Refreshing..." : "Refresh"}
           </button>
         </div>
@@ -133,15 +185,25 @@ export function HomeView() {
             {featuredMix && <MixCollage mix={featuredMix} size={116} />}
             <div className="hero-text">
               <span className="kicker">
-                {selectedMood === "All" ? "VIBE-AWARE HOME" : `${selectedMood.toUpperCase()} VIBE`}
+                {isDirectMode
+                  ? "DIRECT NAVIDROME"
+                  : selectedMood === "All"
+                    ? "VIBE-AWARE HOME"
+                    : `${selectedMood.toUpperCase()} VIBE`}
               </span>
               <h1 className="hero-title">
-                {featuredMix ? featuredMix.title : "Personal Discovery Radio"}
+                {featuredMix
+                  ? featuredMix.title
+                  : isDirectMode
+                    ? "Navidrome Library Radio"
+                    : "Personal Discovery Radio"}
               </h1>
               <p className="hero-subtitle">
                 {featuredMix
                   ? featuredMix.subtitle
-                  : "Blend heavy rotation with fresh discoveries and instant Navidrome saving."}
+                  : isDirectMode
+                    ? "Stream your self-hosted collection with instant library mixes, offline caching, and crossfade."
+                    : "Blend heavy rotation with fresh discoveries and instant Navidrome saving."}
               </p>
             </div>
           </div>
@@ -163,7 +225,9 @@ export function HomeView() {
               onClick={() => void playMoodMix(selectedMood)}
             >
               <Radio size={16} />
-              Play {selectedMood === "All" ? "Personal Radio" : `${selectedMood} Radio`}
+              {isDirectMode
+                ? "Play Library Radio"
+                : `Play ${selectedMood === "All" ? "Personal Radio" : `${selectedMood} Radio`}`}
             </button>
           </div>
         </section>
@@ -314,6 +378,8 @@ export function HomeView() {
               </button>
             ))}
           </ScrollShelf>
+        )}
+          </>
         )}
       </div>
     </div>

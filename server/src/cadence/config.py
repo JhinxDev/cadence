@@ -25,11 +25,26 @@ class Settings(BaseSettings):
     )
     cadence_provider: str = Field(default="preview", alias="CADENCE_PROVIDER")
     cadence_provider_script: str = Field(default="", alias="CADENCE_PROVIDER_SCRIPT")
-    cadence_slskd_url: str = Field(default="", alias="CADENCE_SLSKD_URL")
-    cadence_slskd_api_key: str = Field(default="", alias="CADENCE_SLSKD_API_KEY")
     cadence_cache_max_mb: int = Field(default=2048, alias="CADENCE_CACHE_MAX_MB")
     cadence_sync_playlists: bool = Field(default=True, alias="CADENCE_SYNC_PLAYLISTS")
     session_ttl_seconds: int = Field(default=60 * 60 * 24 * 30, alias="CADENCE_SESSION_TTL")
+
+    @property
+    def is_insecure_secret_key(self) -> bool:
+        key = self.cadence_secret_key.strip()
+        return len(key) < 16 or key in {
+            "dev-insecure-change-me-in-production",
+            "replace-with-a-64-char-random-hex-secret",
+        }
+
+    @property
+    def effective_provider(self) -> str:
+        if (
+            self.cadence_provider.strip().lower() == "command"
+            and self.cadence_provider_script.strip()
+        ):
+            return "command"
+        return "preview"
 
     @property
     def db_path(self) -> Path:
