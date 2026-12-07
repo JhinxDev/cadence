@@ -455,7 +455,7 @@ public struct LyricsResult: Codable, Sendable {
     }
 }
 
-public struct ServerCapabilities: Codable, Sendable {
+public struct ServerCapabilities: Codable, Sendable, Equatable {
     public let service: String
     public let version: String
     public let mode: String?
