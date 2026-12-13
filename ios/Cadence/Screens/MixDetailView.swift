@@ -256,7 +256,7 @@ struct MixDetailView: View {
             HStack(spacing: 8) {
                 ForEach(RadioMode.allCases, id: \.self) { mode in
                     let isSelected = activeBlend == mode
-                    let pillBg: Color = isSelected ? accent : CadencePalette.surfaceMuted
+                    let pillBg: Color = isSelected ? accent : CadencePalette.surfaceGlass
                     let pillFg: Color = isSelected ? .white : CadencePalette.inkSecondary
                     Button {
                         selectedMode = mode
@@ -276,10 +276,10 @@ struct MixDetailView: View {
     private var mixTunerStyleRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(MixStyle.allCases) { style in
+                ForEach(MixStyle.allCases, id: \.self) { style in
                     let isSelected = selectedStyle == style
-                    let pillBg: Color = isSelected ? CadencePalette.inkPrimary : CadencePalette.surfaceMuted
-                    let pillFg: Color = isSelected ? CadencePalette.canvas : CadencePalette.inkSecondary
+                    let pillBg: Color = isSelected ? CadencePalette.inkPrimary : CadencePalette.surfaceGlass
+                    let pillFg: Color = isSelected ? CadencePalette.canvasBase : CadencePalette.inkSecondary
                     Button {
                         selectedStyle = style
                     } label: {
