@@ -126,6 +126,12 @@ export function SettingsDialog() {
             <span>App Version</span>
             <span style={{ color: "var(--ink-secondary)" }}>v{pkg.version}</span>
           </div>
+          {capabilities.discovery_enabled && capabilities.version && (
+            <div className="settings-row">
+              <span>Companion Server</span>
+              <span style={{ color: "var(--ink-secondary)" }}>v{capabilities.version}</span>
+            </div>
+          )}
           <div className="settings-row">
             <span>Account Session</span>
             <button

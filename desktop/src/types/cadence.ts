@@ -1,4 +1,5 @@
 export type RadioMode = "familiar" | "balanced" | "discover";
+export type MixStyle = "natural" | "deep_cuts" | "upbeat" | "chill";
 export type TrackSource = "library" | "discovery";
 export type RepeatMode = "off" | "all" | "one";
 export type PlaybackEventKind =
@@ -169,6 +170,11 @@ export interface SearchHomeResponse {
 export interface MixDetail {
   mix: MixCard;
   tracks: Track[];
+  mode?: RadioMode;
+  style?: MixStyle;
+  library_ratio?: number;
+  insights_note?: string | null;
+  generated_at?: number | null;
 }
 
 export interface RadioBatch {

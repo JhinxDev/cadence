@@ -99,7 +99,6 @@ export function HomeView() {
     savingTrackIds,
     isTrackInLibrary,
     cachedTracks,
-    artworkUrlFor,
   } = useCadence();
 
   const [speedDialPage, setSpeedDialPage] = useState(0);
@@ -119,12 +118,6 @@ export function HomeView() {
   const isDirectMode = !capabilities.discovery_enabled && !account?.isDemo;
   const canSave = Boolean(capabilities.save_to_library_enabled || account?.isDemo);
   const ambientHex = MOOD_ACCENTS[selectedMood] ?? "#FF3B5C";
-  const featuredMix = homeFeed?.made_for_you[0] ?? null;
-  const featuredArt = featuredMix?.artwork_urls[0]
-    ? artworkUrlFor(featuredMix.artwork_urls[0])
-    : homeFeed?.listen_again[0]?.artwork_url
-      ? artworkUrlFor(homeFeed.listen_again[0].artwork_url)
-      : null;
 
   const dialItems = homeFeed?.speed_dial ?? [];
   const dialPageCount = Math.max(1, Math.ceil(Math.min(dialItems.length, 16) / 8));
@@ -151,8 +144,6 @@ export function HomeView() {
               </div>
               <div className="skeleton-block skeleton-pill" style={{ width: 96 }} />
             </div>
-
-            <div className="skeleton-block skeleton-hero" />
 
             <section>
               <div className="skeleton-block skeleton-heading" />
@@ -201,6 +192,17 @@ export function HomeView() {
               )}
 
               <div className="top-bar-actions">
+                {pulse && (
+                  <button
+                    type="button"
+                    className="pulse-top-pill"
+                    onClick={() => setPulseOpen(true)}
+                    title="Open your 7-day Listening Pulse insights"
+                  >
+                    <Activity size={14} />
+                    <span>{pulse.total_plays_7d} plays · {pulse.time_label}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn-glass"
@@ -219,69 +221,19 @@ export function HomeView() {
                   <RefreshCw size={15} className={isLoadingHome ? "spin" : undefined} />
                   {isLoadingHome ? "Refreshing..." : "Refresh"}
                 </button>
-              </div>
-            </div>
-
-            <section className="hero-banner">
-              {featuredArt && (
-                <div
-                  className="hero-bg-art"
-                  style={{ backgroundImage: `url(${featuredArt})` }}
-                  aria-hidden="true"
-                />
-              )}
-              <div className="hero-scrim" aria-hidden="true" />
-
-              <div className="hero-inner">
-                {featuredMix && <MixCollage mix={featuredMix} size={116} editorial />}
-                <div className="hero-text">
-                  <span className="kicker">
-                    {isDirectMode
-                      ? "DIRECT NAVIDROME"
-                      : selectedMood === "All"
-                        ? "LIVE ADAPTIVE HOME"
-                        : `${selectedMood.toUpperCase()} VIBE`}
-                  </span>
-                  <h1 className="hero-title">
-                    {featuredMix
-                      ? featuredMix.title
-                      : isDirectMode
-                        ? "Navidrome Library Radio"
-                        : "Personal Discovery Radio"}
-                  </h1>
-                  <p className="hero-subtitle">
-                    {featuredMix
-                      ? featuredMix.reason || featuredMix.subtitle
-                      : isDirectMode
-                        ? "Stream your self-hosted collection with instant library mixes, offline caching, and crossfade."
-                        : "Blend heavy rotation with fresh discoveries and instant Navidrome saving."}
-                  </p>
-                </div>
-              </div>
-
-              <div className="hero-actions">
-                {featuredMix && (
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    onClick={() => setRoute({ view: "mix", mix: featuredMix })}
-                  >
-                    <Play size={16} fill="currentColor" />
-                    Open Mix
-                  </button>
-                )}
                 <button
                   type="button"
-                  className="btn-glass"
+                  className="btn-primary"
+                  style={{ padding: "8px 15px", fontSize: 13 }}
                   onClick={() => void playMoodMix(selectedMood)}
                 >
-                  <Radio size={16} />
+                  <Radio size={15} />
                   {isDirectMode
                     ? "Play Library Radio"
-                    : `Play ${selectedMood === "All" ? "Personal Radio" : `${selectedMood} Radio`}`}
+                    : `Play ${selectedMood === "All" ? "Radio" : `${selectedMood} Radio`}`}
                 </button>
               </div>
-            </section>
+            </div>
 
             {visibleDialItems.length > 0 && (
               <section>

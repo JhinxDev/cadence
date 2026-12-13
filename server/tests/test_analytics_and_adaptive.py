@@ -157,3 +157,92 @@ def test_dynamic_time_and_artist_mixes_and_smart_search_hub(test_client: TestCli
     del_one = test_client.delete("/api/v1/search/history?q=Zaho", headers=headers)
     assert del_one.status_code == 200
     assert del_one.json()["deleted"] == 1
+
+
+def test_natural_mix_sequencing_modes_styles_and_refresh_variety(
+    test_client: TestClient,
+) -> None:
+    headers = _auth_headers(test_client)
+
+    # Familiar vs Balanced vs Discover change mix composition & library_ratio
+    familiar = test_client.get(
+        "/api/v1/mixes/supermix?mode=familiar&style=deep_cuts&local_hour=20",
+        headers=headers,
+    )
+    assert familiar.status_code == 200
+    f_data = familiar.json()
+    assert f_data["mode"] == "familiar"
+    assert f_data["style"] == "deep_cuts"
+    assert f_data["library_ratio"] >= 0.5
+    assert "Deep cuts" in (f_data["insights_note"] or "")
+    assert f_data["generated_at"] is not None
+
+    discover = test_client.get(
+        "/api/v1/mixes/supermix?mode=discover&style=upbeat&local_hour=20",
+        headers=headers,
+    )
+    assert discover.status_code == 200
+    d_data = discover.json()
+    assert d_data["mode"] == "discover"
+    assert d_data["style"] == "upbeat"
+    assert d_data["library_ratio"] == 0.0
+    assert all(not t["in_library"] for t in d_data["tracks"])
+
+    # Chill style works and returns non-empty mix
+    chill = test_client.get(
+        "/api/v1/mixes/supermix?mode=balanced&style=chill&local_hour=22",
+        headers=headers,
+    )
+    assert chill.status_code == 200
+    assert chill.json()["style"] == "chill"
+    assert len(chill.json()["tracks"]) >= 2
+
+    # Zero back-to-back artist clumping when distinct artists are present across multiple seeds
+    for mix_id in ("supermix", "artist-mix-0"):
+        for s in range(1, 6):
+            res = test_client.get(f"/api/v1/mixes/{mix_id}?seed={s}&local_hour=20", headers=headers)
+            assert res.status_code == 200
+            tracks = res.json()["tracks"]
+            distinct = {t["artist"].strip().lower() for t in tracks if t["artist"]}
+            if len(distinct) >= 3:
+                for prev_t, cur_t in zip(tracks, tracks[1:], strict=False):
+                    assert prev_t["artist"].strip().lower() != cur_t["artist"].strip().lower()
+
+    # Forced refreshes vary the natural track order across spins
+    sequences: set[tuple[str, ...]] = set()
+    for _ in range(5):
+        r = test_client.get("/api/v1/mixes/supermix?refresh=true&local_hour=20", headers=headers)
+        assert r.status_code == 200
+        sequences.add(tuple(t["id"] for t in r.json()["tracks"]))
+    assert len(sequences) >= 2
+
+
+def test_skipped_tracks_are_filtered_from_mixes(test_client: TestClient) -> None:
+    headers = _auth_headers(test_client)
+    skip_resp = test_client.post(
+        "/api/v1/events/play",
+        headers=headers,
+        json={
+            "track": {
+                "id": "lib-3",
+                "title": "Fairytale",
+                "artist": "Alexander Rybak",
+                "album": "Fairytales",
+                "duration_sec": 182,
+                "source": "library",
+                "in_library": True,
+                "navidrome_id": "lib-3",
+                "genre": "Pop",
+            },
+            "event_type": "skip",
+            "listened_sec": 8,
+            "duration_sec": 182,
+            "local_hour": 21,
+        },
+    )
+    assert skip_resp.status_code == 200
+
+    res = test_client.get("/api/v1/mixes/supermix?refresh=true&local_hour=21", headers=headers)
+    assert res.status_code == 200
+    track_ids = [t["id"] for t in res.json()["tracks"]]
+    assert "lib-3" not in track_ids

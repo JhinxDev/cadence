@@ -2,52 +2,118 @@ import { ArrowLeft, Download, Play, RefreshCw, Shuffle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { shuffleTracks } from "../audio/queueEngine";
 import { useCadence } from "../state/CadenceContext";
-import type { AlbumCard, MixCard, PlaylistSummary, Track } from "../types/cadence";
+import type {
+  AlbumCard,
+  MixCard,
+  MixDetail,
+  MixStyle,
+  PlaylistSummary,
+  RadioMode,
+  Track,
+} from "../types/cadence";
 import { Artwork, MixCollage } from "./Artwork";
 import { TrackRow } from "./TrackRow";
 
+const BLEND_MODES: Array<{ id: RadioMode; label: string }> = [
+  { id: "familiar", label: "Familiar" },
+  { id: "balanced", label: "Balanced" },
+  { id: "discover", label: "Discover" },
+];
+
+const MIX_STYLES: Array<{ id: MixStyle; label: string }> = [
+  { id: "natural", label: "Natural Flow" },
+  { id: "deep_cuts", label: "Deep Cuts" },
+  { id: "upbeat", label: "High Energy" },
+  { id: "chill", label: "Chill Down" },
+];
+
+function defaultBlendForMix(mixId: string): RadioMode {
+  if (mixId === "discover-mix" || mixId === "new-releases") return "discover";
+  if (mixId === "replay-mix" || mixId === "forgotten-favorites") return "familiar";
+  return "balanced";
+}
+
+function formatMixDuration(tracks: Track[]): string {
+  const totalSec = tracks.reduce((sum, t) => sum + Math.max(0, t.duration_sec || 0), 0);
+  const mins = Math.max(1, Math.round(totalSec / 60));
+  if (mins >= 60) {
+    const hrs = Math.floor(mins / 60);
+    const rem = mins % 60;
+    return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
+  }
+  return `${mins}m`;
+}
+
 export function MixDetailView({ mix }: { mix: MixCard }) {
   const {
+    account,
+    capabilities,
     selectedMood,
     deletedTrackIds,
-    getCachedMixTracks,
-    loadMixTracks,
+    getCachedMixDetail,
+    loadMixDetail,
     playTracks,
     playTrackAndStartRadio,
     downloadOffline,
     setRoute,
   } = useCadence();
 
-  const [tracks, setTracks] = useState<Track[]>(
-    () => getCachedMixTracks(mix.id, selectedMood) ?? []
+  const isCompanionAvailable = Boolean(capabilities.discovery_enabled || account?.isDemo);
+  const [selectedMode, setSelectedMode] = useState<RadioMode | undefined>(undefined);
+  const [selectedStyle, setSelectedStyle] = useState<MixStyle>("natural");
+  const [detail, setDetail] = useState<MixDetail | null>(() =>
+    getCachedMixDetail(mix.id, selectedMood, { mode: undefined, style: "natural" })
   );
+  const [tracks, setTracks] = useState<Track[]>(() => detail?.tracks ?? []);
   const [loading, setLoading] = useState(tracks.length === 0);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
 
+  useEffect(() => {
+    setSelectedMode(undefined);
+    setSelectedStyle("natural");
+  }, [mix.id]);
+
   const retry = useCallback(() => setReloadTick((n) => n + 1), []);
   const forceRefreshMix = useCallback(() => {
     setRefreshing(true);
-    void loadMixTracks(mix.id, selectedMood, true)
-      .then((list) => setTracks(list))
+    void loadMixDetail(mix.id, selectedMood, {
+      mode: selectedMode,
+      style: selectedStyle,
+      forceRefresh: true,
+    })
+      .then((res) => {
+        setDetail(res);
+        setTracks(res.tracks);
+      })
       .finally(() => setRefreshing(false));
-  }, [loadMixTracks, mix.id, selectedMood]);
+  }, [loadMixDetail, mix.id, selectedMood, selectedMode, selectedStyle]);
 
   useEffect(() => {
     let active = true;
     setError(null);
-    const cached = getCachedMixTracks(mix.id, selectedMood);
-    if (cached && cached.length) {
-      setTracks(cached);
+    const cached = getCachedMixDetail(mix.id, selectedMood, {
+      mode: selectedMode,
+      style: selectedStyle,
+    });
+    if (cached && cached.tracks.length) {
+      setDetail(cached);
+      setTracks(cached.tracks);
       setLoading(false);
     } else {
-      setTracks([]);
-      setLoading(true);
+      setLoading(tracks.length === 0);
     }
-    void loadMixTracks(mix.id, selectedMood)
-      .then((list) => {
-        if (active) setTracks(list);
+    void loadMixDetail(mix.id, selectedMood, {
+      mode: selectedMode,
+      style: selectedStyle,
+      forceRefresh: reloadTick > 0,
+    })
+      .then((res) => {
+        if (active) {
+          setDetail(res);
+          setTracks(res.tracks);
+        }
       })
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : "Failed loading mix tracks");
@@ -58,9 +124,11 @@ export function MixDetailView({ mix }: { mix: MixCard }) {
     return () => {
       active = false;
     };
-  }, [mix.id, selectedMood, loadMixTracks, getCachedMixTracks, reloadTick]);
+  }, [mix.id, selectedMood, selectedMode, selectedStyle, loadMixDetail, getCachedMixDetail, reloadTick]);
 
   const displayed = tracks.filter((t) => !deletedTrackIds.has(t.id));
+  const activeMode = selectedMode ?? detail?.mode ?? defaultBlendForMix(mix.id);
+  const libPct = Math.round((detail?.library_ratio ?? (isCompanionAvailable ? 0.5 : 1)) * 100);
 
   return (
     <div style={{ "--ambient-tint": mix.accent_hex } as React.CSSProperties}>
@@ -76,66 +144,124 @@ export function MixDetailView({ mix }: { mix: MixCard }) {
           Back
         </button>
 
-        <section className="hero-banner">
+        <section className="hero-banner" style={{ flexDirection: "column", alignItems: "stretch" }}>
           <div className="hero-scrim" aria-hidden="true" />
-          <div className="hero-inner">
-            <MixCollage mix={mix} size={150} editorial />
-            <div className="hero-text">
-              <span className="kicker">{mix.badge}</span>
-              <h1 className="hero-title">{mix.title}</h1>
-              <p className="hero-subtitle">{mix.reason ?? mix.subtitle}</p>
-              {mix.featured_artists && mix.featured_artists.length > 0 && (
-                <div className="mood-bar" style={{ marginTop: 10 }}>
-                  {mix.featured_artists.slice(0, 3).map((artist) => (
-                    <span key={artist} className="chip">
-                      {artist}
-                    </span>
-                  ))}
-                </div>
-              )}
+          <div style={{ position: "relative", zIndex: 1, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 24, flexWrap: "wrap" }}>
+            <div className="hero-inner">
+              <MixCollage mix={mix} size={150} editorial />
+              <div className="hero-text">
+                <span className="kicker">{mix.badge}</span>
+                <h1 className="hero-title">{mix.title}</h1>
+                <p className="hero-subtitle">{mix.reason ?? mix.subtitle}</p>
+                {displayed.length > 0 && (
+                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--ink-muted)" }}>
+                    {displayed.length} tracks · {formatMixDuration(displayed)}
+                  </div>
+                )}
+                {mix.featured_artists && mix.featured_artists.length > 0 && (
+                  <div className="mood-bar" style={{ marginTop: 6 }}>
+                    {mix.featured_artists.slice(0, 3).map((artist) => (
+                      <span key={artist} className="chip">
+                        {artist}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="hero-actions">
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={!displayed.length}
+                onClick={() =>
+                  playTracks(displayed, 0, {
+                    contextTitle: mix.title,
+                    radioMode: activeMode,
+                  })
+                }
+              >
+                <Play size={16} fill="currentColor" />
+                Play Mix
+              </button>
+              <button
+                type="button"
+                className="btn-glass"
+                disabled={refreshing}
+                onClick={forceRefreshMix}
+              >
+                <RefreshCw size={15} className={refreshing ? "spin" : undefined} />
+                {refreshing ? "Remixing..." : "Remix"}
+              </button>
+              <button
+                type="button"
+                className="btn-glass"
+                disabled={!displayed.length}
+                onClick={() =>
+                  playTracks(shuffleTracks(displayed), 0, {
+                    contextTitle: mix.title,
+                    radioMode: activeMode,
+                  })
+                }
+              >
+                <Shuffle size={16} />
+                Shuffle
+              </button>
+              <button
+                type="button"
+                className="btn-glass"
+                disabled={!displayed.length}
+                onClick={() => void downloadOffline(displayed)}
+              >
+                <Download size={16} />
+                Cache All
+              </button>
             </div>
           </div>
-          <div className="hero-actions">
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={!displayed.length}
-              onClick={() => playTracks(displayed, 0, { contextTitle: mix.title })}
-            >
-              <Play size={16} fill="currentColor" />
-              Play Mix
-            </button>
-            <button
-              type="button"
-              className="btn-glass"
-              disabled={!displayed.length}
-              onClick={() =>
-                playTracks(shuffleTracks(displayed), 0, {
-                  contextTitle: mix.title,
-                })
-              }
-            >
-              <Shuffle size={16} />
-              Shuffle
-            </button>
-            <button
-              type="button"
-              className="btn-glass"
-              disabled={!displayed.length}
-              onClick={() => void downloadOffline(displayed)}
-            >
-              <Download size={16} />
-              Cache All
-            </button>
-            <button
-              type="button"
-              className="btn-glass"
-              disabled={refreshing}
-              onClick={forceRefreshMix}
-            >
-              <RefreshCw size={15} className={refreshing ? "spin" : undefined} />
-              {refreshing ? "Refreshing..." : "Refresh"}
-            </button>
+
+          <div className="mix-tuner">
+            {isCompanionAvailable && (
+              <div className="mix-tuner-row">
+                <span className="mix-tuner-label">Blend</span>
+                <div className="mood-bar">
+                  {BLEND_MODES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={`chip${activeMode === m.id ? " active" : ""}`}
+                      onClick={() => setSelectedMode(m.id)}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="mix-tuner-row">
+              <span className="mix-tuner-label">Flow</span>
+              <div className="mood-bar">
+                {MIX_STYLES.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={`chip${selectedStyle === s.id ? " active" : ""}`}
+                    onClick={() => setSelectedStyle(s.id)}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {detail?.insights_note && (
+              <div className="mix-intel-bar">
+                <div className="mix-ratio-track" aria-hidden="true">
+                  <div className="mix-ratio-lib" style={{ width: `${Math.min(100, Math.max(0, libPct))}%` }} />
+                </div>
+                <span className="mix-intel-text">{detail.insights_note}</span>
+              </div>
+            )}
           </div>
         </section>
 

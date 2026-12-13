@@ -515,4 +515,48 @@ final class CadenceCoreTests: XCTestCase {
         XCTAssertFalse(decodedSearch.vibeTiles.isEmpty)
         XCTAssertFalse(decodedSearch.suggestedQueries.isEmpty)
     }
+
+    func testMixDetailBackwardAndV041Decoding() throws {
+        let legacyMixJSON = """
+        {
+          "mix": {
+            "id": "supermix",
+            "title": "My Supermix",
+            "subtitle": "Mix",
+            "accent_hex": "#FF3B5C",
+            "track_count": 10
+          },
+          "tracks": []
+        }
+        """
+        let legacy = try JSONDecoder().decode(MixDetail.self, from: Data(legacyMixJSON.utf8))
+        XCTAssertEqual(legacy.mix.id, "supermix")
+        XCTAssertNil(legacy.mode)
+        XCTAssertNil(legacy.style)
+        XCTAssertNil(legacy.libraryRatio)
+
+        let v041JSON = """
+        {
+          "mix": {
+            "id": "supermix",
+            "title": "My Supermix",
+            "subtitle": "Mix",
+            "accent_hex": "#FF3B5C",
+            "track_count": 20
+          },
+          "tracks": [],
+          "mode": "familiar",
+          "style": "deep_cuts",
+          "library_ratio": 0.78,
+          "insights_note": "Deep cuts · 78% Library / 22% Discovery",
+          "generated_at": 1765616894
+        }
+        """
+        let decoded = try JSONDecoder().decode(MixDetail.self, from: Data(v041JSON.utf8))
+        XCTAssertEqual(decoded.mode, .familiar)
+        XCTAssertEqual(decoded.style, .deepCuts)
+        XCTAssertEqual(decoded.libraryRatio, 0.78)
+        XCTAssertEqual(decoded.insightsNote, "Deep cuts · 78% Library / 22% Discovery")
+        XCTAssertEqual(decoded.generatedAt, 1765616894)
+    }
 }

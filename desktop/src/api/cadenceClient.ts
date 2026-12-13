@@ -5,6 +5,7 @@ import type {
   LoginResponse,
   LyricsResponse,
   MixDetail,
+  MixStyle,
   PlaybackEventKind,
   RadioBatch,
   RadioMode,
@@ -159,9 +160,15 @@ export async function fetchMix(
   mixId: string,
   mood: string = "All",
   refresh: boolean = false,
-  localHour: number = new Date().getHours()
+  localHour: number = new Date().getHours(),
+  options?: { mode?: RadioMode; style?: MixStyle }
 ): Promise<MixDetail> {
-  const params = new URLSearchParams({ mood, local_hour: String(localHour) });
+  const params = new URLSearchParams({
+    mood,
+    style: options?.style ?? "natural",
+    local_hour: String(localHour),
+  });
+  if (options?.mode) params.set("mode", options.mode);
   if (refresh) params.set("refresh", "true");
   return requestJson<MixDetail>(
     account.serverUrl,

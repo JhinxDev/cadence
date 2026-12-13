@@ -46,6 +46,7 @@ public final class AppState {
     private var radioModeCache: [String: [RadioMode: [Track]]] = [:]
     private var radioSessionOrder: [String] = []
     private var mixDetailCache: [String: [Track]] = [:]
+    private var mixDetailMetaCache: [String: MixDetail] = [:]
     private var albumTracksCache: [String: [Track]] = [:]
     private var playlistTracksCache: [String: [Track]] = [:]
 
@@ -290,7 +291,7 @@ public final class AppState {
         account = DemoCatalog.demoAccount
         capabilities = ServerCapabilities(
             service: "cadence",
-            version: "0.2.4",
+            version: "0.4.1",
             discoveryEnabled: true,
             fullDiscoveryStreaming: true,
             saveToLibraryEnabled: true,
@@ -1107,45 +1108,167 @@ public final class AppState {
         showToast("Removed offline download")
     }
 
-    public func cachedMixTracks(mixId: String, mood: String?) -> [Track]? {
-        let key = "\(mixId)|\(mood ?? "All")"
-        return mixDetailCache[key]?.filter { !deletedTrackIds.contains($0.id) }
+    private func mixCacheKey(mixId: String, mood: String?, mode: RadioMode?, style: MixStyle) -> String {
+        "\(mixId)|\(mood ?? "All")|\(mode?.rawValue ?? "default")|\(style.rawValue)"
     }
 
-    public func loadMixTracks(mixId: String, mood: String?, forceRefresh: Bool = false) async -> [Track] {
-        let key = "\(mixId)|\(mood ?? "All")"
-        guard let account else { return mixDetailCache[key] ?? [] }
-        if account.isDemo {
-            let demo: [Track]
-            if mixId == "discover-mix" || mixId == "new-releases" {
-                demo = DemoCatalog.discoveryTracks
-            } else if mixId == "replay-mix" || mixId == "forgotten-favorites" {
-                demo = DemoCatalog.libraryTracks
-            } else {
-                demo = DemoCatalog.libraryTracks + DemoCatalog.discoveryTracks
-            }
-            mixDetailCache[key] = demo
-            return demo.filter { !deletedTrackIds.contains($0.id) }
+    public func cachedMixDetail(
+        mixId: String,
+        mood: String?,
+        mode: RadioMode? = nil,
+        style: MixStyle = .natural
+    ) -> MixDetail? {
+        let key = mixCacheKey(mixId: mixId, mood: mood, mode: mode, style: style)
+        guard let cached = mixDetailMetaCache[key] else { return nil }
+        let filtered = cached.tracks.filter { !deletedTrackIds.contains($0.id) }
+        return MixDetail(
+            mix: cached.mix,
+            tracks: filtered,
+            mode: cached.mode,
+            style: cached.style,
+            libraryRatio: cached.libraryRatio,
+            insightsNote: cached.insightsNote,
+            generatedAt: cached.generatedAt
+        )
+    }
+
+    public func cachedMixTracks(mixId: String, mood: String?) -> [Track]? {
+        let defaultKey = mixCacheKey(mixId: mixId, mood: mood, mode: nil, style: .natural)
+        return (mixDetailCache[defaultKey] ?? mixDetailCache["\(mixId)|\(mood ?? "All")"])?
+            .filter { !deletedTrackIds.contains($0.id) }
+    }
+
+    private func sequenceLocally(_ rawTracks: [Track], style: MixStyle) -> [Track] {
+        var remaining = rawTracks
+        switch style {
+        case .deepCuts:
+            remaining.sort { ($0.playCount ?? 0) < ($1.playCount ?? 0) }
+        case .upbeat:
+            remaining.sort { ($0.bpm ?? 110) > ($1.bpm ?? 110) }
+        case .chill:
+            remaining.sort { ($0.bpm ?? 95) < ($1.bpm ?? 95) }
+        case .natural:
+            remaining.shuffle()
         }
+        var spaced: [Track] = []
+        while !remaining.isEmpty {
+            let lastArtist = spaced.last?.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            if let idx = remaining.firstIndex(where: {
+                $0.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != lastArtist
+            }) {
+                spaced.append(remaining.remove(at: idx))
+            } else {
+                spaced.append(remaining.removeFirst())
+            }
+        }
+        return spaced
+    }
+
+    public func loadMixDetail(
+        mixId: String,
+        mood: String?,
+        mode: RadioMode? = nil,
+        style: MixStyle = .natural,
+        forceRefresh: Bool = false
+    ) async -> MixDetail? {
+        let key = mixCacheKey(mixId: mixId, mood: mood, mode: mode, style: style)
+        guard let account else { return cachedMixDetail(mixId: mixId, mood: mood, mode: mode, style: style) }
+        let fallbackCard = homeFeed?.madeForYou.first(where: { $0.id == mixId }) ?? MixCard(
+            id: mixId,
+            title: mixId.capitalized,
+            subtitle: "Curated mix",
+            accentHex: "#FF3B5C",
+            trackCount: 0
+        )
+
+        if account.isDemo {
+            let effectiveMode = mode ?? ((mixId == "discover-mix" || mixId == "new-releases") ? .discover : (mixId == "replay-mix" || mixId == "forgotten-favorites" ? .familiar : .balanced))
+            let pool: [Track]
+            switch effectiveMode {
+            case .discover:
+                pool = DemoCatalog.discoveryTracks
+            case .familiar:
+                pool = DemoCatalog.libraryTracks
+            case .balanced:
+                pool = DemoCatalog.libraryTracks + DemoCatalog.discoveryTracks
+            }
+            let sequenced = sequenceLocally(pool, style: style).filter { !deletedTrackIds.contains($0.id) }
+            let libCount = sequenced.filter(\.inLibrary).count
+            let ratio = sequenced.isEmpty ? 0.0 : Double(libCount) / Double(sequenced.count)
+            let libPct = Int((ratio * 100).rounded())
+            let detail = MixDetail(
+                mix: fallbackCard,
+                tracks: sequenced,
+                mode: effectiveMode,
+                style: style,
+                libraryRatio: ratio,
+                insightsNote: "\(style.displayTitle) · \(libPct)% Library / \(100 - libPct)% Discovery",
+                generatedAt: Int(Date().timeIntervalSince1970)
+            )
+            mixDetailCache[key] = sequenced
+            mixDetailMetaCache[key] = detail
+            return detail
+        }
+
         if !isDiscoveryCompanionActive {
             if let fetched = try? await subsonicClient.fetchStandaloneMixTracks(
                 account: account,
                 mixId: mixId,
                 mood: mood,
-                mode: preferredRadioMode,
+                mode: mode ?? preferredRadioMode,
                 starredFallback: starredTracks
             ) {
-                mixDetailCache[key] = fetched
-                return fetched.filter { !deletedTrackIds.contains($0.id) }
+                let sequenced = sequenceLocally(fetched, style: style).filter { !deletedTrackIds.contains($0.id) }
+                let detail = MixDetail(
+                    mix: fallbackCard,
+                    tracks: sequenced,
+                    mode: .familiar,
+                    style: style,
+                    libraryRatio: 1.0,
+                    insightsNote: "\(style.displayTitle) · 100% Direct Navidrome",
+                    generatedAt: Int(Date().timeIntervalSince1970)
+                )
+                mixDetailCache[key] = sequenced
+                mixDetailMetaCache[key] = detail
+                return detail
             }
-            return (mixDetailCache[key] ?? []).filter { !deletedTrackIds.contains($0.id) }
+            return cachedMixDetail(mixId: mixId, mood: mood, mode: mode, style: style)
         }
-        if let detail = try? await apiClient.fetchMix(account: account, mixId: mixId, mood: mood ?? "All", refresh: forceRefresh) {
-            let fetched = detail.tracks
-            mixDetailCache[key] = fetched
-            return fetched.filter { !deletedTrackIds.contains($0.id) }
+
+        if let detail = try? await apiClient.fetchMix(
+            account: account,
+            mixId: mixId,
+            mood: mood ?? "All",
+            mode: mode,
+            style: style,
+            refresh: forceRefresh
+        ) {
+            let filtered = detail.tracks.filter { !deletedTrackIds.contains($0.id) }
+            let cleaned = MixDetail(
+                mix: detail.mix,
+                tracks: filtered,
+                mode: detail.mode,
+                style: detail.style,
+                libraryRatio: detail.libraryRatio,
+                insightsNote: detail.insightsNote,
+                generatedAt: detail.generatedAt
+            )
+            mixDetailCache[key] = filtered
+            mixDetailMetaCache[key] = cleaned
+            return cleaned
         }
-        return (mixDetailCache[key] ?? []).filter { !deletedTrackIds.contains($0.id) }
+        return cachedMixDetail(mixId: mixId, mood: mood, mode: mode, style: style)
+    }
+
+    public func loadMixTracks(mixId: String, mood: String?, forceRefresh: Bool = false) async -> [Track] {
+        let detail = await loadMixDetail(
+            mixId: mixId,
+            mood: mood,
+            mode: nil,
+            style: .natural,
+            forceRefresh: forceRefresh
+        )
+        return detail?.tracks ?? cachedMixTracks(mixId: mixId, mood: mood) ?? []
     }
 
     public func cachedAlbumTracks(albumId: String) -> [Track]? {
