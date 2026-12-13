@@ -25,6 +25,8 @@ import {
   type HomeFeed,
   type LyricsResponse,
   type MixCard,
+  type MixDetail,
+  type MixStyle,
   type PlaybackEventKind,
   type PlaylistSummary,
   type RadioBatch,
@@ -169,6 +171,16 @@ interface CadenceContextValue {
   removeTrackFromPlaylist: (playlistId: string, songIndex: number, track: Track) => Promise<boolean>;
   loadMixTracks: (mixId: string, mood?: string, forceRefresh?: boolean) => Promise<Track[]>;
   getCachedMixTracks: (mixId: string, mood?: string) => Track[] | null;
+  loadMixDetail: (
+    mixId: string,
+    mood?: string,
+    options?: { mode?: RadioMode; style?: MixStyle; forceRefresh?: boolean }
+  ) => Promise<MixDetail>;
+  getCachedMixDetail: (
+    mixId: string,
+    mood?: string,
+    options?: { mode?: RadioMode; style?: MixStyle }
+  ) => MixDetail | null;
   loadAlbumTracks: (albumId: string) => Promise<Track[]>;
   getCachedAlbumTracks: (albumId: string) => Track[] | null;
   loadPlaylistTracks: (playlistId: string) => Promise<Track[]>;
@@ -294,6 +306,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   const refreshSessionPromiseRef = useRef<Promise<UserAccount | null> | null>(null);
 
   const mixCacheRef = useRef<Record<string, Track[]>>({});
+  const mixDetailCacheRef = useRef<Record<string, MixDetail>>({});
   const albumCacheRef = useRef<Record<string, Track[]>>({});
   const playlistCacheRef = useRef<Record<string, Track[]>>({});
   const radioModeCacheRef = useRef<Record<string, Partial<Record<RadioMode, Track[]>>>>({});
@@ -964,7 +977,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     };
     const demoCaps: ServerCapabilities = {
       service: "cadence",
-      version: "demo",
+      version: "0.4.1",
       discovery_enabled: true,
       full_discovery_streaming: true,
       save_to_library_enabled: true,
@@ -1642,21 +1655,103 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
-  const loadMixTracks = useCallback(
-    async (mixId: string, mood = selectedMood, forceRefresh = false): Promise<Track[]> => {
-      const key = `${mixId}|${mood}`;
+  const sequenceTracksLocally = useCallback((rawTracks: Track[], style: MixStyle): Track[] => {
+    const remaining = [...rawTracks];
+    if (style === "deep_cuts") {
+      remaining.sort((a, b) => (a.play_count ?? 0) - (b.play_count ?? 0));
+    } else if (style === "upbeat") {
+      remaining.sort((a, b) => (b.bpm ?? 110) - (a.bpm ?? 110));
+    } else if (style === "chill") {
+      remaining.sort((a, b) => (a.bpm ?? 95) - (b.bpm ?? 95));
+    } else {
+      for (let i = remaining.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [remaining[i], remaining[j]] = [remaining[j], remaining[i]];
+      }
+    }
+    const spaced: Track[] = [];
+    while (remaining.length > 0) {
+      const lastArtist = spaced[spaced.length - 1]?.artist.trim().toLowerCase() ?? "";
+      const nextIdx = remaining.findIndex((t) => t.artist.trim().toLowerCase() !== lastArtist);
+      const pickIdx = nextIdx >= 0 ? nextIdx : 0;
+      spaced.push(remaining.splice(pickIdx, 1)[0]);
+    }
+    return spaced;
+  }, []);
+
+  const loadMixDetail = useCallback(
+    async (
+      mixId: string,
+      mood = selectedMood,
+      options?: { mode?: RadioMode; style?: MixStyle; forceRefresh?: boolean }
+    ): Promise<MixDetail> => {
+      const mode = options?.mode;
+      const style: MixStyle = options?.style ?? "natural";
+      const forceRefresh = Boolean(options?.forceRefresh);
+      const cacheKey = `${mixId}|${mood}|${mode ?? "default"}|${style}`;
       const acct = accountRef.current;
-      if (!acct) return mixCacheRef.current[key] ?? [];
+      const fallbackCard: MixCard = homeFeedRef.current?.made_for_you.find(
+        (m) => m.id === mixId
+      ) ?? {
+        id: mixId,
+        title: mixId,
+        subtitle: "Curated mix",
+        accent_hex: "#FF3B5C",
+        track_count: 0,
+        artwork_urls: [],
+        badge: "MADE FOR YOU",
+      };
+      if (!acct) {
+        const existing = mixDetailCacheRef.current[cacheKey];
+        if (existing) {
+          return {
+            ...existing,
+            tracks: existing.tracks.filter((t) => !deletedTrackIds.has(t.id)),
+          };
+        }
+        return { mix: fallbackCard, tracks: [] };
+      }
+
       if (acct.isDemo) {
-        const list =
-          mixId === "discover-mix" || mixId === "new-releases"
+        const effectiveMode: RadioMode =
+          mode ??
+          (mixId === "discover-mix" || mixId === "new-releases"
+            ? "discover"
+            : mixId === "replay-mix" || mixId === "forgotten-favorites"
+              ? "familiar"
+              : "balanced");
+        const pool =
+          effectiveMode === "discover"
             ? DEMO_DISCOVERY_TRACKS
-            : mixId === "replay-mix"
+            : effectiveMode === "familiar"
               ? DEMO_LIBRARY_TRACKS
               : [...DEMO_LIBRARY_TRACKS, ...DEMO_DISCOVERY_TRACKS];
-        mixCacheRef.current[key] = list;
-        return list.filter((t) => !deletedTrackIds.has(t.id));
+        const sequenced = sequenceTracksLocally(pool, style).filter(
+          (t) => !deletedTrackIds.has(t.id)
+        );
+        const libCount = sequenced.filter((t) => t.in_library).length;
+        const ratio = sequenced.length > 0 ? Math.round((libCount / sequenced.length) * 100) / 100 : 0;
+        const styleLabels: Record<MixStyle, string> = {
+          natural: "Natural flow",
+          deep_cuts: "Deep cuts",
+          upbeat: "High energy",
+          chill: "Chill down",
+        };
+        const libPct = Math.round(ratio * 100);
+        const detail: MixDetail = {
+          mix: fallbackCard,
+          tracks: sequenced,
+          mode: effectiveMode,
+          style,
+          library_ratio: ratio,
+          insights_note: `${styleLabels[style]} · ${libPct}% Library / ${100 - libPct}% Discovery`,
+          generated_at: Math.floor(Date.now() / 1000),
+        };
+        mixCacheRef.current[`${mixId}|${mood}`] = sequenced;
+        mixDetailCacheRef.current[cacheKey] = detail;
+        return detail;
       }
+
       if (!capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
         let list: Track[] = [];
         if (mixId === "library-replay") {
@@ -1671,16 +1766,44 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         } else {
           list = await subsonicApi.fetchRandomSongs(acct, 25);
         }
-        mixCacheRef.current[key] = list;
-        return list.filter((t) => !deletedTrackIds.has(t.id));
+        const sequenced = sequenceTracksLocally(list, style).filter(
+          (t) => !deletedTrackIds.has(t.id)
+        );
+        const detail: MixDetail = {
+          mix: fallbackCard,
+          tracks: sequenced,
+          mode: "familiar",
+          style,
+          library_ratio: 1,
+          insights_note: "Direct Navidrome · 100% Library",
+          generated_at: Math.floor(Date.now() / 1000),
+        };
+        mixCacheRef.current[`${mixId}|${mood}`] = sequenced;
+        mixDetailCacheRef.current[cacheKey] = detail;
+        return detail;
       }
+
       const detail = await withAuthRetry(acct, (active) =>
-        cadenceApi.fetchMix(active, mixId, mood, forceRefresh)
+        cadenceApi.fetchMix(active, mixId, mood, forceRefresh, new Date().getHours(), {
+          mode,
+          style,
+        })
       );
-      mixCacheRef.current[key] = detail.tracks;
-      return detail.tracks.filter((t) => !deletedTrackIds.has(t.id));
+      const filteredTracks = detail.tracks.filter((t) => !deletedTrackIds.has(t.id));
+      const cleanDetail: MixDetail = { ...detail, tracks: filteredTracks };
+      mixCacheRef.current[`${mixId}|${mood}`] = filteredTracks;
+      mixDetailCacheRef.current[cacheKey] = cleanDetail;
+      return cleanDetail;
     },
-    [deletedTrackIds, selectedMood, withAuthRetry]
+    [deletedTrackIds, selectedMood, sequenceTracksLocally, withAuthRetry]
+  );
+
+  const loadMixTracks = useCallback(
+    async (mixId: string, mood = selectedMood, forceRefresh = false): Promise<Track[]> => {
+      const detail = await loadMixDetail(mixId, mood, { forceRefresh });
+      return detail.tracks;
+    },
+    [loadMixDetail, selectedMood]
   );
 
   const loadAlbumTracks = useCallback(
@@ -1731,6 +1854,23 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     (mixId: string, mood = selectedMood): Track[] | null => {
       const list = mixCacheRef.current[`${mixId}|${mood}`];
       return list ? list.filter((t) => !deletedTrackIds.has(t.id)) : null;
+    },
+    [deletedTrackIds, selectedMood]
+  );
+
+  const getCachedMixDetail = useCallback(
+    (
+      mixId: string,
+      mood = selectedMood,
+      options?: { mode?: RadioMode; style?: MixStyle }
+    ): MixDetail | null => {
+      const key = `${mixId}|${mood}|${options?.mode ?? "default"}|${options?.style ?? "natural"}`;
+      const cached = mixDetailCacheRef.current[key];
+      if (!cached) return null;
+      return {
+        ...cached,
+        tracks: cached.tracks.filter((t) => !deletedTrackIds.has(t.id)),
+      };
     },
     [deletedTrackIds, selectedMood]
   );
@@ -2076,6 +2216,8 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         removeTrackFromPlaylist,
         loadMixTracks,
         getCachedMixTracks,
+        loadMixDetail,
+        getCachedMixDetail,
         loadAlbumTracks,
         getCachedAlbumTracks,
         loadPlaylistTracks,

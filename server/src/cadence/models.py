@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from cadence import __version__
 
 RadioMode = Literal["familiar", "balanced", "discover"]
+MixStyle = Literal["natural", "deep_cuts", "upbeat", "chill"]
 TrackSource = Literal["library", "discovery"]
 ListeningEventType = Literal[
     "play_start",
@@ -146,6 +147,11 @@ class HomeFeedResponse(BaseModel):
 class MixDetailResponse(BaseModel):
     mix: MixCardDTO
     tracks: list[TrackDTO]
+    mode: RadioMode = "balanced"
+    style: MixStyle = "natural"
+    library_ratio: float = 0.5
+    insights_note: str | None = None
+    generated_at: int | None = None
 
 
 class RadioStartRequest(BaseModel):

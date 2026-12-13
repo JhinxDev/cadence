@@ -4,6 +4,13 @@ All notable changes to Cadence will be documented in this file.
 
 ## Unreleased
 
+## [0.4.1] - 2026-12-13
+
+### Added & Improved
+- **Natural Mix Engine (`server/`):** Added `_sequence_natural_mix` and cross-pool artist anti-clumping in `engine/mixes.py`, combining weighted varied openers, organic deficit-driven Library/Discovery blending, 3-artist cooldown windows, skip suppression, energy shaping, and rolling rotation seeds (`refresh=true` generates a fresh mix sequence). Extended `GET /api/v1/mixes/{mix_id}` with `mode`, `style` (`natural`, `deep_cuts`, `upbeat`, `chill`), and `seed` query params plus `library_ratio`, `insights_note`, and `generated_at` response fields.
+- **Interactive Mix Tuner (iOS & Desktop):** Upgraded `MixDetailView` across iOS and Windows Desktop with **Blend** pills (`Familiar`, `Balanced`, `Discover`), **Flow** pills (`Natural Flow`, `Deep Cuts`, `High Energy`, `Chill Down`), a live Library vs. Discovery split bar with mix intelligence notes, and a **Remix** button for instant fresh sequencing.
+- **Desktop Version Visibility & Above-the-Fold Home Polish:** Added a persistent `v0.4.1` version pill in the Windows Desktop `Sidebar` (plus Companion server version in Settings and `App Version` in iOS `SettingsView`). Promoted the live 2-page **Speed Dial** right to the top of Desktop Home with a live **Listening Pulse** quick pill and Radio action directly in the top bar.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added & Improved

@@ -77,8 +77,8 @@ The Tauri 2 Windows client (`desktop/`) adapts the Cadence Obsidian tokens into 
 
 ## Live Adaptive Intelligence & Editorial Overhaul (`2026-12-13`)
 
-- **Live 2-Page Speed Dial & Adaptive Shelves:** Both iOS (`HomeView`) and Windows Desktop (`HomeView`) render a live 2-page Speed Dial with contextual pills (`RECENT`, `ON REPEAT`, time-of-day, `FRESH`), affinity-annotated Quick Picks, a compact header **Offline** quick-access pill, a **Worth Saving** discovery shelf with 1-tap `Save to Library`, and a compact **Listening Pulse** card opening an interactive analytics breakdown (`ListeningPulseSheet` / `<dialog>`).
-- **Editorial Mixes & Smart Search Hub:** Mix cards adopt directional accent scrims, top-left badges, and dynamic Time-of-Day and Artist Mixes (`Mixes & Radio` + `MixDetailView`). Search idle state surfaces Recent Searches, artwork-backed **Picked From Your Listening** suggestions, and icon+gradient+artwork **Browse Vibes** tiles.
+- **Live 2-Page Speed Dial & Adaptive Shelves:** Both iOS (`HomeView`) and Windows Desktop (`HomeView`) lead above the fold with a live 2-page Speed Dial with contextual pills (`RECENT`, `ON REPEAT`, time-of-day, `FRESH`), affinity-annotated Quick Picks, compact header **Offline** and **Listening Pulse** quick-access pills, a **Worth Saving** discovery shelf with 1-tap `Save to Library`, and a compact **Listening Pulse** card opening an interactive analytics breakdown (`ListeningPulseSheet` / `<dialog>`). Desktop also displays the active app version pill cleanly in the left rail footer.
+- **Editorial Mixes, Mix Tuner & Smart Search Hub:** Mix cards adopt directional accent scrims, top-left badges, and dynamic Time-of-Day and Artist Mixes (`Mixes & Radio` + `MixDetailView`). `MixDetailView` integrates interactive **Blend** (`Familiar`, `Balanced`, `Discover`) and **Flow** (`Natural Flow`, `Deep Cuts`, `High Energy`, `Chill Down`) controls, a Library vs. Discovery ratio bar, and one-tap **Remix** controls. Search idle state surfaces Recent Searches, artwork-backed **Picked From Your Listening** suggestions, and icon+gradient+artwork **Browse Vibes** tiles.
 
 ## Source & License Provenance
 

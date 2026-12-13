@@ -15,6 +15,7 @@ struct SettingsView: View {
                     LabeledContent("Server", value: serverDisplayLabel)
                     LabeledContent("User", value: appState.account?.username ?? "-")
                     LabeledContent("Connection Mode", value: modeTitle)
+                    LabeledContent("App Version", value: appVersionDisplay)
 
                     modeSummaryRow
                 }
@@ -126,6 +127,12 @@ struct SettingsView: View {
             return "Demo Catalog"
         }
         return appState.account?.serverURL ?? "Not connected"
+    }
+
+    private var appVersionDisplay: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.1"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        return build.isEmpty ? "v\(short)" : "v\(short) (\(build))"
     }
 
     private var modeTitle: String {

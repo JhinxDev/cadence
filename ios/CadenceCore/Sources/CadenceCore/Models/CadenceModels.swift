@@ -22,6 +22,24 @@ public enum RadioMode: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum MixStyle: String, Codable, CaseIterable, Sendable, Identifiable {
+    case natural
+    case deepCuts = "deep_cuts"
+    case upbeat
+    case chill
+
+    public var id: String { rawValue }
+
+    public var displayTitle: String {
+        switch self {
+        case .natural: return "Natural Flow"
+        case .deepCuts: return "Deep Cuts"
+        case .upbeat: return "High Energy"
+        case .chill: return "Chill Down"
+        }
+    }
+}
+
 public enum TrackSource: String, Codable, Sendable {
     case library
     case discovery
@@ -587,10 +605,46 @@ public struct SearchHome: Codable, Sendable {
 public struct MixDetail: Codable, Sendable {
     public let mix: MixCard
     public let tracks: [Track]
+    public let mode: RadioMode?
+    public let style: MixStyle?
+    public let libraryRatio: Double?
+    public let insightsNote: String?
+    public let generatedAt: Int?
 
-    public init(mix: MixCard, tracks: [Track]) {
+    enum CodingKeys: String, CodingKey {
+        case mix, tracks, mode, style
+        case libraryRatio = "library_ratio"
+        case insightsNote = "insights_note"
+        case generatedAt = "generated_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.mix = try c.decode(MixCard.self, forKey: .mix)
+        self.tracks = try c.decodeIfPresent([Track].self, forKey: .tracks) ?? []
+        self.mode = try c.decodeIfPresent(RadioMode.self, forKey: .mode)
+        self.style = try c.decodeIfPresent(MixStyle.self, forKey: .style)
+        self.libraryRatio = try c.decodeIfPresent(Double.self, forKey: .libraryRatio)
+        self.insightsNote = try c.decodeIfPresent(String.self, forKey: .insightsNote)
+        self.generatedAt = try c.decodeIfPresent(Int.self, forKey: .generatedAt)
+    }
+
+    public init(
+        mix: MixCard,
+        tracks: [Track],
+        mode: RadioMode? = nil,
+        style: MixStyle? = nil,
+        libraryRatio: Double? = nil,
+        insightsNote: String? = nil,
+        generatedAt: Int? = nil
+    ) {
         self.mix = mix
         self.tracks = tracks
+        self.mode = mode
+        self.style = style
+        self.libraryRatio = libraryRatio
+        self.insightsNote = insightsNote
+        self.generatedAt = generatedAt
     }
 }
 

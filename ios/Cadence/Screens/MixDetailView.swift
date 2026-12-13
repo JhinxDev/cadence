@@ -5,6 +5,9 @@ struct MixDetailView: View {
     @Environment(AppState.self) private var appState
     let mix: MixCard
     @State private var tracks: [Track] = []
+    @State private var mixDetail: MixDetail?
+    @State private var selectedMode: RadioMode?
+    @State private var selectedStyle: MixStyle = .natural
     @State private var isLoading = true
     @State private var isRefreshing = false
 
@@ -14,7 +17,7 @@ struct MixDetailView: View {
             AmbientObsidianBackdrop(tint: accent)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 18) {
                     VStack(spacing: 12) {
                         MixCollageArtwork(mix: mix, size: 220, showsEditorialStyle: true)
                             .shadow(color: accent.opacity(0.35), radius: 24, y: 12)
@@ -63,7 +66,12 @@ struct MixDetailView: View {
                         HStack(spacing: 12) {
                             Button {
                                 guard !displayedTracks.isEmpty else { return }
-                                appState.player.play(tracks: displayedTracks, startAt: 0, contextTitle: mix.title)
+                                appState.player.play(
+                                    tracks: displayedTracks,
+                                    startAt: 0,
+                                    radioMode: effectiveMode,
+                                    contextTitle: mix.title
+                                )
                             } label: {
                                 Label("Play Mix", systemImage: "play.fill")
                                     .font(.system(size: 15, weight: .bold))
@@ -78,7 +86,12 @@ struct MixDetailView: View {
 
                             Button {
                                 guard !displayedTracks.isEmpty else { return }
-                                appState.player.play(tracks: displayedTracks.shuffled(), startAt: 0, contextTitle: mix.title)
+                                appState.player.play(
+                                    tracks: displayedTracks.shuffled(),
+                                    startAt: 0,
+                                    radioMode: effectiveMode,
+                                    contextTitle: mix.title
+                                )
                             } label: {
                                 Label("Shuffle", systemImage: "shuffle")
                                     .font(.system(size: 15, weight: .semibold))
@@ -91,6 +104,8 @@ struct MixDetailView: View {
                             .disabled(displayedTracks.isEmpty)
                         }
                         .padding(.top, 4)
+
+                        mixTunerCard(accent: accent)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 16)
@@ -127,10 +142,15 @@ struct MixDetailView: View {
                                 TrackRowView(
                                     track: track,
                                     onTap: {
-                                        appState.player.play(tracks: displayedTracks, startAt: index, contextTitle: mix.title)
+                                        appState.player.play(
+                                            tracks: displayedTracks,
+                                            startAt: index,
+                                            radioMode: effectiveMode,
+                                            contextTitle: mix.title
+                                        )
                                     },
                                     onStartRadio: {
-                                        Task { await appState.playTrackAndStartRadio(track) }
+                                        Task { await appState.playTrackAndStartRadio(track, mode: effectiveMode) }
                                     }
                                 )
                             }
@@ -159,16 +179,152 @@ struct MixDetailView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                 }
-                .accessibilityLabel("Refresh mix")
+                .accessibilityLabel("Remix tracks")
             }
         }
-        .task(id: "\(mix.id)|\(appState.selectedMood)") {
-            if let cached = appState.cachedMixTracks(mixId: mix.id, mood: appState.selectedMood), !cached.isEmpty {
-                tracks = cached
+        .task(id: "\(mix.id)|\(appState.selectedMood)|\(selectedMode?.rawValue ?? "default")|\(selectedStyle.rawValue)") {
+            if let cached = appState.cachedMixDetail(
+                mixId: mix.id,
+                mood: appState.selectedMood,
+                mode: selectedMode,
+                style: selectedStyle
+            ), !cached.tracks.isEmpty {
+                mixDetail = cached
+                tracks = cached.tracks
                 isLoading = false
             }
             await loadMix(forceRefresh: false)
         }
+    }
+
+    private func mixTunerCard(accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            mixTunerHeader(accent: accent)
+
+            if appState.isDiscoveryCompanionActive {
+                mixTunerBlendRow(accent: accent)
+            }
+
+            mixTunerStyleRow
+
+            if let note = mixDetail?.insightsNote, !note.isEmpty {
+                mixTunerRatioBar(note: note, ratio: mixDetail?.libraryRatio, accent: accent)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(CadencePalette.surfaceElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(CadencePalette.surfaceStroke, lineWidth: 1)
+        )
+        .padding(.top, 4)
+    }
+
+    private func mixTunerHeader(accent: Color) -> some View {
+        HStack {
+            Text("MIX TUNER")
+                .font(.system(size: 10, weight: .bold))
+                .tracking(0.9)
+                .foregroundStyle(CadencePalette.inkMuted)
+            Spacer()
+            Button {
+                Task {
+                    isRefreshing = true
+                    await loadMix(forceRefresh: true)
+                    isRefreshing = false
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(isRefreshing ? "Remixing..." : "Remix")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(accent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(accent.opacity(0.14), in: Capsule())
+            }
+            .disabled(isRefreshing)
+        }
+    }
+
+    private func mixTunerBlendRow(accent: Color) -> some View {
+        let activeBlend = selectedMode ?? mixDetail?.mode ?? defaultMode
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(RadioMode.allCases, id: \.self) { mode in
+                    let isSelected = activeBlend == mode
+                    let pillBg: Color = isSelected ? accent : CadencePalette.surfaceGlass
+                    let pillFg: Color = isSelected ? .white : CadencePalette.inkSecondary
+                    Button {
+                        selectedMode = mode
+                    } label: {
+                        Text(mode.displayTitle)
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(pillBg, in: Capsule())
+                            .foregroundStyle(pillFg)
+                    }
+                }
+            }
+        }
+    }
+
+    private var mixTunerStyleRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(MixStyle.allCases, id: \.self) { style in
+                    let isSelected = selectedStyle == style
+                    let pillBg: Color = isSelected ? CadencePalette.inkPrimary : CadencePalette.surfaceGlass
+                    let pillFg: Color = isSelected ? CadencePalette.canvasBase : CadencePalette.inkSecondary
+                    Button {
+                        selectedStyle = style
+                    } label: {
+                        Text(style.displayTitle)
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(pillBg, in: Capsule())
+                            .foregroundStyle(pillFg)
+                    }
+                }
+            }
+        }
+    }
+
+    private func mixTunerRatioBar(note: String, ratio: Double?, accent: Color) -> some View {
+        let clamped = CGFloat(min(1.0, max(0.0, ratio ?? 0.5)))
+        return VStack(alignment: .leading, spacing: 6) {
+            if ratio != nil {
+                GeometryReader { geo in
+                    let fillWidth = max(4.0, geo.size.width * clamped)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(CadencePalette.accentDiscovery.opacity(0.38))
+                        Capsule()
+                            .fill(accent)
+                            .frame(width: fillWidth)
+                    }
+                }
+                .frame(height: 5)
+            }
+            Text(note)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(CadencePalette.inkSecondary)
+        }
+    }
+
+    private var defaultMode: RadioMode {
+        if mix.id == "discover-mix" || mix.id == "new-releases" { return .discover }
+        if mix.id == "replay-mix" || mix.id == "forgotten-favorites" { return .familiar }
+        return .balanced
+    }
+
+    private var effectiveMode: RadioMode {
+        selectedMode ?? mixDetail?.mode ?? appState.preferredRadioMode
     }
 
     private var displayedTracks: [Track] {
@@ -182,9 +338,17 @@ struct MixDetailView: View {
 
     private func loadMix(forceRefresh: Bool) async {
         defer { isLoading = false }
-        let fetched = await appState.loadMixTracks(mixId: mix.id, mood: appState.selectedMood, forceRefresh: forceRefresh)
-        if !fetched.isEmpty || tracks.isEmpty {
-            tracks = fetched
+        if let fetched = await appState.loadMixDetail(
+            mixId: mix.id,
+            mood: appState.selectedMood,
+            mode: selectedMode,
+            style: selectedStyle,
+            forceRefresh: forceRefresh
+        ) {
+            mixDetail = fetched
+            if !fetched.tracks.isEmpty || tracks.isEmpty {
+                tracks = fetched.tracks
+            }
         }
     }
 }

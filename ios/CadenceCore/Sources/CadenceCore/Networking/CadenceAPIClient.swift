@@ -135,13 +135,21 @@ public final class CadenceAPIClient: Sendable {
         account: UserAccount,
         mixId: String,
         mood: String = "All",
+        mode: RadioMode? = nil,
+        style: MixStyle = .natural,
         refresh: Bool = false,
         localHour: Int? = nil
     ) async throws -> MixDetail {
         let encodedMood = mood.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "All"
         let hour = localHour ?? Calendar.current.component(.hour, from: Date())
-        let suffix = refresh ? "&refresh=true" : ""
-        return try await get(account: account, path: "/api/v1/mixes/\(mixId)?mood=\(encodedMood)&local_hour=\(hour)\(suffix)")
+        var query = "/api/v1/mixes/\(mixId)?mood=\(encodedMood)&style=\(style.rawValue)&local_hour=\(hour)"
+        if let mode {
+            query += "&mode=\(mode.rawValue)"
+        }
+        if refresh {
+            query += "&refresh=true"
+        }
+        return try await get(account: account, path: query)
     }
 
     public func recordPlaybackEvent(

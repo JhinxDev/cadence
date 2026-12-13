@@ -1,4 +1,5 @@
 import { Home, Library, Radio, RefreshCw, Search, Settings } from "lucide-react";
+import pkg from "../../package.json";
 import { useCadence } from "../state/CadenceContext";
 import { Artwork } from "./Artwork";
 
@@ -136,6 +137,14 @@ export function Sidebar() {
             aria-hidden="true"
           />
           <span>{modeLabel}</span>
+          <button
+            type="button"
+            className="sidebar-version-pill"
+            title="Open Settings & version details"
+            onClick={() => setIsSettingsOpen(true)}
+          >
+            v{pkg.version}
+          </button>
         </div>
         <button
           type="button"

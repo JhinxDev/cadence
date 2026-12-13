@@ -440,7 +440,7 @@ describe("Dual-mode UI flows (LoginScreen & Direct Navidrome isolation)", () => 
     // Open Settings via interactive Crossfade button and verify Companion Only badge & app version
     fireEvent.click(screen.getByRole("button", { name: "Open crossfade settings" }));
     expect(screen.getByText("Companion Only")).toBeTruthy();
-    expect(screen.getByText(/^v\d+\.\d+\.\d+$/)).toBeTruthy();
+    expect(screen.getAllByText(/^v\d+\.\d+\.\d+$/).length).toBeGreaterThanOrEqual(2);
     const autoSaveToggle = screen.getByLabelText(
       /Auto-save liked discovery songs to Navidrome/i
     ) as HTMLInputElement;
@@ -485,6 +485,21 @@ describe("Dual-mode UI flows (LoginScreen & Direct Navidrome isolation)", () => 
     expect(screen.getByText("Built around your artists & time")).toBeTruthy();
     expect(screen.getAllByText("Evening Unwind").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Zaho Mix").length).toBeGreaterThan(0);
+
+    // Open My Supermix and verify Mix Tuner controls & Remix flow
+    fireEvent.click(screen.getAllByText("My Supermix")[0]);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Deep Cuts" })).toBeTruthy();
+    });
+    expect(screen.getByRole("button", { name: "Familiar" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Balanced" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Discover" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "High Energy" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remix" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Deep Cuts" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Deep cuts/i)).toBeTruthy();
+    });
 
     // Smart Search Hub replaces empty idle screen
     fireEvent.click(screen.getByRole("button", { name: /Search music/i }));

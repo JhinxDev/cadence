@@ -26,6 +26,7 @@ from cadence.models import (
     ListeningPulseDTO,
     MixCardDTO,
     MixDetailResponse,
+    MixStyle,
     RadioMode,
     RadioResponse,
     SearchHomeResponse,
@@ -33,6 +34,16 @@ from cadence.models import (
     SpeedDialItemDTO,
     TrackDTO,
 )
+
+SUPPORTED_MIX_STYLES: tuple[MixStyle, ...] = ("natural", "deep_cuts", "upbeat", "chill")
+_MIX_STYLE_BY_LOWER: dict[str, MixStyle] = {s: s for s in SUPPORTED_MIX_STYLES}
+
+
+def _normalize_mix_style(style: str | None) -> MixStyle:
+    if not style:
+        return "natural"
+    return _MIX_STYLE_BY_LOWER.get(style.strip().lower(), "natural")
+
 
 MOOD_LABELS = ["All", "Chill", "Energize", "Discover"]
 SUPPORTED_MOODS = [
@@ -293,35 +304,300 @@ def _blend_tracks(
             excluded.add(key)
             filtered_disc.append(t)
 
+    def _pick_non_clumping(pool: list[TrackDTO], last_artist: str) -> TrackDTO | None:
+        if not pool:
+            return None
+        if not last_artist:
+            return pool.pop(0)
+        for idx, cand in enumerate(pool[:6]):
+            if cand.artist.strip().lower() != last_artist:
+                return pool.pop(idx)
+        return pool.pop(0)
+
     if mode == "discover":
-        return filtered_disc[:count]
+        out_disc: list[TrackDTO] = []
+        pool_d = list(filtered_disc)
+        while pool_d and len(out_disc) < count:
+            last_art = out_disc[-1].artist.strip().lower() if out_disc else ""
+            picked = _pick_non_clumping(pool_d, last_art)
+            if picked:
+                out_disc.append(picked)
+        return out_disc[:count]
 
     lib_ratio = RADIO_LIB_RATIOS[mode]
     disc_ratio = 1.0 - lib_ratio
     blended: list[TrackDTO] = []
+    pool_lib = list(filtered_lib)
+    pool_disc = list(filtered_disc)
     lib_idx = 0
     disc_idx = 0
 
-    while len(blended) < count:
-        has_lib = lib_idx < len(filtered_lib)
-        has_disc = disc_idx < len(filtered_disc)
-        if has_lib and has_disc:
+    while len(blended) < count and (pool_lib or pool_disc):
+        last_art = blended[-1].artist.strip().lower() if blended else ""
+        if pool_lib and pool_disc:
             if (lib_idx + 0.5) / lib_ratio <= (disc_idx + 0.5) / disc_ratio:
-                blended.append(filtered_lib[lib_idx])
+                picked = _pick_non_clumping(pool_lib, last_art)
                 lib_idx += 1
             else:
-                blended.append(filtered_disc[disc_idx])
+                picked = _pick_non_clumping(pool_disc, last_art)
                 disc_idx += 1
-        elif has_lib:
-            blended.append(filtered_lib[lib_idx])
+        elif pool_lib:
+            picked = _pick_non_clumping(pool_lib, last_art)
             lib_idx += 1
-        elif has_disc:
-            blended.append(filtered_disc[disc_idx])
-            disc_idx += 1
         else:
-            break
+            picked = _pick_non_clumping(pool_disc, last_art)
+            disc_idx += 1
+        if picked:
+            blended.append(picked)
 
     return blended[:count]
+
+
+def _style_bonus(
+    track: TrackDTO,
+    style: MixStyle,
+    analytics: UserAnalytics | None,
+) -> float:
+    """Compute mix-style affinity adjustment on top of base taste scoring."""
+    haystack = f"{track.genre or ''} {track.album} {track.title} {track.reason or ''}".lower()
+    if style == "deep_cuts":
+        plays = track.play_count or 0
+        aff = analytics.track_affinity(track.artist, track.title) if analytics else None
+        played_7d = aff.plays_7d if aff else 0
+        bonus = 1.8 if (plays <= 2 and played_7d == 0) else (-0.8 if plays >= 6 else 0.4)
+        return bonus
+    if style == "upbeat":
+        is_up = any(kw in haystack for kw in MOOD_KEYWORDS["Energize"] + MOOD_KEYWORDS["Workout"])
+        if is_up or (track.bpm and track.bpm >= 108):
+            return 2.2
+        if track.bpm and track.bpm < 92:
+            return -0.9
+        return 0.0
+    if style == "chill":
+        is_chill = any(kw in haystack for kw in MOOD_KEYWORDS["Chill"] + MOOD_KEYWORDS["Focus"])
+        if is_chill or (track.bpm and track.bpm <= 106):
+            return 2.2
+        if track.bpm and track.bpm > 124:
+            return -0.9
+        return 0.0
+    return 0.0
+
+
+def _sequence_natural_mix(
+    lib_pool: list[TrackDTO],
+    disc_pool: list[TrackDTO],
+    analytics: UserAnalytics | None,
+    *,
+    top_artists: list[str],
+    top_genres: list[str],
+    mode: RadioMode,
+    style: MixStyle,
+    limit: int,
+    rng: random.Random,
+    anchor_artist: str | None = None,
+    max_per_artist: int = 3,
+) -> tuple[list[TrackDTO], float]:
+    """Sequence tracks like an editorial DJ: varied strong opener, organic blend, zero clumping."""
+    jitter_scale = 1.8 if style == "deep_cuts" else (1.1 if style in ("upbeat", "chill") else 1.25)
+
+    def _prepare(tracks: list[TrackDTO], force_discovery: bool = False) -> list[TrackDTO]:
+        deduped: list[TrackDTO] = []
+        seen: set[str] = set()
+        for t in tracks:
+            if force_discovery and t.in_library:
+                continue
+            key = normalize_key(t.artist, t.title)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            deduped.append(t)
+
+        if analytics and analytics.skipped_keys_recent:
+            non_skipped = [
+                t
+                for t in deduped
+                if normalize_key(t.artist, t.title) not in analytics.skipped_keys_recent
+            ]
+            if len(non_skipped) >= 2 or (not deduped):
+                deduped = non_skipped
+
+        scored_pairs: list[tuple[float, TrackDTO]] = []
+        for t in deduped:
+            base = score_track(t, analytics, top_artists=top_artists, top_genres=top_genres)
+            bonus = _style_bonus(t, style, analytics)
+            if anchor_artist and t.artist.strip().lower() == anchor_artist.strip().lower():
+                bonus += 1.4
+            jitter = rng.uniform(0.0, jitter_scale)
+            scored_pairs.append((base + bonus + jitter, t))
+        scored_pairs.sort(key=lambda pair: pair[0], reverse=True)
+        return [pair[1] for pair in scored_pairs]
+
+    avail_lib = [] if mode == "discover" else _prepare(lib_pool, force_discovery=False)
+    avail_disc = _prepare(disc_pool, force_discovery=True)
+
+    # Deduplicate across pools by artist+title while keeping preferred pool entries
+    pool_keys_seen: set[str] = set()
+    clean_lib: list[TrackDTO] = []
+    for t in avail_lib:
+        k = normalize_key(t.artist, t.title)
+        if k not in pool_keys_seen:
+            pool_keys_seen.add(k)
+            clean_lib.append(t)
+    clean_disc: list[TrackDTO] = []
+    for t in avail_disc:
+        k = normalize_key(t.artist, t.title)
+        if k not in pool_keys_seen:
+            pool_keys_seen.add(k)
+            clean_disc.append(t)
+
+    avail_lib = clean_lib
+    avail_disc = clean_disc
+
+    target_lib_ratio = RADIO_LIB_RATIOS[mode]
+    out: list[TrackDTO] = []
+    recent_artists: list[str] = []
+    recent_albums: list[str] = []
+    artist_counts: Counter[str] = Counter()
+    lib_picked = 0
+    same_source_run = 0
+    last_source: str | None = None
+    anchor_low = anchor_artist.strip().lower() if anchor_artist else ""
+
+    def _allowed_artist_cap(art_low: str) -> int:
+        if anchor_low and art_low == anchor_low:
+            return max(4, max_per_artist)
+        return max_per_artist
+
+    def _pick_from_pool(
+        pool: list[TrackDTO], *, is_opener: bool = False, max_pass: int = 3
+    ) -> TrackDTO | None:
+        if not pool:
+            return None
+        if is_opener:
+            top_window = min(len(pool), 5)
+            idx = rng.randrange(top_window)
+            return pool.pop(idx)
+
+        # Tier 1: strict artist cooldown (window 3, or 2 for anchor artist) + distinct album + cap
+        # Tier 2: avoid immediate back-to-back artist + respect cap
+        # Tier 3: relax cooldown if pool has limited distinct artists
+        for pass_level in range(1, max_pass + 1):
+            for idx, cand in enumerate(pool):
+                art_low = cand.artist.strip().lower()
+                alb_low = cand.album.strip().lower()
+                cap = _allowed_artist_cap(art_low)
+                if pass_level <= 2 and art_low and artist_counts[art_low] >= cap:
+                    continue
+                if pass_level == 1 and art_low:
+                    cooldown = 2 if (anchor_low and art_low == anchor_low) else 3
+                    if art_low in recent_artists[-cooldown:]:
+                        continue
+                    if alb_low and recent_albums and alb_low == recent_albums[-1]:
+                        continue
+                elif (
+                    pass_level == 2 and art_low and recent_artists and art_low == recent_artists[-1]
+                ):
+                    continue
+                return pool.pop(idx)
+        return pool.pop(0) if max_pass >= 3 else None
+
+    while len(out) < limit and (avail_lib or avail_disc):
+        is_opener = len(out) == 0
+        if mode == "discover" or not avail_lib:
+            use_lib = False
+        elif not avail_disc:
+            use_lib = True
+        elif is_opener:
+            if target_lib_ratio >= 0.70:
+                use_lib = True
+            elif target_lib_ratio <= 0.10:
+                use_lib = False
+            else:
+                use_lib = rng.random() < (target_lib_ratio + 0.15)
+        else:
+            current_ratio = lib_picked / len(out)
+            deficit = target_lib_ratio - current_ratio
+            prob_lib = max(0.12, min(0.88, target_lib_ratio + deficit * 1.4))
+            max_run = 4 if mode == "familiar" else 2
+            if last_source == "lib" and same_source_run >= max_run:
+                use_lib = False
+            elif last_source == "disc" and same_source_run >= max_run:
+                use_lib = True
+            else:
+                use_lib = rng.random() < prob_lib
+
+        familiar_cap_reached = (
+            mode == "familiar"
+            and lib_picked > 0
+            and len(out) >= 4
+            and (lib_picked / (len(out) + 1)) < 0.65
+        )
+        if not avail_lib and not use_lib and familiar_cap_reached:
+            break
+
+        primary_pool = avail_lib if use_lib else avail_disc
+        alt_pool = avail_disc if use_lib else avail_lib
+
+        picked = _pick_from_pool(primary_pool, is_opener=is_opener, max_pass=2)
+        if picked is None and not (use_lib and familiar_cap_reached):
+            picked = _pick_from_pool(alt_pool, is_opener=is_opener, max_pass=2)
+        if picked is None:
+            picked = _pick_from_pool(primary_pool, is_opener=is_opener, max_pass=3)
+        if picked is None and not (use_lib and familiar_cap_reached):
+            picked = _pick_from_pool(alt_pool, is_opener=is_opener, max_pass=3)
+        if picked is None:
+            break
+
+        source_tag = "lib" if picked.in_library else "disc"
+        if source_tag == last_source:
+            same_source_run += 1
+        else:
+            last_source = source_tag
+            same_source_run = 1
+        if picked.in_library:
+            lib_picked += 1
+
+        art_low = picked.artist.strip().lower()
+        alb_low = picked.album.strip().lower()
+        if art_low:
+            artist_counts[art_low] += 1
+        recent_artists.append(art_low)
+        recent_albums.append(alb_low)
+        out.append(picked)
+
+    # Gentle energy shaping for upbeat / chill while preserving opener and artist separation
+    if len(out) >= 6 and style in ("upbeat", "chill"):
+        head = out[:1]
+        tail = out[1:]
+        with_bpm = [t for t in tail if t.bpm]
+        if len(with_bpm) >= 4:
+            # Soft nudges among adjacent pairs that do not create back-to-back artist repeats
+            for i in range(len(tail) - 1):
+                a, b = tail[i], tail[i + 1]
+                if not a.bpm or not b.bpm:
+                    continue
+                swap = (a.bpm > b.bpm + 12) if style == "upbeat" else (a.bpm + 12 < b.bpm)
+                if not swap:
+                    continue
+                prev_art = (
+                    head[-1].artist.strip().lower()
+                    if i == 0
+                    else tail[i - 1].artist.strip().lower()
+                )
+                next_art = tail[i + 2].artist.strip().lower() if i + 2 < len(tail) else ""
+                if (
+                    b.artist.strip().lower() != prev_art
+                    and a.artist.strip().lower() != next_art
+                    and b.artist.strip().lower() != a.artist.strip().lower()
+                ):
+                    tail[i], tail[i + 1] = b, a
+        out = head + tail
+
+    top_ctx = ([anchor_artist] + top_artists) if anchor_artist else top_artists
+    annotated = [annotate_track(t, analytics, top_artists=top_ctx) for t in out[:limit]]
+    actual_lib = sum(1 for t in annotated if t.in_library)
+    actual_ratio = round(actual_lib / len(annotated), 2) if annotated else 0.0
+    return annotated, actual_ratio
 
 
 class DiscoveryEngine:
@@ -345,10 +621,14 @@ class DiscoveryEngine:
         self.catalog = catalog
         self._taste_cache: dict[tuple[str, str], tuple[float, TasteProfile]] = {}
         self._home_cache: dict[tuple[str, str, str], tuple[float, HomeFeedResponse]] = {}
-        self._mix_cache: dict[tuple[str, str, str, str], tuple[float, MixDetailResponse]] = {}
+        self._mix_cache: dict[
+            tuple[str, str, str, str, str, str], tuple[float, MixDetailResponse]
+        ] = {}
         self._inflight_taste: dict[tuple[str, str], asyncio.Task[TasteProfile]] = {}
         self._inflight_home: dict[tuple[str, str, str], asyncio.Task[HomeFeedResponse]] = {}
-        self._inflight_mix: dict[tuple[str, str, str, str], asyncio.Task[MixDetailResponse]] = {}
+        self._inflight_mix: dict[
+            tuple[str, str, str, str, str, str], asyncio.Task[MixDetailResponse]
+        ] = {}
         self._user_gen: dict[str, int] = {}
         self._radio_pools: dict[str, _RadioPool] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
@@ -918,19 +1198,32 @@ class DiscoveryEngine:
             time_bucket=analytics.time_bucket,
         )
 
+    @staticmethod
+    def _default_mode_for_mix(mix_id: str) -> RadioMode:
+        if mix_id in ("discover-mix", "new-releases"):
+            return "discover"
+        if mix_id in ("replay-mix", "forgotten-favorites"):
+            return "familiar"
+        return "balanced"
+
     def _get_or_start_mix_task(
         self,
         username: str,
         password: str,
         mix_id: str,
         active_mood: str,
+        effective_mode: RadioMode,
+        active_style: MixStyle,
+        force_refresh: bool = False,
         local_hour: int | None = None,
+        seed: int | None = None,
     ) -> asyncio.Task[MixDetailResponse]:
         bucket_key = resolve_time_bucket(local_hour)[0]
-        key = (username, mix_id, active_mood, bucket_key)
-        existing = self._inflight_mix.get(key)
-        if existing is not None and not existing.done():
-            return existing
+        key = (username, mix_id, active_mood, bucket_key, effective_mode, active_style)
+        if not force_refresh and seed is None:
+            existing = self._inflight_mix.get(key)
+            if existing is not None and not existing.done():
+                return existing
 
         gen = self._user_gen.get(username, 0)
 
@@ -941,7 +1234,11 @@ class DiscoveryEngine:
                     password=password,
                     mix_id=mix_id,
                     active_mood=active_mood,
+                    effective_mode=effective_mode,
+                    active_style=active_style,
+                    force_refresh=force_refresh,
                     local_hour=local_hour,
+                    seed=seed,
                 )
                 if self._user_gen.get(username, 0) == gen:
                     self._mix_cache[key] = (time.monotonic(), detail)
@@ -962,25 +1259,45 @@ class DiscoveryEngine:
         mood: str = "All",
         force_refresh: bool = False,
         local_hour: int | None = None,
+        mode: RadioMode | None = None,
+        style: MixStyle = "natural",
+        seed: int | None = None,
     ) -> MixDetailResponse:
         active_mood = _normalize_mood(mood)
+        effective_mode: RadioMode = mode or self._default_mode_for_mix(mix_id)
+        active_style = _normalize_mix_style(style)
         bucket_key = resolve_time_bucket(local_hour)[0]
-        key = (username, mix_id, active_mood, bucket_key)
+        key = (username, mix_id, active_mood, bucket_key, effective_mode, active_style)
         now = time.monotonic()
         cached = self._mix_cache.get(key)
-        if not force_refresh and cached is not None:
+        if not force_refresh and seed is None and cached is not None:
             age = now - cached[0]
             if age < self._MIX_FRESH_TTL_SEC:
                 return cached[1]
             if age < self._MIX_STALE_TTL_SEC:
                 task = self._get_or_start_mix_task(
-                    username, password, mix_id, active_mood, local_hour=local_hour
+                    username,
+                    password,
+                    mix_id,
+                    active_mood,
+                    effective_mode,
+                    active_style,
+                    force_refresh=False,
+                    local_hour=local_hour,
                 )
                 self._track_background_task(task)
                 return cached[1]
 
         return await self._get_or_start_mix_task(
-            username, password, mix_id, active_mood, local_hour=local_hour
+            username,
+            password,
+            mix_id,
+            active_mood,
+            effective_mode,
+            active_style,
+            force_refresh=force_refresh,
+            local_hour=local_hour,
+            seed=seed,
         )
 
     async def _compute_mix(
@@ -989,7 +1306,11 @@ class DiscoveryEngine:
         password: str,
         mix_id: str,
         active_mood: str,
+        effective_mode: RadioMode = "balanced",
+        active_style: MixStyle = "natural",
+        force_refresh: bool = False,
         local_hour: int | None = None,
+        seed: int | None = None,
     ) -> MixDetailResponse:
         profile = await self.get_taste_profile(username, password, local_hour=local_hour)
         analytics = profile.analytics or build_user_analytics(
@@ -1001,7 +1322,43 @@ class DiscoveryEngine:
             else None
         )
 
-        tracks: list[TrackDTO] = []
+        effective_seed = (
+            seed
+            if seed is not None
+            else (
+                secrets.randbits(32)
+                if force_refresh
+                else hash(
+                    (
+                        username,
+                        mix_id,
+                        active_mood,
+                        effective_mode,
+                        active_style,
+                        int(time.time() // 900),
+                    )
+                )
+            )
+        )
+        rng = random.Random(effective_seed)
+
+        vibe_own = (
+            profile.vibe_tracks.get(active_mood, [])
+            if active_mood not in ("All", "Discover")
+            else []
+        )
+        base_lib_all = _dedupe_tracks(
+            vibe_own
+            + analytics.top_track_dtos
+            + profile.starred_tracks
+            + profile.frequent_tracks
+            + profile.random_pool
+        )
+
+        lib_pool: list[TrackDTO] = []
+        disc_pool: list[TrackDTO] = []
+        anchor_artist: str | None = None
+        limit = 25
         card_title: str
         card_subtitle: str
         card_accent: str
@@ -1024,22 +1381,12 @@ class DiscoveryEngine:
             card_kind = "time"
             card_reason = f"Curated for {analytics.time_label.lower()}"
 
-            disc, _ = await self._discover_for_artists(
+            disc_pool, _ = await self._discover_for_artists(
                 profile,
-                limit_artists=4,
+                limit_artists=5,
                 seed_artists=vibe_seed_artists or None,
             )
-            lib_pool = _dedupe_tracks(
-                profile.starred_tracks + profile.frequent_tracks + profile.random_pool
-            )
-            tracks = self._rank_diversity_tracks(
-                lib_pool + disc,
-                analytics,
-                top_artists=profile.top_artists,
-                top_genres=profile.top_genres,
-                limit=25,
-                max_per_artist=3,
-            )
+            lib_pool = base_lib_all
 
         elif mix_id.startswith("artist-mix-"):
             idx_raw = mix_id.removeprefix("artist-mix-")
@@ -1049,6 +1396,7 @@ class DiscoveryEngine:
                 if idx < len(profile.top_artists)
                 else (profile.top_artists[0] if profile.top_artists else "Your Rotation")
             )
+            anchor_artist = artist_name
             accents = ("#FF3B5C", "#7C5CFF", "#14B8A6")
             card_title = f"{artist_name} Mix"
             card_subtitle = f"{artist_name} blended with similar tracks & fresh cuts"
@@ -1057,20 +1405,23 @@ class DiscoveryEngine:
             card_kind = "artist"
             card_reason = f"Inspired by your {artist_name} plays"
 
-            disc, _ = await self._discover_for_artists(
+            disc_pool, _ = await self._discover_for_artists(
                 profile,
-                limit_artists=3,
+                limit_artists=4,
                 seed_artists=[artist_name],
             )
             own_lib = [
+                t for t in base_lib_all if t.artist.strip().lower() == artist_name.strip().lower()
+            ]
+            # Include other library tracks matching anchor artist genre/orbit for natural variety
+            anchor_genres = {t.genre.strip().lower() for t in own_lib if t.genre}
+            orbit_lib = [
                 t
-                for t in profile.starred_tracks + profile.frequent_tracks + profile.random_pool
-                if t.artist.strip().lower() == artist_name.strip().lower()
+                for t in base_lib_all
+                if t.artist.strip().lower() != artist_name.strip().lower()
+                and (not anchor_genres or (t.genre and t.genre.strip().lower() in anchor_genres))
             ]
-            combined = _dedupe_tracks(own_lib + disc)
-            tracks = [
-                annotate_track(t, analytics, top_artists=[artist_name]) for t in combined[:25]
-            ]
+            lib_pool = _dedupe_tracks(own_lib + orbit_lib + base_lib_all)
 
         elif mix_id == "discover-mix":
             meta = MIX_CATALOG["discover-mix"]
@@ -1080,19 +1431,14 @@ class DiscoveryEngine:
                 meta["accent"],
                 meta["badge"],
             )
-            disc, _ = await self._discover_for_artists(
+            disc_pool, _ = await self._discover_for_artists(
                 profile,
                 limit_artists=6,
                 seed_artists=vibe_seed_artists or None,
             )
-            tracks = self._rank_diversity_tracks(
-                disc,
-                analytics,
-                top_artists=profile.top_artists,
-                top_genres=profile.top_genres,
-                limit=30,
-                max_per_artist=3,
-            )
+            lib_pool = base_lib_all if effective_mode != "discover" else []
+            limit = 30
+
         elif mix_id == "new-releases":
             meta = MIX_CATALOG["new-releases"]
             card_title, card_subtitle, card_accent, card_badge = (
@@ -1108,11 +1454,11 @@ class DiscoveryEngine:
             for r in results:
                 if not isinstance(r, BaseException):
                     raw.extend(r)
-            deduped = _dedupe_tracks(raw, library_keys=profile.library_keys)[:30]
-            await self.db.upsert_discovery_tracks(deduped)
-            tracks = [
-                annotate_track(t, analytics, top_artists=profile.top_artists) for t in deduped
-            ]
+            disc_pool = _dedupe_tracks(raw, library_keys=profile.library_keys)[:35]
+            await self.db.upsert_discovery_tracks(disc_pool)
+            lib_pool = base_lib_all if effective_mode != "discover" else []
+            limit = 30
+
         elif mix_id == "replay-mix":
             meta = MIX_CATALOG["replay-mix"]
             card_title, card_subtitle, card_accent, card_badge = (
@@ -1121,18 +1467,20 @@ class DiscoveryEngine:
                 meta["accent"],
                 meta["badge"],
             )
-            vibe_own = (
-                profile.vibe_tracks.get(active_mood, [])
-                if active_mood not in ("All", "Discover")
-                else []
-            )
-            pool = _dedupe_tracks(
+            lib_pool = _dedupe_tracks(
                 vibe_own
                 + analytics.top_track_dtos
                 + profile.frequent_tracks
                 + profile.starred_tracks
-            )[:25]
-            tracks = [annotate_track(t, analytics, top_artists=profile.top_artists) for t in pool]
+                + profile.random_pool
+            )
+            if effective_mode != "familiar":
+                disc_pool, _ = await self._discover_for_artists(
+                    profile,
+                    limit_artists=4,
+                    seed_artists=vibe_seed_artists or None,
+                )
+
         elif mix_id == "forgotten-favorites":
             meta = MIX_CATALOG["forgotten-favorites"]
             card_title, card_subtitle, card_accent, card_badge = (
@@ -1141,17 +1489,16 @@ class DiscoveryEngine:
                 meta["accent"],
                 meta["badge"],
             )
-            vibe_own = (
-                profile.vibe_tracks.get(active_mood, [])
-                if active_mood not in ("All", "Discover")
-                else []
+            lib_pool = _dedupe_tracks(
+                vibe_own + list(reversed(profile.starred_tracks)) + profile.random_pool
             )
-            pool = list(vibe_own if vibe_own else profile.starred_tracks)
-            random.shuffle(pool)
-            tracks = [
-                annotate_track(t, analytics, top_artists=profile.top_artists)
-                for t in _dedupe_tracks(pool)[:25]
-            ]
+            if effective_mode != "familiar":
+                disc_pool, _ = await self._discover_for_artists(
+                    profile,
+                    limit_artists=4,
+                    seed_artists=vibe_seed_artists or None,
+                )
+
         else:  # supermix
             meta = MIX_CATALOG["supermix"]
             card_title, card_subtitle, card_accent, card_badge = (
@@ -1160,38 +1507,70 @@ class DiscoveryEngine:
                 meta["accent"],
                 meta["badge"],
             )
-            disc, _ = await self._discover_for_artists(
+            disc_pool, _ = await self._discover_for_artists(
                 profile,
                 limit_artists=5,
                 seed_artists=vibe_seed_artists or None,
             )
-            vibe_own = (
-                profile.vibe_tracks.get(active_mood, [])
-                if active_mood not in ("All", "Discover")
-                else []
-            )
-            lib = _dedupe_tracks(
-                vibe_own
-                + analytics.top_track_dtos
-                + profile.starred_tracks
-                + profile.frequent_tracks
-                + profile.random_pool
-            )
-            interleaved: list[TrackDTO] = []
-            for i in range(max(len(lib), len(disc))):
-                if i < len(lib):
-                    interleaved.append(lib[i])
-                if i < len(disc):
-                    interleaved.append(disc[i])
-            tracks = [
-                annotate_track(t, analytics, top_artists=profile.top_artists)
-                for t in _dedupe_tracks(interleaved)[:30]
-            ]
+            lib_pool = base_lib_all
+            limit = 30
 
         if active_mood not in ("All", "Discover"):
-            mood_filtered = [t for t in tracks if _matches_mood(t, active_mood, profile)]
-            if len(mood_filtered) >= 6:
-                tracks = mood_filtered
+            lib_mood = [t for t in lib_pool if _matches_mood(t, active_mood, profile)]
+            if len(lib_mood) >= 6:
+                lib_pool = lib_mood
+            disc_mood = [t for t in disc_pool if _matches_mood(t, active_mood, profile)]
+            if len(disc_mood) >= 6:
+                disc_pool = disc_mood
+
+        tracks, actual_lib_ratio = _sequence_natural_mix(
+            lib_pool=lib_pool,
+            disc_pool=disc_pool,
+            analytics=analytics,
+            top_artists=profile.top_artists,
+            top_genres=profile.top_genres,
+            mode=effective_mode,
+            style=active_style,
+            limit=limit,
+            rng=rng,
+            anchor_artist=anchor_artist,
+            max_per_artist=3,
+        )
+
+        # Fallback if selected mode has an empty primary pool (e.g. cold library without discovery)
+        if not tracks and (lib_pool or disc_pool):
+            fallback_mode: RadioMode = "familiar" if lib_pool else "discover"
+            tracks, actual_lib_ratio = _sequence_natural_mix(
+                lib_pool=lib_pool,
+                disc_pool=disc_pool,
+                analytics=analytics,
+                top_artists=profile.top_artists,
+                top_genres=profile.top_genres,
+                mode=fallback_mode,
+                style=active_style,
+                limit=limit,
+                rng=rng,
+                anchor_artist=anchor_artist,
+                max_per_artist=3,
+            )
+
+        style_labels = {
+            "natural": "Natural flow",
+            "deep_cuts": "Deep cuts",
+            "upbeat": "High energy",
+            "chill": "Chill down",
+        }
+        lib_pct = round(actual_lib_ratio * 100)
+        disc_pct = max(0, 100 - lib_pct)
+        skip_suffix = (
+            f" · {len(analytics.skipped_keys_recent)} skips filtered"
+            if analytics.skipped_keys_recent
+            else f" · Tuned for {analytics.time_label.lower()}"
+        )
+        insights_note = (
+            f"{style_labels[active_style]} · {lib_pct}% Library / "
+            f"{disc_pct}% Discovery{skip_suffix}"
+        )
 
         arts = list(dict.fromkeys([t.artwork_url for t in tracks if t.artwork_url]))[:4]
         featured_artists: list[str] = []
@@ -1215,7 +1594,15 @@ class DiscoveryEngine:
             featured_artists=featured_artists,
             updated_label="Updated live",
         )
-        return MixDetailResponse(mix=card, tracks=tracks)
+        return MixDetailResponse(
+            mix=card,
+            tracks=tracks,
+            mode=effective_mode,
+            style=active_style,
+            library_ratio=actual_lib_ratio,
+            insights_note=insights_note,
+            generated_at=int(time.time()),
+        )
 
     async def build_insights(
         self,
