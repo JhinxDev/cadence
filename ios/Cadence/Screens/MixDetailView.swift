@@ -197,98 +197,18 @@ struct MixDetailView: View {
         }
     }
 
-    @ViewBuilder
     private func mixTunerCard(accent: Color) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("MIX TUNER")
-                    .font(.system(size: 10, weight: .bold))
-                    .tracking(0.9)
-                    .foregroundStyle(CadencePalette.inkMuted)
-                Spacer()
-                Button {
-                    Task {
-                        isRefreshing = true
-                        await loadMix(forceRefresh: true)
-                        isRefreshing = false
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(isRefreshing ? "Remixing..." : "Remix")
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                    .foregroundStyle(accent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(accent.opacity(0.14), in: Capsule())
-                }
-                .disabled(isRefreshing)
-            }
+            mixTunerHeader(accent: accent)
 
             if appState.isDiscoveryCompanionActive {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(RadioMode.allCases, id: \.self) { mode in
-                            let isSelected = (selectedMode ?? mixDetail?.mode ?? defaultMode) == mode
-                            Button {
-                                selectedMode = mode
-                            } label: {
-                                Text(mode.displayTitle)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        isSelected ? accent : CadencePalette.surfaceMuted,
-                                        in: Capsule()
-                                    )
-                                    .foregroundStyle(isSelected ? .white : CadencePalette.inkSecondary)
-                            }
-                        }
-                    }
-                }
+                mixTunerBlendRow(accent: accent)
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(MixStyle.allCases) { style in
-                        let isSelected = selectedStyle == style
-                        Button {
-                            selectedStyle = style
-                        } label: {
-                            Text(style.displayTitle)
-                                .font(.system(size: 12, weight: .semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(
-                                    isSelected ? CadencePalette.inkPrimary : CadencePalette.surfaceMuted,
-                                    in: Capsule()
-                                )
-                                .foregroundStyle(isSelected ? CadencePalette.canvas : CadencePalette.inkSecondary)
-                        }
-                    }
-                }
-            }
+            mixTunerStyleRow
 
             if let note = mixDetail?.insightsNote, !note.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let ratio = mixDetail?.libraryRatio {
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule()
-                                    .fill(CadencePalette.accentDiscovery.opacity(0.38))
-                                Capsule()
-                                    .fill(accent)
-                                    .frame(width: max(4, geo.size.width * CGFloat(min(1, max(0, ratio)))))
-                            }
-                        }
-                        .frame(height: 5)
-                    }
-                    Text(note)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(CadencePalette.inkSecondary)
-                }
+                mixTunerRatioBar(note: note, ratio: mixDetail?.libraryRatio, accent: accent)
             }
         }
         .padding(12)
@@ -299,6 +219,102 @@ struct MixDetailView: View {
                 .stroke(CadencePalette.surfaceStroke, lineWidth: 1)
         )
         .padding(.top, 4)
+    }
+
+    private func mixTunerHeader(accent: Color) -> some View {
+        HStack {
+            Text("MIX TUNER")
+                .font(.system(size: 10, weight: .bold))
+                .tracking(0.9)
+                .foregroundStyle(CadencePalette.inkMuted)
+            Spacer()
+            Button {
+                Task {
+                    isRefreshing = true
+                    await loadMix(forceRefresh: true)
+                    isRefreshing = false
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(isRefreshing ? "Remixing..." : "Remix")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(accent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(accent.opacity(0.14), in: Capsule())
+            }
+            .disabled(isRefreshing)
+        }
+    }
+
+    private func mixTunerBlendRow(accent: Color) -> some View {
+        let activeBlend = selectedMode ?? mixDetail?.mode ?? defaultMode
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(RadioMode.allCases, id: \.self) { mode in
+                    let isSelected = activeBlend == mode
+                    let pillBg: Color = isSelected ? accent : CadencePalette.surfaceMuted
+                    let pillFg: Color = isSelected ? .white : CadencePalette.inkSecondary
+                    Button {
+                        selectedMode = mode
+                    } label: {
+                        Text(mode.displayTitle)
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(pillBg, in: Capsule())
+                            .foregroundStyle(pillFg)
+                    }
+                }
+            }
+        }
+    }
+
+    private var mixTunerStyleRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(MixStyle.allCases) { style in
+                    let isSelected = selectedStyle == style
+                    let pillBg: Color = isSelected ? CadencePalette.inkPrimary : CadencePalette.surfaceMuted
+                    let pillFg: Color = isSelected ? CadencePalette.canvas : CadencePalette.inkSecondary
+                    Button {
+                        selectedStyle = style
+                    } label: {
+                        Text(style.displayTitle)
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(pillBg, in: Capsule())
+                            .foregroundStyle(pillFg)
+                    }
+                }
+            }
+        }
+    }
+
+    private func mixTunerRatioBar(note: String, ratio: Double?, accent: Color) -> some View {
+        let clamped = CGFloat(min(1.0, max(0.0, ratio ?? 0.5)))
+        return VStack(alignment: .leading, spacing: 6) {
+            if ratio != nil {
+                GeometryReader { geo in
+                    let fillWidth = max(4.0, geo.size.width * clamped)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(CadencePalette.accentDiscovery.opacity(0.38))
+                        Capsule()
+                            .fill(accent)
+                            .frame(width: fillWidth)
+                    }
+                }
+                .frame(height: 5)
+            }
+            Text(note)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(CadencePalette.inkSecondary)
+        }
     }
 
     private var defaultMode: RadioMode {
