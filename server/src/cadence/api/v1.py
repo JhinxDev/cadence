@@ -3,6 +3,7 @@
 import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncIterator
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -21,6 +22,9 @@ from cadence.models import (
     CapabilitiesResponse,
     DeleteTrackResponse,
     HomeFeedResponse,
+    ListeningEventRequest,
+    ListeningEventResponse,
+    ListeningPulseDTO,
     LoginRequest,
     LoginResponse,
     LyricsLineDTO,
@@ -32,6 +36,8 @@ from cadence.models import (
     RadioStartRequest,
     SaveTrackRequest,
     SaveTrackResponse,
+    SearchHistoryRequest,
+    SearchHomeResponse,
     SearchResponse,
     SearchSuggestResponse,
     StarTrackRequest,
@@ -175,11 +181,16 @@ async def get_home(
     request: Request,
     mood: str = Query(default="All"),
     refresh: bool = Query(default=False),
+    local_hour: int | None = Query(default=None, ge=0, le=23),
     session: UserSession = Depends(require_session),
 ) -> HomeFeedResponse:
     engine = _get_engine(request)
     feed = await engine.build_home(
-        session.username, session.password, mood=mood, force_refresh=refresh
+        session.username,
+        session.password,
+        mood=mood,
+        force_refresh=refresh,
+        local_hour=local_hour,
     )
     _schedule_provider_prefetch(
         _get_provider(request),
@@ -194,16 +205,105 @@ async def get_mix(
     mix_id: str,
     request: Request,
     mood: str = Query(default="All"),
+    refresh: bool = Query(default=False),
+    local_hour: int | None = Query(default=None, ge=0, le=23),
     session: UserSession = Depends(require_session),
 ) -> MixDetailResponse:
     engine = _get_engine(request)
-    detail = await engine.build_mix(session.username, session.password, mix_id=mix_id, mood=mood)
+    detail = await engine.build_mix(
+        session.username,
+        session.password,
+        mix_id=mix_id,
+        mood=mood,
+        force_refresh=refresh,
+        local_hour=local_hour,
+    )
     _schedule_provider_prefetch(
         _get_provider(request),
         [t for t in detail.tracks if not t.in_library],
         limit=3,
     )
     return detail
+
+
+@router.post("/events/play", response_model=ListeningEventResponse)
+async def record_listening_event(
+    payload: ListeningEventRequest,
+    request: Request,
+    session: UserSession = Depends(require_session),
+) -> ListeningEventResponse:
+    db = _get_db(request)
+    engine = _get_engine(request)
+    track = payload.track
+    if track.source == "discovery" or track.id.startswith("ext:"):
+        await db.upsert_discovery_track(track)
+    hour = payload.local_hour if payload.local_hour is not None else datetime.now().hour
+    event_id = await db.record_listening_event(
+        username=session.username,
+        track_id=track.id,
+        navidrome_id=track.navidrome_id,
+        title=track.title,
+        artist=track.artist,
+        album=track.album,
+        genre=track.genre,
+        artwork_url=track.artwork_url,
+        source=track.source,
+        event_type=payload.event_type,
+        listened_sec=payload.listened_sec,
+        duration_sec=payload.duration_sec or track.duration_sec,
+        hour_of_day=hour,
+        mood=payload.mood,
+    )
+    engine.invalidate_home(session.username)
+    return ListeningEventResponse(event_id=event_id)
+
+
+@router.get("/insights", response_model=ListeningPulseDTO)
+async def get_listening_insights(
+    request: Request,
+    local_hour: int | None = Query(default=None, ge=0, le=23),
+    session: UserSession = Depends(require_session),
+) -> ListeningPulseDTO:
+    engine = _get_engine(request)
+    return await engine.build_insights(session.username, session.password, local_hour=local_hour)
+
+
+@router.get("/search/home", response_model=SearchHomeResponse)
+async def get_search_home(
+    request: Request,
+    local_hour: int | None = Query(default=None, ge=0, le=23),
+    session: UserSession = Depends(require_session),
+) -> SearchHomeResponse:
+    engine = _get_engine(request)
+    return await engine.build_search_home(session.username, session.password, local_hour=local_hour)
+
+
+@router.post("/search/history")
+async def add_search_history(
+    payload: SearchHistoryRequest,
+    request: Request,
+    session: UserSession = Depends(require_session),
+) -> dict[str, str]:
+    db = _get_db(request)
+    await db.record_search_history(
+        username=session.username,
+        query=payload.query,
+        kind=payload.kind,
+        artwork_url=payload.artwork_url,
+        subtitle=payload.subtitle,
+    )
+    return {"status": "saved"}
+
+
+@router.delete("/search/history")
+async def remove_search_history(
+    request: Request,
+    q: str | None = Query(default=None),
+    session: UserSession = Depends(require_session),
+) -> dict[str, int]:
+    db = _get_db(request)
+    deleted = await db.delete_search_history(session.username, query=q)
+    return {"deleted": deleted}
 
 
 @router.post("/radio/start", response_model=RadioResponse)
@@ -383,6 +483,25 @@ async def unified_search(
         if key and key not in seen_artist_names:
             seen_artist_names.add(key)
             artists.append(artist)
+
+    top_art = (
+        (artists[0].artwork_url if artists else None)
+        or (lib_tracks[0].artwork_url if lib_tracks else None)
+        or (disc_tracks[0].artwork_url if disc_tracks else None)
+    )
+    top_sub = (
+        f"Artist · {artists[0].name}"
+        if artists and artists[0].name.lower() == q.strip().lower()
+        else "Search query"
+    )
+    if lib_tracks or disc_tracks or artists or lib_albums:
+        await db.record_search_history(
+            username=session.username,
+            query=q,
+            kind="artist" if artists else "recent",
+            artwork_url=top_art,
+            subtitle=top_sub,
+        )
 
     return SearchResponse(
         query=q,
@@ -718,6 +837,22 @@ async def save_track(
     except (RuntimeError, FileNotFoundError, OSError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     _get_engine(request).invalidate_user(session.username)
+    await db.record_listening_event(
+        username=session.username,
+        track_id=track.id,
+        navidrome_id=saved.navidrome_id,
+        title=track.title,
+        artist=track.artist,
+        album=track.album,
+        genre=track.genre,
+        artwork_url=track.artwork_url,
+        source=track.source,
+        event_type="save",
+        listened_sec=0.0,
+        duration_sec=track.duration_sec,
+        hour_of_day=datetime.now().hour,
+        mood=None,
+    )
     return saved
 
 
@@ -736,6 +871,25 @@ async def star_track(
         await navidrome.star(
             session.username, session.password, payload.track_id, starred=payload.starred
         )
+        song = await navidrome.get_song(session.username, session.password, payload.track_id)
+        if song:
+            dto = navidrome.song_to_dto(song)
+            await db.record_listening_event(
+                username=session.username,
+                track_id=dto.id,
+                navidrome_id=dto.navidrome_id,
+                title=dto.title,
+                artist=dto.artist,
+                album=dto.album,
+                genre=dto.genre,
+                artwork_url=dto.artwork_url,
+                source="library",
+                event_type="star" if payload.starred else "unstar",
+                listened_sec=0.0,
+                duration_sec=dto.duration_sec,
+                hour_of_day=datetime.now().hour,
+                mood=None,
+            )
         _get_engine(request).invalidate_user(session.username)
         return StarTrackResponse(
             track_id=payload.track_id,

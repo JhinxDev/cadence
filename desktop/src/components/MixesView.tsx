@@ -1,6 +1,13 @@
 import { Play, Radio } from "lucide-react";
 import { useCadence } from "../state/CadenceContext";
+import type { MixCard, RadioMode } from "../types/cadence";
 import { MixCollage } from "./Artwork";
+
+const RADIO_MODES: Array<{ id: RadioMode; label: string }> = [
+  { id: "familiar", label: "Familiar" },
+  { id: "balanced", label: "Balanced" },
+  { id: "discover", label: "Discover" },
+];
 
 export function MixesView() {
   const {
@@ -10,12 +17,25 @@ export function MixesView() {
     selectedMood,
     visibleMoods,
     selectMood,
+    settings,
+    updateSettings,
     playMoodMix,
+    loadMixTracks,
+    playTracks,
     setRoute,
   } = useCadence();
 
   const isDirectMode = !capabilities.discovery_enabled && !account?.isDemo;
   const mixes = homeFeed?.made_for_you ?? [];
+  const editorialMixes = mixes.filter((m) => (m.kind ?? "editorial") === "editorial");
+  const adaptiveMixes = mixes.filter((m) => m.kind === "time" || m.kind === "artist");
+
+  const playMixNow = async (mix: MixCard) => {
+    const tracks = await loadMixTracks(mix.id, selectedMood);
+    if (tracks.length > 0) {
+      playTracks(tracks, 0, { contextTitle: mix.title });
+    }
+  };
 
   return (
     <div style={{ "--ambient-tint": "#7C5CFF" } as React.CSSProperties}>
@@ -58,7 +78,7 @@ export function MixesView() {
           <div className="hero-inner">
             <div className="hero-text">
               <span className="kicker">
-                {isDirectMode ? "LIBRARY RADIO" : "ENDLESS STREAM"}
+                {isDirectMode ? "LIBRARY RADIO" : "ADAPTIVE STREAM"}
               </span>
               <h2 className="hero-title" style={{ fontSize: 26 }}>
                 {isDirectMode ? "Instant Library Radio" : "Personal Radio"}
@@ -70,6 +90,20 @@ export function MixesView() {
               </p>
             </div>
           </div>
+          {!isDirectMode && (
+            <div className="mood-bar">
+              {RADIO_MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`chip${settings.preferredRadioMode === m.id ? " active" : ""}`}
+                  onClick={() => updateSettings({ preferredRadioMode: m.id })}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="hero-actions">
             <button
               type="button"
@@ -84,48 +118,102 @@ export function MixesView() {
           </div>
         </section>
 
-        <section>
-          <div className="section-head">
-            <div>
-              <div className="kicker">
-                {isDirectMode ? "LIBRARY MIXES" : "TAILORED QUEUES"}
-              </div>
-              <h2 className="section-title">
-                {isDirectMode ? "Built from your library" : "Personalized mixes"}
-              </h2>
-            </div>
+        {mixes.length === 0 ? (
+          <div className="empty-state-card">
+            <div className="kicker">NO MIXES YET</div>
+            <p className="empty-state-copy">
+              Add songs or playlists in Navidrome, then press Refresh to generate mixes from your collection.
+            </p>
           </div>
-
-          {mixes.length === 0 ? (
-            <div className="empty-state-card">
-              <div className="kicker">NO MIXES YET</div>
-              <p className="empty-state-copy">
-                Add songs or playlists in Navidrome, then press Refresh to generate mixes from your collection.
-              </p>
-            </div>
-          ) : (
-            <div className="catalog-grid">
-              {mixes.map((mix) => (
-                <button
-                  key={mix.id}
-                  type="button"
-                  className="media-card"
-                  style={{ flex: "unset" }}
-                  onClick={() => setRoute({ view: "mix", mix })}
-                >
-                  <div className="media-card-art">
-                    <MixCollage mix={mix} size={162} />
-                    <span className="card-play-overlay" aria-hidden="true">
-                      <Play size={16} fill="currentColor" />
-                    </span>
+        ) : (
+          <>
+            <section>
+              <div className="section-head">
+                <div>
+                  <div className="kicker">
+                    {isDirectMode ? "LIBRARY MIXES" : "UPDATED LIVE"}
                   </div>
-                  <div className="media-card-title">{mix.title}</div>
-                  <div className="media-card-sub">{mix.subtitle}</div>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
+                  <h2 className="section-title">
+                    {isDirectMode ? "Built from your library" : "Personalized mixes"}
+                  </h2>
+                </div>
+              </div>
+              <div className="catalog-grid">
+                {(editorialMixes.length ? editorialMixes : mixes).map((mix) => (
+                  <div key={mix.id} className="mix-grid-item">
+                    <button
+                      type="button"
+                      className="media-card"
+                      style={{ flex: "unset", width: "100%" }}
+                      onClick={() => setRoute({ view: "mix", mix })}
+                    >
+                      <div className="media-card-art">
+                        <MixCollage mix={mix} size={172} editorial />
+                        <span className="card-play-overlay" aria-hidden="true">
+                          <Play size={16} fill="currentColor" />
+                        </span>
+                      </div>
+                      <div className="media-card-title">{mix.title}</div>
+                      <div className="media-card-sub">{mix.reason ?? mix.subtitle}</div>
+                    </button>
+                    <button
+                      type="button"
+                      className="mix-quick-play"
+                      aria-label={`Play ${mix.title}`}
+                      onClick={() => void playMixNow(mix)}
+                    >
+                      <Play size={14} fill="currentColor" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            {adaptiveMixes.length > 0 && (
+              <section>
+                <div className="section-head">
+                  <div>
+                    <div className="kicker">ADAPTED TO YOU</div>
+                    <h2 className="section-title">Built around your artists &amp; time</h2>
+                  </div>
+                </div>
+                <div className="adaptive-mix-grid">
+                  {adaptiveMixes.map((mix) => (
+                    <div
+                      key={mix.id}
+                      className="adaptive-mix-card"
+                      style={{ borderColor: `${mix.accent_hex}44` }}
+                    >
+                      <button
+                        type="button"
+                        className="adaptive-mix-main"
+                        onClick={() => setRoute({ view: "mix", mix })}
+                      >
+                        <MixCollage mix={mix} size={74} />
+                        <div className="adaptive-mix-meta">
+                          <span className="kicker" style={{ color: mix.accent_hex }}>
+                            {mix.badge}
+                          </span>
+                          <div className="media-card-title">{mix.title}</div>
+                          <div className="media-card-sub">{mix.reason ?? mix.subtitle}</div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        className="play-pill-btn"
+                        style={{ background: mix.accent_hex, color: "#fff" }}
+                        aria-label={`Play ${mix.title}`}
+                        onClick={() => void playMixNow(mix)}
+                      >
+                        <Play size={15} fill="currentColor" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+          </>
+        )}
       </div>
     </div>
   );

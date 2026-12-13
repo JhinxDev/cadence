@@ -5,6 +5,9 @@ struct HomeView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isSettingsPresented = false
+    @State private var isOfflinePresented = false
+    @State private var isPulsePresented = false
+    @State private var speedDialPage: Int = 0
 
     var body: some View {
         let tint = CadencePalette.moodTint(for: appState.selectedMood)
@@ -29,6 +32,14 @@ struct HomeView: View {
 
                         if !feed.madeForYou.isEmpty {
                             madeForYouSection(feed.madeForYou)
+                        }
+
+                        if appState.canSaveToLibrary && !feed.worthSaving.isEmpty {
+                            worthSavingSection(feed.worthSaving)
+                        }
+
+                        if let pulse = feed.listeningPulse {
+                            listeningPulseCard(pulse, tint: tint)
                         }
 
                         if !feed.recommendedArtists.isEmpty {
@@ -79,10 +90,20 @@ struct HomeView: View {
             SettingsView()
                 .presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: $isOfflinePresented) {
+            OfflineQuickSheet()
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $isPulsePresented) {
+            if let pulse = appState.homeFeed?.listeningPulse {
+                ListeningPulseSheet(pulse: pulse)
+                    .presentationDragIndicator(.visible)
+            }
+        }
     }
 
     private var headerBar: some View {
-        HStack(alignment: .center) {
+        HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(greetingText)
                     .font(.system(size: 13, weight: .semibold))
@@ -94,6 +115,25 @@ struct HomeView: View {
             }
 
             Spacer()
+
+            Button {
+                isOfflinePresented = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: appState.downloadedRecords.isEmpty ? "arrow.down.circle" : "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(appState.downloadedRecords.isEmpty ? CadencePalette.inkSecondary : CadencePalette.accentSuccess)
+                    Text(appState.downloadedRecords.isEmpty ? "Offline" : "\(appState.downloadedRecords.count)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(CadencePalette.inkPrimary)
+                }
+                .padding(.horizontal, 11)
+                .frame(height: 36)
+                .cadenceGlassCapsule()
+            }
+            .buttonStyle(CadencePressStyle(pressedScale: 0.94))
+            .accessibilityLabel("Offline downloads")
 
             Button {
                 isSettingsPresented = true
@@ -113,63 +153,142 @@ struct HomeView: View {
 
     private var greetingText: String {
         let hour = Calendar.current.component(.hour, from: Date())
+        if hour >= 22 || hour < 5 { return "Late night" }
         if hour < 12 { return "Good morning" }
         if hour < 18 { return "Good afternoon" }
         return "Good evening"
     }
 
     private func speedDialSection(_ items: [SpeedDialItem]) -> some View {
+        let capped = Array(items.prefix(18))
+        let pages = stride(from: 0, to: capped.count, by: 9).map {
+            Array(capped[$0..<min($0 + 9, capped.count)])
+        }
         let kicker = appState.selectedMood == "All"
             ? "JUMP BACK IN"
             : (appState.selectedMood == "Discover" ? "FRESH FINDS" : "\(appState.selectedMood.uppercased()) VIBE")
         let title = appState.selectedMood == "All"
             ? "Speed dial"
             : (appState.selectedMood == "Discover" ? "Discovery Dial" : "\(appState.selectedMood) Speed Dial")
+
         return VStack(alignment: .leading, spacing: 12) {
-            sectionHeader(kicker: kicker, title: title)
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
-                spacing: 10
-            ) {
-                ForEach(items.prefix(9)) { item in
+            HStack(alignment: .bottom) {
+                sectionHeader(kicker: kicker, title: title)
+                Spacer()
+                HStack(spacing: 8) {
+                    if pages.count > 1 {
+                        HStack(spacing: 4) {
+                            ForEach(0..<pages.count, id: \.self) { idx in
+                                Capsule()
+                                    .fill(idx == speedDialPage ? CadencePalette.inkPrimary : Color.white.opacity(0.24))
+                                    .frame(width: idx == speedDialPage ? 14 : 6, height: 6)
+                            }
+                        }
+                        .animation(reduceMotion ? nil : .spring(duration: 0.25), value: speedDialPage)
+                    }
+
                     Button {
-                        Task { await openSpeedDial(item) }
+                        Task { await appState.loadHome(mood: appState.selectedMood, force: true) }
                     } label: {
-                        ArtworkView(
-                            url: appState.artworkURL(for: item.artworkURL),
-                            title: item.title,
-                            subtitle: item.subtitle,
-                            cornerRadius: 12
-                        )
-                        .overlay(alignment: .topTrailing) {
-                            Image(systemName: "dot.radiowaves.left.and.right")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.9))
-                                .frame(width: 22, height: 22)
-                                .background(Color.black.opacity(0.42), in: Circle())
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(CadencePalette.inkSecondary)
+                            .frame(width: 30, height: 30)
+                            .cadenceGlassCircle()
+                    }
+                    .buttonStyle(CadencePressStyle(pressedScale: 0.9))
+                    .accessibilityLabel("Refresh Speed dial")
+                }
+                .padding(.trailing, 16)
+            }
+
+            if pages.count <= 1 {
+                speedDialGrid(pages.first ?? [])
+                    .padding(.horizontal, 16)
+            } else {
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(Array(pages.enumerated()), id: \.offset) { idx, page in
+                            speedDialGrid(page)
+                                .containerRelativeFrame(.horizontal) { width, _ in
+                                    max(280, width - 32)
+                                }
+                                .id(idx)
+                        }
+                    }
+                    .scrollTargetLayout()
+                    .padding(.horizontal, 16)
+                }
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned)
+                .scrollPosition(id: Binding<Int?>(
+                    get: { speedDialPage },
+                    set: { if let val = $0 { speedDialPage = val } }
+                ))
+            }
+        }
+    }
+
+    private func speedDialGrid(_ items: [SpeedDialItem]) -> some View {
+        LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+            spacing: 10
+        ) {
+            ForEach(items) { item in
+                Button {
+                    Task { await openSpeedDial(item) }
+                } label: {
+                    ArtworkView(
+                        url: appState.artworkURL(for: item.artworkURL),
+                        title: item.title,
+                        subtitle: item.subtitle,
+                        cornerRadius: 12
+                    )
+                    .overlay(alignment: .topLeading) {
+                        if let badge = item.badge, !badge.isEmpty {
+                            Text(badge)
+                                .font(.system(size: 8, weight: .bold))
+                                .tracking(0.5)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2.5)
+                                .background(Color.black.opacity(0.56), in: Capsule())
                                 .padding(6)
                         }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        Image(systemName: item.kind == "playlist" ? "music.note.list" : "dot.radiowaves.left.and.right")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 21, height: 21)
+                            .background(Color.black.opacity(0.42), in: Circle())
+                            .padding(6)
+                    }
+                    .overlay(alignment: .bottomLeading) {
+                        LinearGradient(
+                            colors: [.clear, Color.black.opacity(0.86)],
+                            startPoint: .center,
+                            endPoint: .bottom
+                        )
                         .overlay(alignment: .bottomLeading) {
-                            LinearGradient(
-                                colors: [.clear, Color.black.opacity(0.84)],
-                                startPoint: .center,
-                                endPoint: .bottom
-                            )
-                            .overlay(alignment: .bottomLeading) {
+                            VStack(alignment: .leading, spacing: 1) {
                                 Text(item.title)
                                     .font(.system(size: 12, weight: .bold))
                                     .foregroundStyle(.white)
-                                    .lineLimit(2)
-                                    .padding(8)
+                                    .lineLimit(1)
+                                Text(item.reason ?? item.subtitle)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.75))
+                                    .lineLimit(1)
                             }
+                            .padding(8)
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .buttonStyle(CadencePressStyle(pressedScale: 0.96))
-                    .accessibilityLabel("\(item.title), \(item.subtitle)")
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
+                .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+                .accessibilityLabel("\(item.title), \(item.subtitle)")
             }
-            .padding(.horizontal, 16)
         }
     }
 
@@ -178,7 +297,7 @@ struct HomeView: View {
             Array(tracks[$0..<min($0 + 4, tracks.count)])
         }
         let kicker = appState.selectedMood == "All"
-            ? "START RADIO FROM A SONG"
+            ? "ADAPTIVE PICKS"
             : (appState.selectedMood == "Discover" ? "OUTSIDE YOUR LIBRARY" : "IN THIS VIBE")
         let title = appState.selectedMood == "All"
             ? "Quick picks"
@@ -213,7 +332,7 @@ struct HomeView: View {
                                 )
                             }
                         }
-                        .frame(width: 318)
+                        .frame(width: 322)
                     }
                 }
                 .scrollTargetLayout()
@@ -244,19 +363,19 @@ struct HomeView: View {
                         NavigationLink {
                             MixDetailView(mix: mix)
                         } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                MixCollageArtwork(mix: mix, size: 164)
-                                    .shadow(color: .black.opacity(0.32), radius: 12, y: 6)
+                            VStack(alignment: .leading, spacing: 7) {
+                                MixCollageArtwork(mix: mix, size: 168, showsEditorialStyle: true)
+                                    .shadow(color: Color(hex: mix.accentHex).opacity(0.24), radius: 12, y: 6)
                                 Text(mix.title)
                                     .font(.system(size: 15, weight: .bold))
                                     .foregroundStyle(CadencePalette.inkPrimary)
                                     .lineLimit(1)
-                                    .frame(width: 164, alignment: .leading)
-                                Text(mix.subtitle)
+                                    .frame(width: 168, alignment: .leading)
+                                Text(mix.reason ?? mix.subtitle)
                                     .font(.system(size: 12))
                                     .foregroundStyle(CadencePalette.inkSecondary)
                                     .lineLimit(2)
-                                    .frame(width: 164, alignment: .leading)
+                                    .frame(width: 168, alignment: .leading)
                             }
                         }
                         .buttonStyle(CadencePressStyle(pressedScale: 0.97))
@@ -266,6 +385,145 @@ struct HomeView: View {
             }
             .scrollIndicators(.hidden)
         }
+    }
+
+    private func worthSavingSection(_ tracks: [Track]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionHeader(kicker: "WORTH SAVING", title: "Ready for your library")
+            ScrollView(.horizontal) {
+                HStack(spacing: 12) {
+                    ForEach(tracks) { track in
+                        VStack(alignment: .leading, spacing: 10) {
+                            Button {
+                                Task { await appState.playTrackAndStartRadio(track) }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    ArtworkView(
+                                        url: appState.artworkURL(for: track.artworkURL),
+                                        title: track.title,
+                                        subtitle: track.artist,
+                                        cornerRadius: 10
+                                    )
+                                    .frame(width: 58, height: 58)
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        if let label = track.affinityLabel {
+                                            Text(label.uppercased())
+                                                .font(.system(size: 9, weight: .bold))
+                                                .tracking(0.6)
+                                                .foregroundStyle(CadencePalette.accentDiscovery)
+                                        }
+                                        Text(track.title)
+                                            .font(.system(size: 15, weight: .bold))
+                                            .foregroundStyle(CadencePalette.inkPrimary)
+                                            .lineLimit(1)
+                                        Text(track.reason ?? track.artist)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(CadencePalette.inkSecondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                            .buttonStyle(CadencePressStyle(pressedScale: 0.98))
+
+                            Button {
+                                Task { await appState.saveToLibrary(track, star: false) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if appState.savingTrackIds.contains(track.id) {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Image(systemName: track.inLibrary ? "checkmark.circle.fill" : "plus.circle.fill")
+                                            .font(.system(size: 13, weight: .bold))
+                                    }
+                                    Text(track.inLibrary ? "Saved" : "Save to Library")
+                                        .font(.system(size: 12, weight: .bold))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 34)
+                                .background(
+                                    track.inLibrary ? CadencePalette.accentSuccess.opacity(0.22) : CadencePalette.accentPrimary.opacity(0.9),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(track.inLibrary ? CadencePalette.accentSuccess : .white)
+                            }
+                            .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+                            .disabled(track.inLibrary || appState.savingTrackIds.contains(track.id))
+                        }
+                        .padding(12)
+                        .frame(width: 248)
+                        .background(CadencePalette.surfaceElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(CadencePalette.surfaceStroke, lineWidth: 1)
+                        )
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    private func listeningPulseCard(_ pulse: ListeningPulse, tint: Color) -> some View {
+        Button {
+            isPulsePresented = true
+        } label: {
+            HStack(spacing: 14) {
+                HStack(spacing: -12) {
+                    ForEach(Array(pulse.topArtists.prefix(3).enumerated()), id: \.element.id) { idx, artist in
+                        ArtworkView(
+                            url: appState.artworkURL(for: artist.artworkURL),
+                            title: artist.name,
+                            subtitle: artist.reason,
+                            cornerRadius: 20
+                        )
+                        .frame(width: 38, height: 38)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(CadencePalette.surfaceElevated, lineWidth: 2))
+                        .zIndex(Double(3 - idx))
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("LISTENING PULSE")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(1.0)
+                        .foregroundStyle(tint)
+                    Text(pulse.headline)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(CadencePalette.inkPrimary)
+                        .lineLimit(1)
+                    Text(pulse.subheadline)
+                        .font(.system(size: 12))
+                        .foregroundStyle(CadencePalette.inkSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(CadencePalette.inkMuted)
+            }
+            .padding(14)
+            .background(
+                LinearGradient(
+                    colors: [tint.opacity(0.16), CadencePalette.surfaceElevated],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(tint.opacity(0.28), lineWidth: 1)
+            )
+            .padding(.horizontal, 16)
+        }
+        .buttonStyle(CadencePressStyle(pressedScale: 0.98))
+        .accessibilityLabel("Listening Pulse: \(pulse.headline)")
     }
 
     private func recommendedArtistsSection(_ artists: [ArtistCard]) -> some View {

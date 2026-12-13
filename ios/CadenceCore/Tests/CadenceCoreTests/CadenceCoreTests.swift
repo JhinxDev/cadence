@@ -478,4 +478,41 @@ final class CadenceCoreTests: XCTestCase {
         XCTAssertEqual(controller.queue.currentTrack?.id, "demo-lib-1")
         XCTAssertTrue(controller.isPlaying)
     }
+
+    func testHomeFeedAndSearchHomeBackwardAndV040Decoding() throws {
+        let legacyHomeJSON = """
+        {
+          "mood": "All",
+          "moods": ["All", "Chill"],
+          "speed_dial": [
+            {"id": "sd-1", "kind": "album", "title": "Dima", "subtitle": "Zaho", "target_id": "alb-1", "tracks": []}
+          ],
+          "quick_picks": [
+            {"id": "t-1", "title": "Iceberg", "artist": "Zaho"}
+          ],
+          "made_for_you": [
+            {"id": "supermix", "title": "My Supermix", "subtitle": "Mix", "accent_hex": "#FF3B5C", "track_count": 20}
+          ],
+          "listen_again": [],
+          "recommended_artists": [],
+          "new_in_library": []
+        }
+        """
+        let legacy = try JSONDecoder().decode(HomeFeed.self, from: Data(legacyHomeJSON.utf8))
+        XCTAssertEqual(legacy.speedDial.count, 1)
+        XCTAssertTrue(legacy.worthSaving.isEmpty)
+        XCTAssertNil(legacy.listeningPulse)
+        XCTAssertEqual(legacy.madeForYou.first?.kind, "editorial")
+
+        let encoded = try JSONEncoder().encode(DemoCatalog.homeFeed)
+        let decoded = try JSONDecoder().decode(HomeFeed.self, from: encoded)
+        XCTAssertGreaterThanOrEqual(decoded.speedDial.count, 10)
+        XCTAssertFalse(decoded.worthSaving.isEmpty)
+        XCTAssertEqual(decoded.listeningPulse?.timeBucket, "evening")
+
+        let searchData = try JSONEncoder().encode(DemoCatalog.searchHome)
+        let decodedSearch = try JSONDecoder().decode(SearchHome.self, from: searchData)
+        XCTAssertFalse(decodedSearch.vibeTiles.isEmpty)
+        XCTAssertFalse(decodedSearch.suggestedQueries.isEmpty)
+    }
 }

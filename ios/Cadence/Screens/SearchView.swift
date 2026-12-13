@@ -27,7 +27,9 @@ struct SearchView: View {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(CadencePalette.inkSecondary)
                     TextField(
-                        appState.isDiscoveryCompanionActive ? "Songs, artists, or discover new music" : "Search songs, albums, or artists",
+                        appState.isDiscoveryCompanionActive
+                            ? "Songs, artists, or discover new music"
+                            : "Search songs, albums, or artists",
                         text: $query
                     )
                         .focused($isSearchFocused)
@@ -69,13 +71,16 @@ struct SearchView: View {
                 } else if !trimmedQuery.isEmpty {
                     liveSuggestionsView
                 } else {
-                    idleVibesView
+                    smartSearchHubView
                 }
 
                 Spacer(minLength: 0)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .task {
+            await appState.loadSearchHome()
+        }
     }
 
     private var trimmedQuery: String {
@@ -137,7 +142,15 @@ struct SearchView: View {
                         ForEach(mergedArtists.prefix(3)) { artist in
                             Button {
                                 isSearchFocused = false
-                                Task { await appState.startArtistRadio(artist.name, mode: .balanced) }
+                                Task {
+                                    await appState.recordSearch(
+                                        query: artist.name,
+                                        kind: "artist",
+                                        artworkURL: artist.artworkURL,
+                                        subtitle: "Artist · \(artist.name)"
+                                    )
+                                    await appState.startArtistRadio(artist.name, mode: .balanced)
+                                }
                             } label: {
                                 HStack(spacing: 12) {
                                     ArtworkView(
@@ -341,34 +354,182 @@ struct SearchView: View {
         .cadenceScrollEdgeEffects()
     }
 
-    private var idleVibesView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                sectionTitle("Try searching or tap a vibe")
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                    ForEach(starterSuggestions, id: \.self) { term in
-                        Button {
-                            query = term
-                            Task { await submitSearch() }
-                        } label: {
-                            HStack {
-                                Text(term)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(CadencePalette.inkPrimary)
-                                    .lineLimit(1)
-                                Spacer()
-                                Image(systemName: "arrow.up.left")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(CadencePalette.inkMuted)
+    private var smartSearchHubView: some View {
+        let recent = appState.searchHome?.recentSearches ?? []
+        let artists = effectiveForYouArtists
+        let suggested = effectiveSuggestedQueries
+        let tiles = effectiveVibeTiles
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                if !recent.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            sectionTitle("Recent searches")
+                            Spacer()
+                            Button("Clear") {
+                                Task { await appState.clearSearchHistory() }
                             }
-                            .padding(14)
-                            .background(CadencePalette.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(CadencePalette.surfaceStroke, lineWidth: 1))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(CadencePalette.inkSecondary)
+                            .padding(.trailing, 16)
                         }
-                        .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 10) {
+                                ForEach(recent) { item in
+                                    Button {
+                                        query = item.query
+                                        Task { await submitSearch() }
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            if item.artworkURL != nil {
+                                                ArtworkView(
+                                                    url: appState.artworkURL(for: item.artworkURL),
+                                                    title: item.title,
+                                                    subtitle: item.subtitle,
+                                                    cornerRadius: 6
+                                                )
+                                                .frame(width: 28, height: 28)
+                                            } else {
+                                                Image(systemName: CadenceSymbolHelper.systemName(for: item.iconName))
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                    .foregroundStyle(CadencePalette.inkSecondary)
+                                                    .frame(width: 28, height: 28)
+                                                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                            }
+                                            Text(item.title)
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(CadencePalette.inkPrimary)
+                                                .lineLimit(1)
+                                        }
+                                        .padding(.leading, 6)
+                                        .padding(.trailing, 12)
+                                        .padding(.vertical, 6)
+                                        .background(CadencePalette.surfaceElevated, in: Capsule())
+                                        .overlay(Capsule().stroke(CadencePalette.surfaceStroke, lineWidth: 1))
+                                    }
+                                    .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                        .scrollIndicators(.hidden)
                     }
                 }
-                .padding(.horizontal, 16)
+
+                if !artists.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        sectionHeader(kicker: "ADAPTED TO YOU", title: "Picked from your listening")
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 14) {
+                                ForEach(artists) { artist in
+                                    Button {
+                                        query = artist.name
+                                        Task { await submitSearch() }
+                                    } label: {
+                                        VStack(spacing: 6) {
+                                            ArtworkView(
+                                                url: appState.artworkURL(for: artist.artworkURL),
+                                                title: artist.name,
+                                                subtitle: artist.reason,
+                                                cornerRadius: 40
+                                            )
+                                            .frame(width: 78, height: 78)
+                                            .clipShape(Circle())
+                                            .shadow(color: .black.opacity(0.28), radius: 8, y: 4)
+
+                                            Text(artist.name)
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(CadencePalette.inkPrimary)
+                                                .lineLimit(1)
+
+                                            Text(artist.reason)
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(CadencePalette.inkSecondary)
+                                                .lineLimit(1)
+                                        }
+                                        .frame(width: 86)
+                                    }
+                                    .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                        .scrollIndicators(.hidden)
+                    }
+                }
+
+                if !suggested.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        sectionHeader(kicker: "SMART SUGGESTIONS", title: "Try searching")
+                        LazyVGrid(
+                            columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                            spacing: 10
+                        ) {
+                            ForEach(suggested) { item in
+                                Button {
+                                    if let track = item.track {
+                                        Task { await appState.playTrackAndStartRadio(track) }
+                                    } else {
+                                        query = item.query
+                                        Task { await submitSearch() }
+                                    }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        if item.artworkURL != nil {
+                                            ArtworkView(
+                                                url: appState.artworkURL(for: item.artworkURL),
+                                                title: item.title,
+                                                subtitle: item.subtitle,
+                                                cornerRadius: 8
+                                            )
+                                            .frame(width: 42, height: 42)
+                                        } else {
+                                            Image(systemName: CadenceSymbolHelper.systemName(for: item.iconName))
+                                                .font(.system(size: 16, weight: .semibold))
+                                                .foregroundStyle(CadencePalette.accentPrimary)
+                                                .frame(width: 42, height: 42)
+                                                .background(CadencePalette.accentPrimary.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        }
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(item.title)
+                                                .font(.system(size: 13, weight: .bold))
+                                                .foregroundStyle(CadencePalette.inkPrimary)
+                                                .lineLimit(1)
+                                            Text(item.subtitle)
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(CadencePalette.inkSecondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(10)
+                                    .background(CadencePalette.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(CadencePalette.surfaceStroke, lineWidth: 1))
+                                }
+                                .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+
+                if !tiles.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        sectionHeader(kicker: "EXPLORE BY MOOD & GENRE", title: "Browse vibes")
+                        LazyVGrid(
+                            columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                            spacing: 12
+                        ) {
+                            ForEach(tiles) { tile in
+                                vibeTileCard(tile)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
             }
             .padding(.bottom, 130)
         }
@@ -376,31 +537,128 @@ struct SearchView: View {
         .cadenceScrollEdgeEffects()
     }
 
-    private var starterSuggestions: [String] {
-        var terms: [String] = []
+    private func vibeTileCard(_ tile: SmartSearchItem) -> some View {
+        let accent = Color(hex: tile.accentHex ?? "#7C5CFF")
+        return Button {
+            query = tile.query
+            Task { await submitSearch() }
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                if tile.artworkURL != nil {
+                    ArtworkView(
+                        url: appState.artworkURL(for: tile.artworkURL),
+                        title: tile.title,
+                        subtitle: tile.subtitle,
+                        cornerRadius: 10
+                    )
+                    .frame(width: 58, height: 58)
+                    .rotationEffect(.degrees(12))
+                    .offset(x: 10, y: 10)
+                    .opacity(0.82)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Image(systemName: CadenceSymbolHelper.systemName(for: tile.iconName))
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(accent.opacity(0.85), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                    Spacer(minLength: 4)
+
+                    Text(tile.title)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+
+                    Text(tile.subtitle)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.74))
+                        .lineLimit(1)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            }
+            .frame(height: 104)
+            .background(
+                LinearGradient(
+                    colors: [accent.opacity(0.45), CadencePalette.surfaceElevated],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(accent.opacity(0.32), lineWidth: 1)
+            )
+        }
+        .buttonStyle(CadencePressStyle(pressedScale: 0.96))
+    }
+
+    private var effectiveForYouArtists: [ArtistCard] {
+        if let list = appState.searchHome?.forYouArtists, !list.isEmpty {
+            return list
+        }
+        var out: [ArtistCard] = []
         var seen: Set<String> = []
-        func appendUnique(_ raw: String) {
-            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = clean.lowercased()
-            if !clean.isEmpty, !seen.contains(key), terms.count < 8 {
-                seen.insert(key)
-                terms.append(clean)
+        for artist in appState.artists + (appState.homeFeed?.recommendedArtists ?? []) {
+            let key = artist.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !key.isEmpty, seen.insert(key).inserted {
+                out.append(artist)
             }
+            if out.count >= 6 { break }
         }
-        for artist in appState.artists.prefix(4) { appendUnique(artist.name) }
-        if appState.isDiscoveryCompanionActive {
-            for artist in (appState.homeFeed?.recommendedArtists ?? []).prefix(3) { appendUnique(artist.name) }
-            for fallback in ["French Rap", "R&B", "Lo-Fi", "Workout", "Late Night", "Chill"] {
-                appendUnique(fallback)
-            }
-        } else {
-            for album in appState.albums.prefix(4) { appendUnique(album.artist) }
-            for track in appState.starredTracks.prefix(3) { appendUnique(track.artist) }
-            for fallback in ["Rock", "Jazz", "Electronic", "Pop"] {
-                appendUnique(fallback)
-            }
+        return out
+    }
+
+    private var effectiveSuggestedQueries: [SmartSearchItem] {
+        if let list = appState.searchHome?.suggestedQueries, !list.isEmpty {
+            return list
         }
-        return terms
+        var out: [SmartSearchItem] = []
+        for track in (appState.homeFeed?.quickPicks ?? appState.starredTracks).prefix(4) {
+            out.append(
+                SmartSearchItem(
+                    id: "local-sq-\(track.id)",
+                    kind: "track",
+                    title: track.title,
+                    subtitle: track.artist,
+                    query: "\(track.artist) \(track.title)",
+                    artworkURL: track.artworkURL,
+                    iconName: "sparkles",
+                    track: track
+                )
+            )
+        }
+        return out
+    }
+
+    private var effectiveVibeTiles: [SmartSearchItem] {
+        if let list = appState.searchHome?.vibeTiles, !list.isEmpty {
+            return list
+        }
+        return [
+            SmartSearchItem(id: "v-1", kind: "vibe", title: "Energize", subtitle: "High-tempo favorites", query: "Energize", iconName: "bolt", accentHex: "#FF5E3A"),
+            SmartSearchItem(id: "v-2", kind: "vibe", title: "Chill", subtitle: "Laid-back rotation", query: "Chill", iconName: "headphones", accentHex: "#3B82F6"),
+            SmartSearchItem(id: "v-3", kind: "vibe", title: "Late Night", subtitle: "After-hours mood", query: "Late Night", iconName: "moon", accentHex: "#8B5CF6"),
+            SmartSearchItem(id: "v-4", kind: "vibe", title: "Focus", subtitle: "Deep work sounds", query: "Focus", iconName: "sparkles", accentHex: "#14B8A6"),
+        ]
+    }
+
+    private func sectionHeader(kicker: String, title: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(kicker)
+                .font(.system(size: 11, weight: .bold))
+                .tracking(1.1)
+                .foregroundStyle(CadencePalette.inkSecondary)
+            Text(title)
+                .font(.system(size: 19, weight: .bold))
+                .tracking(-0.3)
+                .foregroundStyle(CadencePalette.inkPrimary)
+        }
+        .padding(.horizontal, 16)
     }
 
     private func sectionTitle(_ title: String) -> some View {
@@ -470,6 +728,7 @@ struct SearchView: View {
         defer { isSearching = false }
 
         results = await appState.searchCatalog(query: trimmed)
+        await appState.loadSearchHome(force: true)
     }
 
     private func localMatchingTracks(for q: String) -> [Track] {

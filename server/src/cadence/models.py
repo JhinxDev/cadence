@@ -8,6 +8,16 @@ from cadence import __version__
 
 RadioMode = Literal["familiar", "balanced", "discover"]
 TrackSource = Literal["library", "discovery"]
+ListeningEventType = Literal[
+    "play_start",
+    "play_complete",
+    "skip",
+    "save",
+    "star",
+    "unstar",
+    "radio_seed",
+]
+SmartSearchKind = Literal["recent", "artist", "track", "vibe", "genre"]
 
 
 class CapabilitiesResponse(BaseModel):
@@ -54,6 +64,9 @@ class TrackDTO(BaseModel):
     preview_url: str | None = None
     deezer_id: str | None = None
     isrc: str | None = None
+    play_count: int | None = None
+    match_score: int | None = None
+    affinity_label: str | None = None
 
 
 class SpeedDialItemDTO(BaseModel):
@@ -64,6 +77,8 @@ class SpeedDialItemDTO(BaseModel):
     artwork_url: str | None = None
     target_id: str
     tracks: list[TrackDTO] = Field(default_factory=list)
+    badge: str | None = None
+    reason: str | None = None
 
 
 class MixCardDTO(BaseModel):
@@ -75,6 +90,10 @@ class MixCardDTO(BaseModel):
     mood: str | None = None
     artwork_urls: list[str] = Field(default_factory=list)
     badge: str = "MADE FOR YOU"
+    kind: str = "editorial"
+    reason: str | None = None
+    featured_artists: list[str] = Field(default_factory=list)
+    updated_label: str | None = None
 
 
 class AlbumCardDTO(BaseModel):
@@ -95,6 +114,20 @@ class ArtistCardDTO(BaseModel):
     seed_artist: str | None = None
 
 
+class ListeningPulseDTO(BaseModel):
+    headline: str
+    subheadline: str
+    time_bucket: str = "evening"
+    time_label: str = "Evening"
+    total_plays_7d: int = 0
+    minutes_listened_7d: int = 0
+    completion_rate: float = 0.0
+    top_artists: list[ArtistCardDTO] = Field(default_factory=list)
+    top_genres: list[str] = Field(default_factory=list)
+    top_tracks: list[TrackDTO] = Field(default_factory=list)
+    vibe_breakdown: dict[str, int] = Field(default_factory=dict)
+
+
 class HomeFeedResponse(BaseModel):
     mood: str = "All"
     moods: list[str]
@@ -104,6 +137,10 @@ class HomeFeedResponse(BaseModel):
     listen_again: list[AlbumCardDTO]
     recommended_artists: list[ArtistCardDTO]
     new_in_library: list[AlbumCardDTO]
+    worth_saving: list[TrackDTO] = Field(default_factory=list)
+    listening_pulse: ListeningPulseDTO | None = None
+    generated_at: int | None = None
+    time_bucket: str | None = None
 
 
 class MixDetailResponse(BaseModel):
@@ -195,3 +232,45 @@ class StarTrackResponse(BaseModel):
 
 class PrefetchRequest(BaseModel):
     track_ids: list[str] = Field(default_factory=list, max_length=10)
+
+
+class SmartSearchItemDTO(BaseModel):
+    id: str
+    kind: SmartSearchKind
+    title: str
+    subtitle: str
+    query: str
+    artwork_url: str | None = None
+    icon_name: str | None = None
+    accent_hex: str | None = None
+    badge: str | None = None
+    track: TrackDTO | None = None
+    artist_name: str | None = None
+
+
+class SearchHomeResponse(BaseModel):
+    recent_searches: list[SmartSearchItemDTO] = Field(default_factory=list)
+    for_you_artists: list[ArtistCardDTO] = Field(default_factory=list)
+    suggested_queries: list[SmartSearchItemDTO] = Field(default_factory=list)
+    vibe_tiles: list[SmartSearchItemDTO] = Field(default_factory=list)
+
+
+class ListeningEventRequest(BaseModel):
+    track: TrackDTO
+    event_type: ListeningEventType
+    listened_sec: float = Field(default=0.0, ge=0.0)
+    duration_sec: int = Field(default=0, ge=0)
+    local_hour: int | None = Field(default=None, ge=0, le=23)
+    mood: str | None = None
+
+
+class ListeningEventResponse(BaseModel):
+    status: Literal["recorded"] = "recorded"
+    event_id: int
+
+
+class SearchHistoryRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=120)
+    kind: SmartSearchKind = "recent"
+    artwork_url: str | None = None
+    subtitle: str | None = None

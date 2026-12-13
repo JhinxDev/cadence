@@ -394,4 +394,59 @@ describe("Mini-player state helpers", () => {
     expect(empty.track).toBeNull();
     expect(empty.currentTime).toBe(0);
   });
+
+  it("emits play_start and play_complete telemetry events from CrossfadeAudioEngine", async () => {
+    const originalAudio = globalThis.Audio;
+    const originalMediaMetadata = globalThis.MediaMetadata;
+    const originalMediaSession = Object.getOwnPropertyDescriptor(navigator, "mediaSession");
+    try {
+      const created: FakeAudioElement[] = [];
+      globalThis.Audio = vi.fn(function MockAudio() {
+        const el = new FakeAudioElement();
+        created.push(el);
+        return el;
+      }) as unknown as typeof HTMLAudioElement;
+      globalThis.MediaMetadata = vi.fn(function MockMetadata(init: MediaMetadataInit) {
+        return init;
+      }) as unknown as typeof MediaMetadata;
+      Object.defineProperty(navigator, "mediaSession", {
+        configurable: true,
+        value: { metadata: null, playbackState: "none", setActionHandler: () => {} },
+      });
+
+      const events: Array<{ id: string; kind: string }> = [];
+      const engine = new CrossfadeAudioEngine({
+        resolveUrl: (t) => `https://cadence.test/${t.id}`,
+        peekNextTrack: () => null,
+        onAdvanceFromAuto: () => null,
+        onStatusChange: () => {},
+        onScrobble: () => {},
+        onPlaybackEvent: (track, kind) => events.push({ id: track.id, kind }),
+        onRequestMoreRadio: () => {},
+        onEndedNoNext: () => {},
+        onControlNext: () => {},
+        onControlPrev: () => {},
+        onControlToggle: () => {},
+      });
+
+      await engine.playTrack(makeTrack("ev-1"));
+      expect(events).toEqual([{ id: "ev-1", kind: "play_start" }]);
+
+      created[0].duration = 180;
+      created[0].currentTime = 140;
+      created[0].dispatch("timeupdate");
+      expect(events).toEqual([
+        { id: "ev-1", kind: "play_start" },
+        { id: "ev-1", kind: "play_complete" },
+      ]);
+    } finally {
+      globalThis.Audio = originalAudio;
+      globalThis.MediaMetadata = originalMediaMetadata;
+      if (originalMediaSession) {
+        Object.defineProperty(navigator, "mediaSession", originalMediaSession);
+      } else {
+        Reflect.deleteProperty(navigator, "mediaSession");
+      }
+    }
+  });
 });

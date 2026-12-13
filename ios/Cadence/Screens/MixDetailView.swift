@@ -6,6 +6,7 @@ struct MixDetailView: View {
     let mix: MixCard
     @State private var tracks: [Track] = []
     @State private var isLoading = true
+    @State private var isRefreshing = false
 
     var body: some View {
         let accent = Color(hex: mix.accentHex)
@@ -14,19 +15,50 @@ struct MixDetailView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    VStack(spacing: 14) {
-                        MixCollageArtwork(mix: mix, size: 220)
+                    VStack(spacing: 12) {
+                        MixCollageArtwork(mix: mix, size: 220, showsEditorialStyle: true)
                             .shadow(color: accent.opacity(0.35), radius: 24, y: 12)
+
+                        if !mix.badge.isEmpty {
+                            Text(mix.badge)
+                                .font(.system(size: 10, weight: .bold))
+                                .tracking(1.0)
+                                .foregroundStyle(accent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(accent.opacity(0.16), in: Capsule())
+                        }
 
                         Text(mix.title)
                             .font(.system(size: 26, weight: .bold))
                             .tracking(-0.4)
                             .foregroundStyle(CadencePalette.inkPrimary)
+                            .multilineTextAlignment(.center)
 
-                        Text(mix.subtitle)
+                        Text(mix.reason ?? mix.subtitle)
                             .font(.system(size: 14))
                             .foregroundStyle(CadencePalette.inkSecondary)
                             .multilineTextAlignment(.center)
+
+                        if !displayedTracks.isEmpty {
+                            Text(summaryMeta)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(CadencePalette.inkMuted)
+                        }
+
+                        if !mix.featuredArtists.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(mix.featuredArtists.prefix(3), id: \.self) { name in
+                                    Text(name)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(CadencePalette.inkPrimary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 4)
+                                        .background(CadencePalette.surfaceElevated, in: Capsule())
+                                        .overlay(Capsule().stroke(CadencePalette.surfaceStroke, lineWidth: 1))
+                                }
+                            }
+                        }
 
                         HStack(spacing: 12) {
                             Button {
@@ -82,7 +114,7 @@ struct MixDetailView: View {
                                 .multilineTextAlignment(.center)
                             Button("Retry") {
                                 isLoading = true
-                                Task { await loadMix() }
+                                Task { await loadMix(forceRefresh: true) }
                             }
                             .buttonStyle(.borderedProminent)
                         }
@@ -112,12 +144,30 @@ struct MixDetailView: View {
             .cadenceScrollEdgeEffects()
         }
         .toolbarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task {
+                        isRefreshing = true
+                        await loadMix(forceRefresh: true)
+                        isRefreshing = false
+                    }
+                } label: {
+                    if isRefreshing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .accessibilityLabel("Refresh mix")
+            }
+        }
         .task(id: "\(mix.id)|\(appState.selectedMood)") {
             if let cached = appState.cachedMixTracks(mixId: mix.id, mood: appState.selectedMood), !cached.isEmpty {
                 tracks = cached
                 isLoading = false
             }
-            await loadMix()
+            await loadMix(forceRefresh: false)
         }
     }
 
@@ -125,9 +175,14 @@ struct MixDetailView: View {
         tracks.filter { !appState.deletedTrackIds.contains($0.id) }
     }
 
-    private func loadMix() async {
+    private var summaryMeta: String {
+        let totalMinutes = max(1, displayedTracks.reduce(0) { $0 + max(0, $1.durationSec) } / 60)
+        return "\(displayedTracks.count) tracks · \(totalMinutes) min"
+    }
+
+    private func loadMix(forceRefresh: Bool) async {
         defer { isLoading = false }
-        let fetched = await appState.loadMixTracks(mixId: mix.id, mood: appState.selectedMood)
+        let fetched = await appState.loadMixTracks(mixId: mix.id, mood: appState.selectedMood, forceRefresh: forceRefresh)
         if !fetched.isEmpty || tracks.isEmpty {
             tracks = fetched
         }

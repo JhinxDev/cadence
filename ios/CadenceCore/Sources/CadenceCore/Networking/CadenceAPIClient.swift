@@ -119,15 +119,110 @@ public final class CadenceAPIClient: Sendable {
         return try JSONDecoder().decode(LoginResult.self, from: data)
     }
 
-    public func fetchHome(account: UserAccount, mood: String = "All", refresh: Bool = false) async throws -> HomeFeed {
+    public func fetchHome(
+        account: UserAccount,
+        mood: String = "All",
+        refresh: Bool = false,
+        localHour: Int? = nil
+    ) async throws -> HomeFeed {
         let encodedMood = mood.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "All"
+        let hour = localHour ?? Calendar.current.component(.hour, from: Date())
         let suffix = refresh ? "&refresh=true" : ""
-        return try await get(account: account, path: "/api/v1/home?mood=\(encodedMood)\(suffix)")
+        return try await get(account: account, path: "/api/v1/home?mood=\(encodedMood)&local_hour=\(hour)\(suffix)")
     }
 
-    public func fetchMix(account: UserAccount, mixId: String, mood: String = "All") async throws -> MixDetail {
+    public func fetchMix(
+        account: UserAccount,
+        mixId: String,
+        mood: String = "All",
+        refresh: Bool = false,
+        localHour: Int? = nil
+    ) async throws -> MixDetail {
         let encodedMood = mood.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "All"
-        return try await get(account: account, path: "/api/v1/mixes/\(mixId)?mood=\(encodedMood)")
+        let hour = localHour ?? Calendar.current.component(.hour, from: Date())
+        let suffix = refresh ? "&refresh=true" : ""
+        return try await get(account: account, path: "/api/v1/mixes/\(mixId)?mood=\(encodedMood)&local_hour=\(hour)\(suffix)")
+    }
+
+    public func recordPlaybackEvent(
+        account: UserAccount,
+        track: Track,
+        eventType: PlaybackEventKind,
+        listenedSec: TimeInterval = 0,
+        durationSec: Int = 0,
+        localHour: Int? = nil,
+        mood: String? = nil
+    ) async {
+        guard !account.isDemo, account.bearerToken != nil else { return }
+        struct Payload: Encodable {
+            let track: Track
+            let event_type: PlaybackEventKind
+            let listened_sec: Double
+            let duration_sec: Int
+            let local_hour: Int
+            let mood: String?
+        }
+        struct EventAck: Decodable {
+            let status: String
+            let event_id: Int
+        }
+        let hour = localHour ?? Calendar.current.component(.hour, from: Date())
+        let _: EventAck? = try? await post(
+            account: account,
+            path: "/api/v1/events/play",
+            body: Payload(
+                track: track,
+                event_type: eventType,
+                listened_sec: max(0, listenedSec),
+                duration_sec: max(0, durationSec > 0 ? durationSec : track.durationSec),
+                local_hour: hour,
+                mood: mood
+            )
+        )
+    }
+
+    public func fetchInsights(account: UserAccount, localHour: Int? = nil) async throws -> ListeningPulse {
+        let hour = localHour ?? Calendar.current.component(.hour, from: Date())
+        return try await get(account: account, path: "/api/v1/insights?local_hour=\(hour)")
+    }
+
+    public func fetchSearchHome(account: UserAccount, localHour: Int? = nil) async throws -> SearchHome {
+        let hour = localHour ?? Calendar.current.component(.hour, from: Date())
+        return try await get(account: account, path: "/api/v1/search/home?local_hour=\(hour)")
+    }
+
+    public func recordSearchHistory(
+        account: UserAccount,
+        query: String,
+        kind: String = "recent",
+        artworkURL: String? = nil,
+        subtitle: String? = nil
+    ) async {
+        guard !account.isDemo, account.bearerToken != nil else { return }
+        struct Payload: Encodable {
+            let query: String
+            let kind: String
+            let artwork_url: String?
+            let subtitle: String?
+        }
+        struct Ack: Decodable { let status: String }
+        let _: Ack? = try? await post(
+            account: account,
+            path: "/api/v1/search/history",
+            body: Payload(query: query, kind: kind, artwork_url: artworkURL, subtitle: subtitle)
+        )
+    }
+
+    public func clearSearchHistory(account: UserAccount, query: String? = nil) async {
+        guard !account.isDemo, account.bearerToken != nil else { return }
+        struct Ack: Decodable { let deleted: Int }
+        let suffix: String
+        if let query, let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            suffix = "?q=\(encoded)"
+        } else {
+            suffix = ""
+        }
+        let _: Ack? = try? await delete(account: account, path: "/api/v1/search/history\(suffix)")
     }
 
     public func startRadio(

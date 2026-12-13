@@ -12,6 +12,7 @@ import {
   DEMO_LIBRARY_TRACKS,
   DEMO_LYRICS,
   DEMO_PLAYLISTS,
+  DEMO_SEARCH_HOME,
 } from "../api/demoCatalog";
 import { CrossfadeAudioEngine, type PlayerStatusSnapshot } from "../audio/crossfadeEngine";
 import { QueueEngine, type QueueStateSnapshot } from "../audio/queueEngine";
@@ -24,9 +25,11 @@ import {
   type HomeFeed,
   type LyricsResponse,
   type MixCard,
+  type PlaybackEventKind,
   type PlaylistSummary,
   type RadioBatch,
   type RadioMode,
+  type SearchHomeResponse,
   type ServerCapabilities,
   type Track,
   type UserAccount,
@@ -103,6 +106,7 @@ interface CadenceContextValue {
   visibleMoods: string[];
   selectMood: (mood: string) => void;
   homeFeed: HomeFeed | null;
+  searchHome: SearchHomeResponse | null;
   isLoadingHome: boolean;
   playlists: PlaylistSummary[];
   albums: AlbumCard[];
@@ -163,7 +167,7 @@ interface CadenceContextValue {
   clearOfflineDownloads: () => Promise<void>;
   isDownloaded: (trackId: string) => boolean;
   removeTrackFromPlaylist: (playlistId: string, songIndex: number, track: Track) => Promise<boolean>;
-  loadMixTracks: (mixId: string, mood?: string) => Promise<Track[]>;
+  loadMixTracks: (mixId: string, mood?: string, forceRefresh?: boolean) => Promise<Track[]>;
   getCachedMixTracks: (mixId: string, mood?: string) => Track[] | null;
   loadAlbumTracks: (albumId: string) => Promise<Track[]>;
   getCachedAlbumTracks: (albumId: string) => Track[] | null;
@@ -171,6 +175,14 @@ interface CadenceContextValue {
   getCachedPlaylistTracks: (playlistId: string) => Track[] | null;
   fetchLyricsForTrack: (track: Track) => Promise<LyricsResponse | null>;
   getCachedRadioTracks: (mode: RadioMode) => Track[] | null;
+  loadSearchHome: (force?: boolean) => Promise<void>;
+  recordSearch: (options: {
+    query: string;
+    kind?: string;
+    artworkUrl?: string | null;
+    subtitle?: string | null;
+  }) => Promise<void>;
+  clearSearchHistory: (query?: string) => Promise<void>;
   artworkUrlFor: (raw?: string | null) => string | null;
   openMiniPlayer: () => Promise<void>;
   searchTriggerTick: number;
@@ -213,6 +225,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   const [homeFeed, setHomeFeed] = useState<HomeFeed | null>(
     initialContent?.homeFeedsByMood?.["All"] ?? null
   );
+  const [searchHome, setSearchHome] = useState<SearchHomeResponse | null>(null);
   const [isLoadingHome, setIsLoadingHome] = useState(false);
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>(initialContent?.playlists ?? []);
   const [albums, setAlbums] = useState<AlbumCard[]>(initialContent?.albums ?? []);
@@ -285,11 +298,16 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   const playlistCacheRef = useRef<Record<string, Track[]>>({});
   const radioModeCacheRef = useRef<Record<string, Partial<Record<RadioMode, Track[]>>>>({});
   const toastTimerRef = useRef<number | null>(null);
+  const telemetryRefreshTimerRef = useRef<number | null>(null);
+  const lastSearchHomeFetchRef = useRef<number>(0);
 
   useEffect(() => {
     return () => {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
+      }
+      if (telemetryRefreshTimerRef.current !== null) {
+        window.clearTimeout(telemetryRefreshTimerRef.current);
       }
     };
   }, []);
@@ -368,6 +386,9 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const appendMoreRadioRef = useRef<() => Promise<void>>(async () => {});
+  const handlePlaybackEventRef = useRef<
+    (track: Track, eventType: PlaybackEventKind, listenedSec: number, durationSec: number) => void
+  >(() => {});
 
   const audioEngineRef = useRef<CrossfadeAudioEngine | null>(null);
   if (!audioEngineRef.current) {
@@ -392,6 +413,9 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         const navId = track.navidrome_id ?? savedNavidromeMapRef.current[track.id] ?? (track.in_library ? track.id : null);
         if (!navId) return;
         void subsonicApi.scrobbleTrack(acct, navId, submission);
+      },
+      onPlaybackEvent: (track, eventType, listenedSec, durationSec) => {
+        handlePlaybackEventRef.current(track, eventType, listenedSec, durationSec);
       },
       onRequestMoreRadio: () => {
         if (queueRef.current.shouldFetchMoreRadio()) {
@@ -600,12 +624,129 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const loadSearchHome = useCallback(
+    async (force = false) => {
+      const acct = accountRef.current;
+      if (!acct) return;
+      if (acct.isDemo) {
+        setSearchHome(DEMO_SEARCH_HOME);
+        return;
+      }
+      if (!capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+        return;
+      }
+      if (!force && lastSearchHomeFetchRef.current > 0 && Date.now() - lastSearchHomeFetchRef.current < 60_000) {
+        return;
+      }
+      try {
+        const res = await withAuthRetry(acct, (active) => cadenceApi.fetchSearchHome(active));
+        setSearchHome(res);
+        lastSearchHomeFetchRef.current = Date.now();
+      } catch {
+        // Preserve existing search hub on transient error
+      }
+    },
+    [withAuthRetry]
+  );
+
+  const recordSearch = useCallback(
+    async (options: {
+      query: string;
+      kind?: string;
+      artworkUrl?: string | null;
+      subtitle?: string | null;
+    }) => {
+      const acct = accountRef.current;
+      if (!acct || acct.isDemo || !capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+        return;
+      }
+      await cadenceApi.recordSearchHistory(acct, options);
+      await loadSearchHome(true);
+    },
+    [loadSearchHome]
+  );
+
+  const clearSearchHistory = useCallback(
+    async (query?: string) => {
+      const acct = accountRef.current;
+      if (!acct) return;
+      if (acct.isDemo || !capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+        setSearchHome((prev) =>
+          prev
+            ? {
+                ...prev,
+                recent_searches: query
+                  ? prev.recent_searches.filter((r) => r.query !== query)
+                  : [],
+              }
+            : prev
+        );
+        return;
+      }
+      await cadenceApi.clearSearchHistory(acct, query);
+      await loadSearchHome(true);
+    },
+    [loadSearchHome]
+  );
+
+  handlePlaybackEventRef.current = (track, eventType, listenedSec, durationSec) => {
+    setHomeFeed((prev) => {
+      if (!prev) return prev;
+      const itemId = `track:${track.id}`;
+      const filtered = prev.speed_dial.filter(
+        (item) => item.id !== itemId && item.target_id !== track.id
+      );
+      const nextDial =
+        eventType === "skip"
+          ? filtered
+          : [
+              {
+                id: itemId,
+                kind: "track" as const,
+                title: track.title,
+                subtitle: track.artist,
+                artwork_url: track.artwork_url,
+                target_id: track.id,
+                tracks: [track],
+                badge: "RECENT",
+                reason: "Just played",
+              },
+              ...filtered,
+            ].slice(0, 16);
+      const updated = { ...prev, speed_dial: nextDial };
+      setHomeFeedsByMood((feeds) => ({ ...feeds, [prev.mood]: updated }));
+      return updated;
+    });
+
+    const acct = accountRef.current;
+    if (!acct || acct.isDemo || !capabilitiesRef.current.discovery_enabled || !acct.bearerToken) {
+      return;
+    }
+    void cadenceApi.recordPlaybackEvent(acct, {
+      track,
+      eventType,
+      listenedSec,
+      durationSec,
+      mood: selectedMood,
+    });
+    if (telemetryRefreshTimerRef.current !== null) {
+      window.clearTimeout(telemetryRefreshTimerRef.current);
+    }
+    telemetryRefreshTimerRef.current = window.setTimeout(() => {
+      const latestAcct = accountRef.current;
+      if (!latestAcct || latestAcct.isDemo) return;
+      void loadHome(latestAcct, capabilitiesRef.current, selectedMood, true);
+      void loadSearchHome(true);
+    }, 1500);
+  };
+
   const refreshAll = useCallback(
     async (force = false) => {
       const acct = accountRef.current;
       if (!acct) return;
       if (acct.isDemo) {
         setHomeFeed(DEMO_HOME_FEED);
+        setSearchHome(DEMO_SEARCH_HOME);
         await loadLibrary(acct);
         return;
       }
@@ -617,9 +758,13 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
           setCapabilities(probed);
         }
       }
-      await Promise.all([loadHome(acct, nextCaps, selectedMood, force), loadLibrary(acct)]);
+      await Promise.all([
+        loadHome(acct, nextCaps, selectedMood, force),
+        loadLibrary(acct),
+        loadSearchHome(force),
+      ]);
     },
-    [loadHome, loadLibrary, selectedMood]
+    [loadHome, loadLibrary, loadSearchHome, selectedMood]
   );
 
   useEffect(() => {
@@ -765,6 +910,8 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
             bearerToken: loginRes.token,
             isDemo: false,
           };
+          accountRef.current = acct;
+          capabilitiesRef.current = loginRes.capabilities;
           setCapabilities(loginRes.capabilities);
           setAccount(acct);
           setRoute({ view: "home" });
@@ -776,6 +923,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
           await Promise.all([
             loadHome(acct, loginRes.capabilities, "All", true),
             loadLibrary(acct),
+            loadSearchHome(true),
           ]);
           return;
         }
@@ -834,6 +982,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     setAccount(demoAcct);
     setCapabilities(demoCaps);
     setHomeFeed(DEMO_HOME_FEED);
+    setSearchHome(DEMO_SEARCH_HOME);
     setHomeFeedsByMood({ All: DEMO_HOME_FEED });
     setPlaylists(DEMO_PLAYLISTS);
     setAlbums(DEMO_ALBUMS);
@@ -873,6 +1022,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     setIsSettingsOpen(false);
     setAuthError(null);
     setHomeFeed(null);
+    setSearchHome(null);
     setHomeFeedsByMood({});
     setPlaylists([]);
     setAlbums([]);
@@ -1236,7 +1386,24 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
           syncQueueState();
         }
         showToast(`Saved ${track.title} to Navidrome`);
+        setHomeFeed((prev) =>
+          prev
+            ? {
+                ...prev,
+                worth_saving: (prev.worth_saving ?? []).filter((t) => t.id !== track.id),
+              }
+            : prev
+        );
         void loadLibrary(accountRef.current ?? acct);
+        if (telemetryRefreshTimerRef.current !== null) {
+          window.clearTimeout(telemetryRefreshTimerRef.current);
+        }
+        telemetryRefreshTimerRef.current = window.setTimeout(() => {
+          const latestAcct = accountRef.current;
+          if (latestAcct && !latestAcct.isDemo) {
+            void loadHome(latestAcct, capabilitiesRef.current, selectedMood, true);
+          }
+        }, 1200);
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to save track");
       } finally {
@@ -1476,7 +1643,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const loadMixTracks = useCallback(
-    async (mixId: string, mood = selectedMood): Promise<Track[]> => {
+    async (mixId: string, mood = selectedMood, forceRefresh = false): Promise<Track[]> => {
       const key = `${mixId}|${mood}`;
       const acct = accountRef.current;
       if (!acct) return mixCacheRef.current[key] ?? [];
@@ -1508,7 +1675,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         return list.filter((t) => !deletedTrackIds.has(t.id));
       }
       const detail = await withAuthRetry(acct, (active) =>
-        cadenceApi.fetchMix(active, mixId, mood)
+        cadenceApi.fetchMix(active, mixId, mood, forceRefresh)
       );
       mixCacheRef.current[key] = detail.tracks;
       return detail.tracks.filter((t) => !deletedTrackIds.has(t.id));
@@ -1632,6 +1799,17 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
   togglePlayPauseRef.current = togglePlayPause;
 
   const nextTrack = useCallback(() => {
+    const outgoing = queueRef.current.currentTrack;
+    const elapsed = playerStatusRef.current.currentTime;
+    const dur = playerStatusRef.current.duration;
+    if (outgoing && elapsed >= 2 && dur > 0) {
+      const ratio = elapsed / dur;
+      if (ratio < 0.3) {
+        handlePlaybackEventRef.current(outgoing, "skip", elapsed, dur);
+      } else if (ratio >= 0.75) {
+        handlePlaybackEventRef.current(outgoing, "play_complete", elapsed, dur);
+      }
+    }
     const next = queueRef.current.advance();
     if (next) {
       syncQueueState();
@@ -1830,6 +2008,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
         visibleMoods,
         selectMood,
         homeFeed,
+        searchHome,
         isLoadingHome,
         playlists,
         albums,
@@ -1907,6 +2086,9 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
           if (!sid) return null;
           return radioModeCacheRef.current[sid]?.[mode] ?? null;
         },
+        loadSearchHome,
+        recordSearch,
+        clearSearchHistory,
         artworkUrlFor: (raw) => cadenceApi.resolveArtworkUrl(account, raw),
         openMiniPlayer,
         searchTriggerTick,

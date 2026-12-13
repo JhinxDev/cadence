@@ -94,6 +94,8 @@ class NavidromeClient:
     def song_to_dto(song: dict[str, Any], reason: str | None = None) -> TrackDTO:
         song_id = str(song["id"])
         cover_id = song.get("coverArt") or song_id
+        raw_plays = song.get("playCount")
+        play_count = int(raw_plays) if raw_plays is not None and int(raw_plays) > 0 else None
         return TrackDTO(
             id=song_id,
             title=song.get("title") or "Untitled",
@@ -110,6 +112,7 @@ class NavidromeClient:
             year=song.get("year"),
             genre=song.get("genre"),
             bpm=song.get("bpm"),
+            play_count=play_count,
         )
 
     @staticmethod

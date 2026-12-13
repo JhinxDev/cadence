@@ -1,4 +1,14 @@
-import type { AlbumCard, ArtistCard, HomeFeed, LyricsResponse, MixCard, PlaylistSummary, Track } from "../types/cadence";
+import type {
+  AlbumCard,
+  ArtistCard,
+  HomeFeed,
+  ListeningPulse,
+  LyricsResponse,
+  MixCard,
+  PlaylistSummary,
+  SearchHomeResponse,
+  Track,
+} from "../types/cadence";
 
 export const DEMO_LIBRARY_TRACKS: Track[] = [
   {
@@ -11,7 +21,10 @@ export const DEMO_LIBRARY_TRACKS: Track[] = [
     in_library: true,
     is_preview: false,
     is_starred: true,
-    reason: "Heavy rotation in Chill & Late Night",
+    reason: "Played 14x in your rotation",
+    play_count: 14,
+    match_score: 98,
+    affinity_label: "Replayed 14x",
   },
   {
     id: "demo-2",
@@ -24,6 +37,9 @@ export const DEMO_LIBRARY_TRACKS: Track[] = [
     is_preview: false,
     is_starred: true,
     reason: "From Energize",
+    play_count: 9,
+    match_score: 95,
+    affinity_label: "Replayed 9x",
   },
   {
     id: "demo-3",
@@ -36,6 +52,9 @@ export const DEMO_LIBRARY_TRACKS: Track[] = [
     is_preview: false,
     is_starred: false,
     reason: "Late Night favorite",
+    play_count: 6,
+    match_score: 92,
+    affinity_label: "Replayed 6x",
   },
   {
     id: "demo-4",
@@ -48,6 +67,9 @@ export const DEMO_LIBRARY_TRACKS: Track[] = [
     is_preview: false,
     is_starred: false,
     reason: "On Repeat",
+    play_count: 5,
+    match_score: 90,
+    affinity_label: "90% match",
   },
 ];
 
@@ -62,7 +84,10 @@ export const DEMO_DISCOVERY_TRACKS: Track[] = [
     in_library: false,
     is_preview: false,
     is_starred: false,
-    reason: "Similar to Zaho & Shay",
+    reason: "Finished 3x · Worth saving",
+    play_count: 3,
+    match_score: 97,
+    affinity_label: "Finished 3x",
   },
   {
     id: "ext:deezer:9002",
@@ -75,6 +100,9 @@ export const DEMO_DISCOVERY_TRACKS: Track[] = [
     is_preview: false,
     is_starred: false,
     reason: "Matches Rap & Street",
+    play_count: 2,
+    match_score: 95,
+    affinity_label: "95% match",
   },
   {
     id: "ext:deezer:9003",
@@ -87,6 +115,8 @@ export const DEMO_DISCOVERY_TRACKS: Track[] = [
     is_preview: false,
     is_starred: false,
     reason: "Discover Mix pick",
+    match_score: 92,
+    affinity_label: "92% match",
   },
   {
     id: "ext:deezer:9004",
@@ -99,6 +129,8 @@ export const DEMO_DISCOVERY_TRACKS: Track[] = [
     is_preview: false,
     is_starred: false,
     reason: "Outside your Navidrome library",
+    match_score: 90,
+    affinity_label: "90% match",
   },
 ];
 
@@ -111,6 +143,10 @@ export const DEMO_MIXES: MixCard[] = [
     track_count: 30,
     artwork_urls: [],
     badge: "MADE FOR YOU",
+    kind: "editorial",
+    reason: "Blends Zaho & Forrest Rose",
+    featured_artists: ["Zaho", "Forrest Rose", "Vitaa"],
+    updated_label: "Updated live",
   },
   {
     id: "discover-mix",
@@ -120,6 +156,10 @@ export const DEMO_MIXES: MixCard[] = [
     track_count: 25,
     artwork_urls: [],
     badge: "DISCOVER",
+    kind: "editorial",
+    reason: "Built around Lous and The Yakuza",
+    featured_artists: ["Lous and The Yakuza", "Vitaa", "Hatik"],
+    updated_label: "Updated live",
   },
   {
     id: "replay-mix",
@@ -129,6 +169,10 @@ export const DEMO_MIXES: MixCard[] = [
     track_count: 25,
     artwork_urls: [],
     badge: "YOUR LIBRARY",
+    kind: "editorial",
+    reason: "Driven by your completions",
+    featured_artists: ["Zaho", "Chilla", "Tawsen"],
+    updated_label: "Updated live",
   },
   {
     id: "new-releases",
@@ -138,6 +182,36 @@ export const DEMO_MIXES: MixCard[] = [
     track_count: 20,
     artwork_urls: [],
     badge: "FRESH FINDS",
+    kind: "editorial",
+    reason: "Fresh drops near your top artists",
+    featured_artists: ["Vitaa", "Hatik"],
+    updated_label: "Updated live",
+  },
+  {
+    id: "time-mix",
+    title: "Evening Unwind",
+    subtitle: "Warm rotation for winding down",
+    accent_hex: "#FF5E3A",
+    track_count: 20,
+    artwork_urls: [],
+    badge: "EVENING",
+    kind: "time",
+    reason: "Tuned for evening",
+    featured_artists: ["Zaho", "Forrest Rose"],
+    updated_label: "Time-aware",
+  },
+  {
+    id: "artist-mix-0",
+    title: "Zaho Mix",
+    subtitle: "Zaho, Vitaa, Lous and The Yakuza and similar",
+    accent_hex: "#14B8A6",
+    track_count: 20,
+    artwork_urls: [],
+    badge: "ARTIST MIX",
+    kind: "artist",
+    reason: "Inspired by Zaho",
+    featured_artists: ["Zaho", "Vitaa", "Lous and The Yakuza"],
+    updated_label: "Adaptive",
   },
 ];
 
@@ -163,22 +237,108 @@ export const DEMO_PLAYLISTS: PlaylistSummary[] = [
   { id: "pl-5", name: "On Repeat", songCount: 25, durationSec: 5200 },
 ];
 
+export const DEMO_LISTENING_PULSE: ListeningPulse = {
+  headline: "Evening R&B & Rap pulse",
+  subheadline: "24 plays · 89 min · Led by Zaho",
+  time_bucket: "evening",
+  time_label: "Evening",
+  total_plays_7d: 24,
+  minutes_listened_7d: 89,
+  completion_rate: 0.92,
+  top_artists: [
+    { id: "pa-1", name: "Zaho", reason: "11 plays this week", in_library: true, seed_artist: "Zaho" },
+    { id: "pa-2", name: "Forrest Rose", reason: "6 plays this week", in_library: true, seed_artist: "Forrest Rose" },
+    { id: "pa-3", name: "Tawsen", reason: "5 plays this week", in_library: true, seed_artist: "Tawsen" },
+  ],
+  top_genres: ["R&B", "Rap", "Pop"],
+  top_tracks: DEMO_LIBRARY_TRACKS.slice(0, 3),
+  vibe_breakdown: { Evening: 12, "Late Night": 8, Afternoon: 4 },
+};
+
+export const DEMO_SEARCH_HOME: SearchHomeResponse = {
+  recent_searches: [
+    { id: "rs-1", kind: "recent", title: "Zaho", subtitle: "Artist · Zaho", query: "Zaho", icon_name: "clock" },
+    { id: "rs-2", kind: "recent", title: "Dilemme", subtitle: "Recent search", query: "Dilemme", icon_name: "clock" },
+  ],
+  for_you_artists: DEMO_ARTISTS,
+  suggested_queries: [
+    {
+      id: "sq-1",
+      kind: "track",
+      title: "Versatile",
+      subtitle: "More like Zaho",
+      query: "Zaho Versatile",
+      icon_name: "sparkles",
+      badge: "RECENT",
+      track: DEMO_LIBRARY_TRACKS[0],
+      artist_name: "Zaho",
+    },
+    {
+      id: "sq-2",
+      kind: "artist",
+      title: "Vitaa",
+      subtitle: "Similar to Zaho",
+      query: "Vitaa",
+      icon_name: "music",
+      badge: "DISCOVER",
+      artist_name: "Vitaa",
+    },
+    {
+      id: "sq-3",
+      kind: "genre",
+      title: "R&B rotation",
+      subtitle: "From your listening taste",
+      query: "R&B",
+      icon_name: "headphones",
+      badge: "YOUR GENRE",
+    },
+    {
+      id: "sq-4",
+      kind: "artist",
+      title: "Hatik",
+      subtitle: "Similar to Tawsen",
+      query: "Hatik",
+      icon_name: "flame",
+      badge: "DISCOVER",
+      artist_name: "Hatik",
+    },
+  ],
+  vibe_tiles: [
+    { id: "vt-1", kind: "vibe", title: "Evening", subtitle: "Sounds for evening", query: "Evening", icon_name: "clock", accent_hex: "#FF5E3A" },
+    { id: "vt-2", kind: "vibe", title: "Discover", subtitle: "Fresh artists outside your library", query: "Zaho", icon_name: "compass", accent_hex: "#EC4899" },
+    { id: "vt-3", kind: "vibe", title: "Energize", subtitle: "High-tempo & workout cuts", query: "Energize", icon_name: "bolt", accent_hex: "#FF5E3A" },
+    { id: "vt-4", kind: "vibe", title: "Chill", subtitle: "Laid-back R&B, acoustic & soft", query: "Chill", icon_name: "headphones", accent_hex: "#3B82F6" },
+    { id: "vt-5", kind: "vibe", title: "Focus", subtitle: "Instrumental & deep work flow", query: "Focus", icon_name: "sparkles", accent_hex: "#14B8A6" },
+    { id: "vt-6", kind: "genre", title: "R&B", subtitle: "Top genre in your library", query: "R&B", icon_name: "flame", accent_hex: "#7C5CFF" },
+  ],
+};
+
 export const DEMO_HOME_FEED: HomeFeed = {
   mood: "All",
   moods: ["All", "Chill", "Energize", "Discover"],
   speed_dial: [
-    { id: "sd-1", kind: "mix", title: "My Supermix", subtitle: "Forrest Rose · Zaho", target_id: "supermix", tracks: DEMO_LIBRARY_TRACKS },
-    { id: "sd-2", kind: "playlist", title: "Chill & Late Night", subtitle: "129 tracks", target_id: "pl-1", tracks: DEMO_LIBRARY_TRACKS },
-    { id: "sd-3", kind: "playlist", title: "Energize", subtitle: "239 tracks", target_id: "pl-2", tracks: DEMO_LIBRARY_TRACKS },
-    { id: "sd-4", kind: "album", title: "Versatile", subtitle: "Zaho", target_id: "alb-1", tracks: DEMO_LIBRARY_TRACKS },
-    { id: "sd-5", kind: "track", title: "Ahoo", subtitle: "Chilla", target_id: "demo-2", tracks: [DEMO_LIBRARY_TRACKS[1], ...DEMO_DISCOVERY_TRACKS] },
-    { id: "sd-6", kind: "mix", title: "Discover Mix", subtitle: "Fresh picks", target_id: "discover-mix", tracks: DEMO_DISCOVERY_TRACKS },
+    { id: "sd-1", kind: "track", title: "Versatile", subtitle: "Zaho", target_id: "demo-1", tracks: [DEMO_LIBRARY_TRACKS[0]], badge: "RECENT", reason: "Just played" },
+    { id: "sd-2", kind: "playlist", title: "On Repeat", subtitle: "25 tracks", target_id: "pl-5", tracks: DEMO_LIBRARY_TRACKS, badge: "ON REPEAT", reason: "Your staple rotation" },
+    { id: "sd-3", kind: "playlist", title: "Chill & Late Night", subtitle: "129 tracks", target_id: "pl-1", tracks: DEMO_LIBRARY_TRACKS, badge: "EVENING", reason: "Curated for evening" },
+    { id: "sd-4", kind: "album", title: "Versatile", subtitle: "Zaho", target_id: "alb-1", tracks: DEMO_LIBRARY_TRACKS, badge: "ON REPEAT", reason: "Frequent album" },
+    { id: "sd-5", kind: "track", title: "Ahoo", subtitle: "Chilla", target_id: "demo-2", tracks: [DEMO_LIBRARY_TRACKS[1], ...DEMO_DISCOVERY_TRACKS], badge: "ON REPEAT", reason: "Replayed 9x" },
+    { id: "sd-6", kind: "mix", title: "Discover Mix", subtitle: "Fresh picks", target_id: "discover-mix", tracks: DEMO_DISCOVERY_TRACKS, badge: "DISCOVER", reason: "New artists" },
+    { id: "sd-7", kind: "track", title: "Suburban Echoes", subtitle: "Forrest Rose", target_id: "demo-3", tracks: [DEMO_LIBRARY_TRACKS[2]], badge: "EVENING", reason: "Fits your evening" },
+    { id: "sd-8", kind: "album", title: "Midnight Drive", subtitle: "Forrest Rose", target_id: "alb-3", tracks: DEMO_LIBRARY_TRACKS, badge: "FOR YOU", reason: "Tailored pick" },
+    { id: "sd-9", kind: "album", title: "Almanach", subtitle: "Tawsen", target_id: "alb-4", tracks: DEMO_LIBRARY_TRACKS, badge: "FRESH", reason: "Recently added" },
+    { id: "sd-10", kind: "playlist", title: "Energize", subtitle: "239 tracks", target_id: "pl-2", tracks: DEMO_LIBRARY_TRACKS, badge: "PLAYLIST", reason: "Your playlist" },
+    { id: "sd-11", kind: "playlist", title: "Liked Music", subtitle: "523 tracks", target_id: "pl-3", tracks: DEMO_LIBRARY_TRACKS, badge: "PLAYLIST", reason: "Your playlist" },
+    { id: "sd-12", kind: "playlist", title: "New in Navidrome", subtitle: "17 tracks", target_id: "pl-4", tracks: DEMO_LIBRARY_TRACKS, badge: "FRESH", reason: "Recently added" },
   ],
   quick_picks: [...DEMO_LIBRARY_TRACKS, ...DEMO_DISCOVERY_TRACKS],
   made_for_you: DEMO_MIXES,
   listen_again: DEMO_ALBUMS,
   recommended_artists: DEMO_ARTISTS,
   new_in_library: DEMO_ALBUMS.slice(0, 3),
+  worth_saving: DEMO_DISCOVERY_TRACKS.slice(0, 3),
+  listening_pulse: DEMO_LISTENING_PULSE,
+  generated_at: 1_765_610_000,
+  time_bucket: "evening",
 };
 
 export const DEMO_LYRICS: LyricsResponse = {

@@ -93,6 +93,9 @@ export function TrackRow({
           <div className="track-row-title-line">
             <span className="track-row-title">{track.title}</span>
             {!inLibrary && <span className="badge badge-new">NEW</span>}
+            {inLibrary && track.affinity_label && (
+              <span className="badge badge-affinity">{track.affinity_label}</span>
+            )}
             {cachedOffline && <span className="badge badge-offline">OFFLINE</span>}
           </div>
           <div className="track-row-sub">{subtitle}</div>
