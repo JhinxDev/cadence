@@ -4,6 +4,23 @@ import CadenceCore
 import UIKit
 #endif
 
+public enum CadenceSymbolHelper {
+    public static func systemName(for key: String?) -> String {
+        switch key?.lowercased() {
+        case "moon": return "moon.stars.fill"
+        case "clock": return "clock.fill"
+        case "compass": return "safari.fill"
+        case "bolt": return "bolt.fill"
+        case "headphones": return "headphones"
+        case "sparkles": return "sparkles"
+        case "flame": return "flame.fill"
+        case "music": return "music.mic"
+        case "heart": return "heart.fill"
+        default: return "waveform"
+        }
+    }
+}
+
 public enum CadencePalette {
     public static let canvasBase = Color(hex: "#08080C")
     public static let surfaceElevated = Color(hex: "#12121B")
@@ -436,6 +453,7 @@ struct MixCollageArtwork: View {
     let mix: MixCard
     var size: CGFloat = 160
     var showsTitleOverlay: Bool = false
+    var showsEditorialStyle: Bool = false
 
     var body: some View {
         let accent = Color(hex: mix.accentHex)
@@ -459,10 +477,18 @@ struct MixCollageArtwork: View {
                     endPoint: .bottomTrailing
                 )
                 .overlay(alignment: .center) {
-                    Image(systemName: "sparkles")
+                    Image(systemName: mix.kind == "artist" ? "music.mic" : "sparkles")
                         .font(.system(size: size * 0.26, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.28))
+                        .foregroundStyle(.white.opacity(0.32))
                 }
+            }
+
+            if showsEditorialStyle {
+                LinearGradient(
+                    colors: [accent.opacity(0.28), Color.clear, Color.black.opacity(0.68)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
             }
 
             if showsTitleOverlay {
@@ -479,12 +505,25 @@ struct MixCollageArtwork: View {
                     .padding(12)
             }
         }
+        .overlay(alignment: .topLeading) {
+            if showsEditorialStyle && !mix.badge.isEmpty {
+                Text(mix.badge)
+                    .font(.system(size: 9, weight: .bold))
+                    .tracking(0.6)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.56), in: Capsule())
+                    .overlay(Capsule().stroke(accent.opacity(0.55), lineWidth: 0.75))
+                    .padding(8)
+            }
+        }
         .frame(width: size, height: size)
         .clipped()
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(CadencePalette.surfaceStroke, lineWidth: 1)
+                .stroke(showsEditorialStyle ? accent.opacity(0.36) : CadencePalette.surfaceStroke, lineWidth: 1)
         )
     }
 
@@ -534,6 +573,15 @@ struct TrackRowView: View {
                                     .padding(.vertical, 2)
                                     .background(CadencePalette.accentDiscovery.opacity(0.26), in: Capsule())
                                     .foregroundStyle(CadencePalette.accentDiscovery)
+                            } else if let label = track.affinityLabel, !label.isEmpty {
+                                Text(label)
+                                    .font(.system(size: 9, weight: .bold))
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .layoutPriority(1)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(Color.white.opacity(0.08), in: Capsule())
+                                    .foregroundStyle(CadencePalette.inkSecondary)
                             }
                         }
 

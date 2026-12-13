@@ -1,6 +1,15 @@
 export type RadioMode = "familiar" | "balanced" | "discover";
 export type TrackSource = "library" | "discovery";
 export type RepeatMode = "off" | "all" | "one";
+export type PlaybackEventKind =
+  | "play_start"
+  | "play_complete"
+  | "skip"
+  | "save"
+  | "star"
+  | "unstar"
+  | "radio_seed";
+export type SmartSearchKind = "recent" | "artist" | "track" | "vibe" | "genre";
 
 export interface ServerCapabilities {
   service: string;
@@ -49,6 +58,9 @@ export interface Track {
   preview_url?: string | null;
   deezer_id?: string | null;
   isrc?: string | null;
+  play_count?: number | null;
+  match_score?: number | null;
+  affinity_label?: string | null;
 }
 
 export interface SpeedDialItem {
@@ -59,6 +71,8 @@ export interface SpeedDialItem {
   artwork_url?: string | null;
   target_id: string;
   tracks: Track[];
+  badge?: string | null;
+  reason?: string | null;
 }
 
 export interface MixCard {
@@ -70,6 +84,10 @@ export interface MixCard {
   mood?: string | null;
   artwork_urls: string[];
   badge: string;
+  kind?: string;
+  reason?: string | null;
+  featured_artists?: string[];
+  updated_label?: string | null;
 }
 
 export interface AlbumCard {
@@ -98,6 +116,20 @@ export interface PlaylistSummary {
   artworkUrl?: string | null;
 }
 
+export interface ListeningPulse {
+  headline: string;
+  subheadline: string;
+  time_bucket: string;
+  time_label: string;
+  total_plays_7d: number;
+  minutes_listened_7d: number;
+  completion_rate: number;
+  top_artists: ArtistCard[];
+  top_genres: string[];
+  top_tracks: Track[];
+  vibe_breakdown: Record<string, number>;
+}
+
 export interface HomeFeed {
   mood: string;
   moods: string[];
@@ -107,6 +139,31 @@ export interface HomeFeed {
   listen_again: AlbumCard[];
   recommended_artists: ArtistCard[];
   new_in_library: AlbumCard[];
+  worth_saving?: Track[];
+  listening_pulse?: ListeningPulse | null;
+  generated_at?: number | null;
+  time_bucket?: string | null;
+}
+
+export interface SmartSearchItem {
+  id: string;
+  kind: SmartSearchKind;
+  title: string;
+  subtitle: string;
+  query: string;
+  artwork_url?: string | null;
+  icon_name?: string | null;
+  accent_hex?: string | null;
+  badge?: string | null;
+  track?: Track | null;
+  artist_name?: string | null;
+}
+
+export interface SearchHomeResponse {
+  recent_searches: SmartSearchItem[];
+  for_you_artists: ArtistCard[];
+  suggested_queries: SmartSearchItem[];
+  vibe_tiles: SmartSearchItem[];
 }
 
 export interface MixDetail {

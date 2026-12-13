@@ -457,4 +457,39 @@ describe("Dual-mode UI flows (LoginScreen & Direct Navidrome isolation)", () => 
     });
     expect(apiV1CallsAfterLogin).toEqual([]);
   });
+
+  it("renders v0.4.0 adaptive Home, Listening Pulse, Smart Search Hub, and Mixes in Demo Mode", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Try Demo Mode/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Speed dial")).toBeTruthy();
+    });
+
+    // Live 2-page Speed Dial pagination
+    expect(screen.getByText("1 / 2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Next Speed dial page" }));
+    expect(screen.getByText("2 / 2")).toBeTruthy();
+
+    // Worth Saving shelf and Listening Pulse card
+    expect(screen.getByText("Ready for your library")).toBeTruthy();
+    expect(screen.getByText("Evening R&B & Rap pulse")).toBeTruthy();
+
+    // Open Listening Pulse dialog
+    fireEvent.click(screen.getByRole("button", { name: /View insights/i }));
+    expect(screen.getByText("MOST REPLAYED")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close Listening Pulse" }));
+
+    // Mixes & Radio view shows editorial and adaptive Time/Artist mixes
+    fireEvent.click(screen.getByRole("button", { name: /Mixes & Radio/i }));
+    expect(screen.getByText("Built around your artists & time")).toBeTruthy();
+    expect(screen.getAllByText("Evening Unwind").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Zaho Mix").length).toBeGreaterThan(0);
+
+    // Smart Search Hub replaces empty idle screen
+    fireEvent.click(screen.getByRole("button", { name: /Search music/i }));
+    expect(screen.getByText("Recent searches")).toBeTruthy();
+    expect(screen.getByText("Picked from your listening")).toBeTruthy();
+    expect(screen.getByText("Browse vibes")).toBeTruthy();
+  });
 });

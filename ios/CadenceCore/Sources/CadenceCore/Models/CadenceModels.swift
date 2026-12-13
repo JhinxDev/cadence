@@ -27,6 +27,16 @@ public enum TrackSource: String, Codable, Sendable {
     case discovery
 }
 
+public enum PlaybackEventKind: String, Codable, Sendable {
+    case playStart = "play_start"
+    case playComplete = "play_complete"
+    case skip = "skip"
+    case save = "save"
+    case star = "star"
+    case unstar = "unstar"
+    case radioSeed = "radio_seed"
+}
+
 public struct Track: Identifiable, Codable, Hashable, Sendable {
     public let id: String
     public let title: String
@@ -48,6 +58,9 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
     public let isrc: String?
     public let albumId: String?
     public let artistId: String?
+    public let playCount: Int?
+    public let matchScore: Int?
+    public let affinityLabel: String?
 
     enum CodingKeys: String, CodingKey {
         case id, title, artist, album, source, reason, year, genre, bpm, isrc
@@ -61,6 +74,36 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         case deezerId = "deezer_id"
         case albumId = "album_id"
         case artistId = "artist_id"
+        case playCount = "play_count"
+        case matchScore = "match_score"
+        case affinityLabel = "affinity_label"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.artist = try c.decode(String.self, forKey: .artist)
+        self.album = try c.decodeIfPresent(String.self, forKey: .album) ?? ""
+        self.durationSec = try c.decodeIfPresent(Int.self, forKey: .durationSec) ?? 0
+        self.artworkURL = try c.decodeIfPresent(String.self, forKey: .artworkURL)
+        self.source = try c.decodeIfPresent(TrackSource.self, forKey: .source) ?? .library
+        self.inLibrary = try c.decodeIfPresent(Bool.self, forKey: .inLibrary) ?? true
+        self.isPreview = try c.decodeIfPresent(Bool.self, forKey: .isPreview) ?? false
+        self.isStarred = try c.decodeIfPresent(Bool.self, forKey: .isStarred) ?? false
+        self.reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        self.navidromeId = try c.decodeIfPresent(String.self, forKey: .navidromeId)
+        self.year = try c.decodeIfPresent(Int.self, forKey: .year)
+        self.genre = try c.decodeIfPresent(String.self, forKey: .genre)
+        self.bpm = try c.decodeIfPresent(Double.self, forKey: .bpm)
+        self.previewURL = try c.decodeIfPresent(String.self, forKey: .previewURL)
+        self.deezerId = try c.decodeIfPresent(String.self, forKey: .deezerId)
+        self.isrc = try c.decodeIfPresent(String.self, forKey: .isrc)
+        self.albumId = try c.decodeIfPresent(String.self, forKey: .albumId)
+        self.artistId = try c.decodeIfPresent(String.self, forKey: .artistId)
+        self.playCount = try c.decodeIfPresent(Int.self, forKey: .playCount)
+        self.matchScore = try c.decodeIfPresent(Int.self, forKey: .matchScore)
+        self.affinityLabel = try c.decodeIfPresent(String.self, forKey: .affinityLabel)
     }
 
     public init(
@@ -83,7 +126,10 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         deezerId: String? = nil,
         isrc: String? = nil,
         albumId: String? = nil,
-        artistId: String? = nil
+        artistId: String? = nil,
+        playCount: Int? = nil,
+        matchScore: Int? = nil,
+        affinityLabel: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -105,6 +151,9 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         self.isrc = isrc
         self.albumId = albumId
         self.artistId = artistId
+        self.playCount = playCount
+        self.matchScore = matchScore
+        self.affinityLabel = affinityLabel
     }
 
     public var formattedDuration: String {
@@ -122,11 +171,26 @@ public struct SpeedDialItem: Identifiable, Codable, Hashable, Sendable {
     public let artworkURL: String?
     public let targetId: String
     public let tracks: [Track]
+    public let badge: String?
+    public let reason: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, title, subtitle, tracks
+        case id, kind, title, subtitle, tracks, badge, reason
         case artworkURL = "artwork_url"
         case targetId = "target_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.kind = try c.decode(String.self, forKey: .kind)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+        self.artworkURL = try c.decodeIfPresent(String.self, forKey: .artworkURL)
+        self.targetId = try c.decode(String.self, forKey: .targetId)
+        self.tracks = try c.decodeIfPresent([Track].self, forKey: .tracks) ?? []
+        self.badge = try c.decodeIfPresent(String.self, forKey: .badge)
+        self.reason = try c.decodeIfPresent(String.self, forKey: .reason)
     }
 
     public init(
@@ -136,7 +200,9 @@ public struct SpeedDialItem: Identifiable, Codable, Hashable, Sendable {
         subtitle: String,
         artworkURL: String? = nil,
         targetId: String,
-        tracks: [Track] = []
+        tracks: [Track] = [],
+        badge: String? = nil,
+        reason: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -145,6 +211,8 @@ public struct SpeedDialItem: Identifiable, Codable, Hashable, Sendable {
         self.artworkURL = artworkURL
         self.targetId = targetId
         self.tracks = tracks
+        self.badge = badge
+        self.reason = reason
     }
 }
 
@@ -157,12 +225,34 @@ public struct MixCard: Identifiable, Codable, Hashable, Sendable {
     public let mood: String?
     public let artworkURLs: [String]
     public let badge: String
+    public let kind: String
+    public let reason: String?
+    public let featuredArtists: [String]
+    public let updatedLabel: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, subtitle, mood, badge
+        case id, title, subtitle, mood, badge, kind, reason
         case accentHex = "accent_hex"
         case trackCount = "track_count"
         case artworkURLs = "artwork_urls"
+        case featuredArtists = "featured_artists"
+        case updatedLabel = "updated_label"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+        self.accentHex = try c.decodeIfPresent(String.self, forKey: .accentHex) ?? "#FF3B5C"
+        self.trackCount = try c.decodeIfPresent(Int.self, forKey: .trackCount) ?? 0
+        self.mood = try c.decodeIfPresent(String.self, forKey: .mood)
+        self.artworkURLs = try c.decodeIfPresent([String].self, forKey: .artworkURLs) ?? []
+        self.badge = try c.decodeIfPresent(String.self, forKey: .badge) ?? "MADE FOR YOU"
+        self.kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "editorial"
+        self.reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        self.featuredArtists = try c.decodeIfPresent([String].self, forKey: .featuredArtists) ?? []
+        self.updatedLabel = try c.decodeIfPresent(String.self, forKey: .updatedLabel)
     }
 
     public init(
@@ -173,7 +263,11 @@ public struct MixCard: Identifiable, Codable, Hashable, Sendable {
         trackCount: Int,
         mood: String? = nil,
         artworkURLs: [String] = [],
-        badge: String = "MADE FOR YOU"
+        badge: String = "MADE FOR YOU",
+        kind: String = "editorial",
+        reason: String? = nil,
+        featuredArtists: [String] = [],
+        updatedLabel: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -183,6 +277,10 @@ public struct MixCard: Identifiable, Codable, Hashable, Sendable {
         self.mood = mood
         self.artworkURLs = artworkURLs
         self.badge = badge
+        self.kind = kind
+        self.reason = reason
+        self.featuredArtists = featuredArtists
+        self.updatedLabel = updatedLabel
     }
 }
 
@@ -271,6 +369,74 @@ public struct PlaylistSummary: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+public struct ListeningPulse: Codable, Hashable, Sendable {
+    public let headline: String
+    public let subheadline: String
+    public let timeBucket: String
+    public let timeLabel: String
+    public let totalPlays7d: Int
+    public let minutesListened7d: Int
+    public let completionRate: Double
+    public let topArtists: [ArtistCard]
+    public let topGenres: [String]
+    public let topTracks: [Track]
+    public let vibeBreakdown: [String: Int]
+
+    enum CodingKeys: String, CodingKey {
+        case headline, subheadline
+        case timeBucket = "time_bucket"
+        case timeLabel = "time_label"
+        case totalPlays7d = "total_plays_7d"
+        case minutesListened7d = "minutes_listened_7d"
+        case completionRate = "completion_rate"
+        case topArtists = "top_artists"
+        case topGenres = "top_genres"
+        case topTracks = "top_tracks"
+        case vibeBreakdown = "vibe_breakdown"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.headline = try c.decode(String.self, forKey: .headline)
+        self.subheadline = try c.decodeIfPresent(String.self, forKey: .subheadline) ?? ""
+        self.timeBucket = try c.decodeIfPresent(String.self, forKey: .timeBucket) ?? "evening"
+        self.timeLabel = try c.decodeIfPresent(String.self, forKey: .timeLabel) ?? "Evening"
+        self.totalPlays7d = try c.decodeIfPresent(Int.self, forKey: .totalPlays7d) ?? 0
+        self.minutesListened7d = try c.decodeIfPresent(Int.self, forKey: .minutesListened7d) ?? 0
+        self.completionRate = try c.decodeIfPresent(Double.self, forKey: .completionRate) ?? 0
+        self.topArtists = try c.decodeIfPresent([ArtistCard].self, forKey: .topArtists) ?? []
+        self.topGenres = try c.decodeIfPresent([String].self, forKey: .topGenres) ?? []
+        self.topTracks = try c.decodeIfPresent([Track].self, forKey: .topTracks) ?? []
+        self.vibeBreakdown = try c.decodeIfPresent([String: Int].self, forKey: .vibeBreakdown) ?? [:]
+    }
+
+    public init(
+        headline: String,
+        subheadline: String,
+        timeBucket: String = "evening",
+        timeLabel: String = "Evening",
+        totalPlays7d: Int = 0,
+        minutesListened7d: Int = 0,
+        completionRate: Double = 0,
+        topArtists: [ArtistCard] = [],
+        topGenres: [String] = [],
+        topTracks: [Track] = [],
+        vibeBreakdown: [String: Int] = [:]
+    ) {
+        self.headline = headline
+        self.subheadline = subheadline
+        self.timeBucket = timeBucket
+        self.timeLabel = timeLabel
+        self.totalPlays7d = totalPlays7d
+        self.minutesListened7d = minutesListened7d
+        self.completionRate = completionRate
+        self.topArtists = topArtists
+        self.topGenres = topGenres
+        self.topTracks = topTracks
+        self.vibeBreakdown = vibeBreakdown
+    }
+}
+
 public struct HomeFeed: Codable, Sendable {
     public let mood: String
     public let moods: [String]
@@ -280,6 +446,10 @@ public struct HomeFeed: Codable, Sendable {
     public let listenAgain: [AlbumCard]
     public let recommendedArtists: [ArtistCard]
     public let newInLibrary: [AlbumCard]
+    public let worthSaving: [Track]
+    public let listeningPulse: ListeningPulse?
+    public let generatedAt: Int?
+    public let timeBucket: String?
 
     enum CodingKeys: String, CodingKey {
         case mood, moods
@@ -289,6 +459,26 @@ public struct HomeFeed: Codable, Sendable {
         case listenAgain = "listen_again"
         case recommendedArtists = "recommended_artists"
         case newInLibrary = "new_in_library"
+        case worthSaving = "worth_saving"
+        case listeningPulse = "listening_pulse"
+        case generatedAt = "generated_at"
+        case timeBucket = "time_bucket"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.mood = try c.decodeIfPresent(String.self, forKey: .mood) ?? "All"
+        self.moods = try c.decodeIfPresent([String].self, forKey: .moods) ?? []
+        self.speedDial = try c.decodeIfPresent([SpeedDialItem].self, forKey: .speedDial) ?? []
+        self.quickPicks = try c.decodeIfPresent([Track].self, forKey: .quickPicks) ?? []
+        self.madeForYou = try c.decodeIfPresent([MixCard].self, forKey: .madeForYou) ?? []
+        self.listenAgain = try c.decodeIfPresent([AlbumCard].self, forKey: .listenAgain) ?? []
+        self.recommendedArtists = try c.decodeIfPresent([ArtistCard].self, forKey: .recommendedArtists) ?? []
+        self.newInLibrary = try c.decodeIfPresent([AlbumCard].self, forKey: .newInLibrary) ?? []
+        self.worthSaving = try c.decodeIfPresent([Track].self, forKey: .worthSaving) ?? []
+        self.listeningPulse = try c.decodeIfPresent(ListeningPulse.self, forKey: .listeningPulse)
+        self.generatedAt = try c.decodeIfPresent(Int.self, forKey: .generatedAt)
+        self.timeBucket = try c.decodeIfPresent(String.self, forKey: .timeBucket)
     }
 
     public init(
@@ -299,7 +489,11 @@ public struct HomeFeed: Codable, Sendable {
         madeForYou: [MixCard],
         listenAgain: [AlbumCard],
         recommendedArtists: [ArtistCard],
-        newInLibrary: [AlbumCard]
+        newInLibrary: [AlbumCard],
+        worthSaving: [Track] = [],
+        listeningPulse: ListeningPulse? = nil,
+        generatedAt: Int? = nil,
+        timeBucket: String? = nil
     ) {
         self.mood = mood
         self.moods = moods
@@ -309,6 +503,84 @@ public struct HomeFeed: Codable, Sendable {
         self.listenAgain = listenAgain
         self.recommendedArtists = recommendedArtists
         self.newInLibrary = newInLibrary
+        self.worthSaving = worthSaving
+        self.listeningPulse = listeningPulse
+        self.generatedAt = generatedAt
+        self.timeBucket = timeBucket
+    }
+}
+
+public struct SmartSearchItem: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let kind: String
+    public let title: String
+    public let subtitle: String
+    public let query: String
+    public let artworkURL: String?
+    public let iconName: String?
+    public let accentHex: String?
+    public let badge: String?
+    public let track: Track?
+    public let artistName: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, title, subtitle, query, badge, track
+        case artworkURL = "artwork_url"
+        case iconName = "icon_name"
+        case accentHex = "accent_hex"
+        case artistName = "artist_name"
+    }
+
+    public init(
+        id: String,
+        kind: String,
+        title: String,
+        subtitle: String,
+        query: String,
+        artworkURL: String? = nil,
+        iconName: String? = nil,
+        accentHex: String? = nil,
+        badge: String? = nil,
+        track: Track? = nil,
+        artistName: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.query = query
+        self.artworkURL = artworkURL
+        self.iconName = iconName
+        self.accentHex = accentHex
+        self.badge = badge
+        self.track = track
+        self.artistName = artistName
+    }
+}
+
+public struct SearchHome: Codable, Sendable {
+    public let recentSearches: [SmartSearchItem]
+    public let forYouArtists: [ArtistCard]
+    public let suggestedQueries: [SmartSearchItem]
+    public let vibeTiles: [SmartSearchItem]
+
+    enum CodingKeys: String, CodingKey {
+        case recentSearches = "recent_searches"
+        case forYouArtists = "for_you_artists"
+        case suggestedQueries = "suggested_queries"
+        case vibeTiles = "vibe_tiles"
+    }
+
+    public init(
+        recentSearches: [SmartSearchItem] = [],
+        forYouArtists: [ArtistCard] = [],
+        suggestedQueries: [SmartSearchItem] = [],
+        vibeTiles: [SmartSearchItem] = []
+    ) {
+        self.recentSearches = recentSearches
+        self.forYouArtists = forYouArtists
+        self.suggestedQueries = suggestedQueries
+        self.vibeTiles = vibeTiles
     }
 }
 

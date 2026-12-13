@@ -1,12 +1,15 @@
 import type {
   DeleteTrackResult,
   HomeFeed,
+  ListeningPulse,
   LoginResponse,
   LyricsResponse,
   MixDetail,
+  PlaybackEventKind,
   RadioBatch,
   RadioMode,
   SaveTrackResult,
+  SearchHomeResponse,
   SearchResponse,
   SearchSuggestResponse,
   ServerCapabilities,
@@ -141,9 +144,10 @@ export async function login(
 export async function fetchHome(
   account: UserAccount,
   mood: string = "All",
-  refresh: boolean = false
+  refresh: boolean = false,
+  localHour: number = new Date().getHours()
 ): Promise<HomeFeed> {
-  const params = new URLSearchParams({ mood });
+  const params = new URLSearchParams({ mood, local_hour: String(localHour) });
   if (refresh) params.set("refresh", "true");
   return requestJson<HomeFeed>(account.serverUrl, `/api/v1/home?${params.toString()}`, {
     bearerToken: account.bearerToken,
@@ -153,14 +157,103 @@ export async function fetchHome(
 export async function fetchMix(
   account: UserAccount,
   mixId: string,
-  mood: string = "All"
+  mood: string = "All",
+  refresh: boolean = false,
+  localHour: number = new Date().getHours()
 ): Promise<MixDetail> {
-  const params = new URLSearchParams({ mood });
+  const params = new URLSearchParams({ mood, local_hour: String(localHour) });
+  if (refresh) params.set("refresh", "true");
   return requestJson<MixDetail>(
     account.serverUrl,
     `/api/v1/mixes/${encodeURIComponent(mixId)}?${params.toString()}`,
     { bearerToken: account.bearerToken }
   );
+}
+
+export async function recordPlaybackEvent(
+  account: UserAccount,
+  options: {
+    track: Track;
+    eventType: PlaybackEventKind;
+    listenedSec?: number;
+    durationSec?: number;
+    localHour?: number;
+    mood?: string | null;
+  }
+): Promise<void> {
+  if (account.isDemo || !account.bearerToken) return;
+  try {
+    await requestJson(account.serverUrl, "/api/v1/events/play", {
+      method: "POST",
+      bearerToken: account.bearerToken,
+      body: {
+        track: options.track,
+        event_type: options.eventType,
+        listened_sec: Math.max(0, options.listenedSec ?? 0),
+        duration_sec: Math.max(0, options.durationSec ?? options.track.duration_sec ?? 0),
+        local_hour: options.localHour ?? new Date().getHours(),
+        mood: options.mood ?? null,
+      },
+    });
+  } catch {
+    // Best-effort live telemetry
+  }
+}
+
+export async function fetchInsights(
+  account: UserAccount,
+  localHour: number = new Date().getHours()
+): Promise<ListeningPulse> {
+  const params = new URLSearchParams({ local_hour: String(localHour) });
+  return requestJson<ListeningPulse>(account.serverUrl, `/api/v1/insights?${params.toString()}`, {
+    bearerToken: account.bearerToken,
+  });
+}
+
+export async function fetchSearchHome(
+  account: UserAccount,
+  localHour: number = new Date().getHours()
+): Promise<SearchHomeResponse> {
+  const params = new URLSearchParams({ local_hour: String(localHour) });
+  return requestJson<SearchHomeResponse>(
+    account.serverUrl,
+    `/api/v1/search/home?${params.toString()}`,
+    { bearerToken: account.bearerToken }
+  );
+}
+
+export async function recordSearchHistory(
+  account: UserAccount,
+  options: { query: string; kind?: string; artworkUrl?: string | null; subtitle?: string | null }
+): Promise<void> {
+  if (account.isDemo || !account.bearerToken) return;
+  try {
+    await requestJson(account.serverUrl, "/api/v1/search/history", {
+      method: "POST",
+      bearerToken: account.bearerToken,
+      body: {
+        query: options.query,
+        kind: options.kind ?? "recent",
+        artwork_url: options.artworkUrl ?? null,
+        subtitle: options.subtitle ?? null,
+      },
+    });
+  } catch {
+    // Best-effort history sync
+  }
+}
+
+export async function clearSearchHistory(account: UserAccount, query?: string): Promise<void> {
+  if (account.isDemo || !account.bearerToken) return;
+  try {
+    const suffix = query ? `?q=${encodeURIComponent(query)}` : "";
+    await requestJson(account.serverUrl, `/api/v1/search/history${suffix}`, {
+      method: "DELETE",
+      bearerToken: account.bearerToken,
+    });
+  } catch {
+    // Best-effort history delete
+  }
 }
 
 export async function startRadio(

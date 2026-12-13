@@ -84,6 +84,7 @@ public final class AudioPlaybackController {
 
     public var onRequestMoreRadio: (@MainActor () async -> Void)?
     public var onScrobble: (@MainActor (Track, Bool) async -> Void)?
+    public var onPlaybackEvent: (@MainActor (Track, PlaybackEventKind, TimeInterval, TimeInterval) async -> Void)?
     public var onToggleLike: (@MainActor (Track) async -> Void)?
     public var onPersistSession: (@MainActor () -> Void)?
 
@@ -110,6 +111,7 @@ public final class AudioPlaybackController {
     private var scrobbleSubmittedForId: String?
     private var lastNowPlayingSync: Date = .distantPast
     #endif
+    private var completionSubmittedForId: String?
     private var pausedAt: Date?
     private var lastPersistSync: Date = .distantPast
     private var playbackGeneration: UInt64 = 0
@@ -259,12 +261,25 @@ public final class AudioPlaybackController {
     }
 
     public func next() {
+        let outgoingTrack = queue.currentTrack
+        let outgoingElapsed = currentTime
+        let outgoingDuration = duration
+        let alreadyCompleted = outgoingTrack != nil && completionSubmittedForId == outgoingTrack?.id
         playbackGeneration &+= 1
         cancelCrossfadeAndStandby()
         let wasRepeatOne = queue.repeatMode == .one
         guard queue.advance() != nil else {
             pause()
             return
+        }
+        if let outgoingTrack, !alreadyCompleted, outgoingElapsed >= 2.0 {
+            let ratio = outgoingDuration > 0 ? outgoingElapsed / outgoingDuration : 0
+            if ratio >= 0.75 {
+                completionSubmittedForId = outgoingTrack.id
+                Task { await self.onPlaybackEvent?(outgoingTrack, .playComplete, outgoingElapsed, outgoingDuration) }
+            } else if ratio < 0.30 {
+                Task { await self.onPlaybackEvent?(outgoingTrack, .skip, outgoingElapsed, outgoingDuration) }
+            }
         }
         #if canImport(AVFoundation)
         if wasRepeatOne,
@@ -392,9 +407,16 @@ public final class AudioPlaybackController {
         let startSeconds = max(0, initialSeek)
         currentTime = startSeconds
         duration = TimeInterval(max(track.durationSec, 1))
+        completionSubmittedForId = nil
+        #if canImport(AVFoundation)
         scrobbleSubmittedForId = nil
+        #endif
         pausedAt = nil
         notifyPersistSession(force: true)
+
+        if initialSeek < 1.0 {
+            Task { await self.onPlaybackEvent?(track, .playStart, 0, self.duration) }
+        }
 
         if activeAccount?.isDemo == true {
             isPlaying = true
@@ -545,6 +567,7 @@ public final class AudioPlaybackController {
         currentTime = 0
         duration = TimeInterval(max(newTrack.durationSec, 1))
         scrobbleSubmittedForId = nil
+        completionSubmittedForId = nil
         pausedAt = nil
 
         if let item = upcoming.currentItem {
@@ -585,7 +608,10 @@ public final class AudioPlaybackController {
             prefetchRadioInBackground()
         }
         notifyPersistSession(force: true)
-        Task { await self.onScrobble?(newTrack, false) }
+        Task {
+            await self.onScrobble?(newTrack, false)
+            await self.onPlaybackEvent?(newTrack, .playStart, 0, self.duration)
+        }
     }
 
     private func stepCrossfade(timer: Timer, startDate: Date, duration fadeDuration: TimeInterval) {
@@ -617,6 +643,10 @@ public final class AudioPlaybackController {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                if let finished = self.queue.currentTrack, self.completionSubmittedForId != finished.id {
+                    self.completionSubmittedForId = finished.id
+                    await self.onPlaybackEvent?(finished, .playComplete, self.duration, self.duration)
+                }
                 if let upcoming = self.nextPlayer,
                    self.nextTrackId == self.peekNextTrack()?.id,
                    upcoming.currentItem?.status != .failed {
@@ -701,6 +731,13 @@ public final class AudioPlaybackController {
                    sec >= min(30, max(10, self.duration * 0.45)) {
                     self.scrobbleSubmittedForId = cur.id
                     await self.onScrobble?(cur, true)
+                }
+                if let cur = self.queue.currentTrack,
+                   self.completionSubmittedForId != cur.id,
+                   self.duration > 10,
+                   sec >= max(15, self.duration * 0.75) {
+                    self.completionSubmittedForId = cur.id
+                    await self.onPlaybackEvent?(cur, .playComplete, sec, self.duration)
                 }
             }
         }

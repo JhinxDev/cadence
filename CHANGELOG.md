@@ -4,6 +4,14 @@ All notable changes to Cadence will be documented in this file.
 
 ## Unreleased
 
+## [0.4.0] - 2026-12-13
+
+### Added & Improved
+- **Live Listening Analytics & Adaptive Intelligence (`server/`):** Added persistent SQLite `listening_events` and `search_history` tables (`db.py`), Navidrome native `playCount` ingestion (`navidrome.py`), and a live scoring engine (`analytics.py`) tracking 7-day plays, listening minutes, completion rates, time-of-day affinity (`Morning`, `Afternoon`, `Evening`, `Late Night`), and 48-hour skip suppression. Added `POST /api/v1/events/play`, `GET /api/v1/insights`, `GET /api/v1/search/home`, `POST /api/v1/search/history`, `DELETE /api/v1/search/history`, and `local_hour`/`refresh` controls on `/home` and `/mixes/{mix_id}`.
+- **Live 2-Page Speed Dial, Worth Saving & Listening Pulse:** Speed Dial now adapts dynamically from live recent plays, heavy-rotation tracks/albums, and time-of-day signals across 2 swipeable pages (up to 18 items on iOS and paginated 8-tile grids on Desktop) with contextual status badges (`RECENT`, `ON REPEAT`, `EVENING`, `FRESH`). Added the **Worth Saving** shelf surfacing completed or replayed discovery songs with 1-tap `Save to Library`, a compact header **Offline** pill, and the tappable **Listening Pulse** summary card opening an insights breakdown sheet/dialog across iOS and Windows Desktop.
+- **Editorial Mixes & Smart Search Hub (iOS & Desktop):** Added dynamic **Time-of-Day Mixes** (`Evening Unwind`, `Late Night Blend`, `Morning Momentum`, `Afternoon Flow`) and **Artist Mixes** (`<Artist> Mix`), editorial `MixCollage` treatments with featured artist chips and mix refresh controls, and an inline `Familiar`/`Balanced`/`Discover` mode selector on `Mixes & Radio`. Replaced the static search idle view with **Smart Search**: Recent Searches with clear controls, artwork-backed **Picked From Your Listening** artist & suggestion cards, and **Browse Vibes** icon+gradient+artwork tiles.
+- **Live Telemetry Wiring (`CadenceCore` & Desktop `CrossfadeAudioEngine`):** Wired `play_start`, `>=75%` / track-end `play_complete`, early manual `skip` (`<30%` after `>=2s`), `save`, and `star`/`unstar` events with optimistic live Speed Dial promotion and debounced background refresh while preserving Direct Navidrome Mode isolation (`discovery_enabled == false`).
+
 ## [0.3.0] - 2026-12-07
 
 ### Added & Improved

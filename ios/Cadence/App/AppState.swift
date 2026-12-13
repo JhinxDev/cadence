@@ -22,6 +22,7 @@ public final class AppState {
     public var authError: String?
 
     public var homeFeed: HomeFeed?
+    public var searchHome: SearchHome?
     public var selectedMood: String = "All"
     public var isLoadingHome: Bool = false
     public var homeError: String?
@@ -40,6 +41,8 @@ public final class AppState {
     private var lastLibraryRefreshAt: Date?
     private var isRefreshingSession: Bool = false
     private var activeHomeRequests: Int = 0
+    private var telemetryRefreshTask: Task<Void, Never>?
+    private var lastSearchHomeRefreshAt: Date?
     private var radioModeCache: [String: [RadioMode: [Track]]] = [:]
     private var radioSessionOrder: [String] = []
     private var mixDetailCache: [String: [Track]] = [:]
@@ -188,9 +191,80 @@ public final class AppState {
             guard let self, let account = self.account, !account.isDemo, let navId = track.navidromeId else { return }
             await self.subsonicClient.scrobble(account: account, songId: navId, submission: isSubmission)
         }
+        player.onPlaybackEvent = { [weak self] track, kind, listened, totalDuration in
+            await self?.handlePlaybackEvent(track: track, kind: kind, listenedSec: listened, durationSec: totalDuration)
+        }
         player.onPersistSession = { [weak self] in
             self?.persistPlaybackSession()
         }
+    }
+
+    private func handlePlaybackEvent(
+        track: Track,
+        kind: PlaybackEventKind,
+        listenedSec: TimeInterval,
+        durationSec: TimeInterval
+    ) async {
+        applyOptimisticSpeedDialUpdate(for: track, kind: kind)
+        guard let account, !account.isDemo, isDiscoveryCompanionActive else { return }
+        let dur = Int(max(0, durationSec.rounded()))
+        await apiClient.recordPlaybackEvent(
+            account: account,
+            track: track,
+            eventType: kind,
+            listenedSec: listenedSec,
+            durationSec: dur > 0 ? dur : track.durationSec,
+            mood: selectedMood
+        )
+        scheduleSilentHomeRefresh()
+    }
+
+    private func scheduleSilentHomeRefresh() {
+        telemetryRefreshTask?.cancel()
+        let mood = selectedMood
+        telemetryRefreshTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            await loadHome(mood: mood, force: true)
+            await loadSearchHome(force: true)
+        }
+    }
+
+    private func applyOptimisticSpeedDialUpdate(for track: Track, kind: PlaybackEventKind) {
+        guard let feed = homeFeed else { return }
+        var items = feed.speedDial
+        let itemId = "track:\(track.id)"
+        items.removeAll { $0.id == itemId || $0.targetId == track.id }
+        if kind != .skip {
+            let promoted = SpeedDialItem(
+                id: itemId,
+                kind: "track",
+                title: track.title,
+                subtitle: track.artist,
+                artworkURL: track.artworkURL,
+                targetId: track.id,
+                tracks: [track],
+                badge: "RECENT",
+                reason: "Just played"
+            )
+            items.insert(promoted, at: 0)
+        }
+        let updated = HomeFeed(
+            mood: feed.mood,
+            moods: feed.moods,
+            speedDial: Array(items.prefix(18)),
+            quickPicks: feed.quickPicks,
+            madeForYou: feed.madeForYou,
+            listenAgain: feed.listenAgain,
+            recommendedArtists: feed.recommendedArtists,
+            newInLibrary: feed.newInLibrary,
+            worthSaving: feed.worthSaving,
+            listeningPulse: feed.listeningPulse,
+            generatedAt: feed.generatedAt,
+            timeBucket: feed.timeBucket
+        )
+        homeFeed = updated
+        homeFeedsByMood[feed.mood] = updated
     }
 
     public func persistPlaybackSession() {
@@ -225,6 +299,7 @@ public final class AppState {
         )
         player.setAccount(DemoCatalog.demoAccount)
         homeFeed = DemoCatalog.homeFeed
+        searchHome = DemoCatalog.searchHome
         playlists = DemoCatalog.playlists
         albums = DemoCatalog.albums
         artists = DemoCatalog.artists
@@ -286,9 +361,12 @@ public final class AppState {
         keychain.clearAccount()
         account = nil
         homeFeed = nil
+        searchHome = nil
         homeFeedsByMood = [:]
         lastHomeRefreshAt = [:]
         lastLibraryRefreshAt = nil
+        lastSearchHomeRefreshAt = nil
+        telemetryRefreshTask?.cancel()
         lastCacheSavedAt = nil
         radioModeCache = [:]
         radioSessionOrder = []
@@ -352,7 +430,50 @@ public final class AppState {
     public func loadAllData(force: Bool = false) async {
         async let homeTask: Void = loadHome(mood: selectedMood, force: force)
         async let libraryTask: Void = loadLibrary(force: force)
-        _ = await (homeTask, libraryTask)
+        async let searchTask: Void = loadSearchHome(force: force)
+        _ = await (homeTask, libraryTask, searchTask)
+    }
+
+    public func loadSearchHome(force: Bool = false) async {
+        guard let account else { return }
+        if account.isDemo {
+            searchHome = DemoCatalog.searchHome
+            return
+        }
+        if !force,
+           searchHome != nil,
+           let last = lastSearchHomeRefreshAt,
+           Date().timeIntervalSince(last) < 60 {
+            return
+        }
+        if isDiscoveryCompanionActive {
+            if let fetched = try? await apiClient.fetchSearchHome(account: account) {
+                searchHome = fetched
+                lastSearchHomeRefreshAt = Date()
+            }
+        }
+    }
+
+    public func recordSearch(query: String, kind: String = "recent", artworkURL: String? = nil, subtitle: String? = nil) async {
+        guard let account, !account.isDemo, isDiscoveryCompanionActive else { return }
+        await apiClient.recordSearchHistory(account: account, query: query, kind: kind, artworkURL: artworkURL, subtitle: subtitle)
+        await loadSearchHome(force: true)
+    }
+
+    public func clearSearchHistory(query: String? = nil) async {
+        guard let account else { return }
+        if !account.isDemo, isDiscoveryCompanionActive {
+            await apiClient.clearSearchHistory(account: account, query: query)
+            await loadSearchHome(force: true)
+        } else if let current = searchHome {
+            let remaining = query == nil ? [] : current.recentSearches.filter { $0.query != query }
+            searchHome = SearchHome(
+                recentSearches: remaining,
+                forYouArtists: current.forYouArtists,
+                suggestedQueries: current.suggestedQueries,
+                vibeTiles: current.vibeTiles
+            )
+        }
     }
 
     public func toggleMood(_ mood: String) {
@@ -384,7 +505,7 @@ public final class AppState {
             homeFeed = memCached
             if !force,
                let refreshedAt = lastHomeRefreshAt[mood],
-               Date().timeIntervalSince(refreshedAt) < 120 {
+               Date().timeIntervalSince(refreshedAt) < 45 {
                 return
             }
         }
@@ -877,7 +998,28 @@ public final class AppState {
                 persistPlaybackSession()
             }
             showToast("Saved \(track.title) to Navidrome")
+            await apiClient.recordPlaybackEvent(account: account, track: track, eventType: .save, listenedSec: 0, durationSec: track.durationSec, mood: selectedMood)
+            if let feed = homeFeed {
+                let remaining = feed.worthSaving.filter { $0.id != track.id }
+                let updated = HomeFeed(
+                    mood: feed.mood,
+                    moods: feed.moods,
+                    speedDial: feed.speedDial,
+                    quickPicks: feed.quickPicks,
+                    madeForYou: feed.madeForYou,
+                    listenAgain: feed.listenAgain,
+                    recommendedArtists: feed.recommendedArtists,
+                    newInLibrary: feed.newInLibrary,
+                    worthSaving: remaining,
+                    listeningPulse: feed.listeningPulse,
+                    generatedAt: feed.generatedAt,
+                    timeBucket: feed.timeBucket
+                )
+                homeFeed = updated
+                homeFeedsByMood[feed.mood] = updated
+            }
             await loadLibrary()
+            scheduleSilentHomeRefresh()
         } catch {
             showToast(error.localizedDescription)
         }
@@ -970,7 +1112,7 @@ public final class AppState {
         return mixDetailCache[key]?.filter { !deletedTrackIds.contains($0.id) }
     }
 
-    public func loadMixTracks(mixId: String, mood: String?) async -> [Track] {
+    public func loadMixTracks(mixId: String, mood: String?, forceRefresh: Bool = false) async -> [Track] {
         let key = "\(mixId)|\(mood ?? "All")"
         guard let account else { return mixDetailCache[key] ?? [] }
         if account.isDemo {
@@ -998,7 +1140,7 @@ public final class AppState {
             }
             return (mixDetailCache[key] ?? []).filter { !deletedTrackIds.contains($0.id) }
         }
-        if let detail = try? await apiClient.fetchMix(account: account, mixId: mixId, mood: mood ?? "All") {
+        if let detail = try? await apiClient.fetchMix(account: account, mixId: mixId, mood: mood ?? "All", refresh: forceRefresh) {
             let fetched = detail.tracks
             mixDetailCache[key] = fetched
             return fetched.filter { !deletedTrackIds.contains($0.id) }

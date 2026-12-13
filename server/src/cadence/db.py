@@ -59,6 +59,45 @@ CREATE TABLE IF NOT EXISTS taste_snapshots (
     payload_json TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS listening_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    track_id TEXT NOT NULL,
+    navidrome_id TEXT,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    album TEXT NOT NULL DEFAULT '',
+    genre TEXT,
+    artwork_url TEXT,
+    source TEXT NOT NULL DEFAULT 'library',
+    event_type TEXT NOT NULL,
+    listened_sec REAL NOT NULL DEFAULT 0,
+    duration_sec INTEGER NOT NULL DEFAULT 0,
+    completion_ratio REAL NOT NULL DEFAULT 0,
+    hour_of_day INTEGER NOT NULL,
+    mood TEXT,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_listening_user_time
+    ON listening_events(username, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_listening_user_track
+    ON listening_events(username, track_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS search_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    query TEXT NOT NULL,
+    query_lower TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'query',
+    artwork_url TEXT,
+    subtitle TEXT,
+    created_at INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_search_history_user_query
+    ON search_history(username, query_lower);
 """
 
 
@@ -346,3 +385,165 @@ class Database:
             "secret_blob": row["secret_blob"],
             "expires_at": int(row["expires_at"]),
         }
+
+    async def record_listening_event(
+        self,
+        *,
+        username: str,
+        track_id: str,
+        navidrome_id: str | None,
+        title: str,
+        artist: str,
+        album: str,
+        genre: str | None,
+        artwork_url: str | None,
+        source: str,
+        event_type: str,
+        listened_sec: float,
+        duration_sec: int,
+        hour_of_day: int,
+        mood: str | None,
+        created_at: int | None = None,
+    ) -> int:
+        now = int(created_at if created_at is not None else time.time())
+        safe_duration = max(0, int(duration_sec or 0))
+        safe_listened = max(0.0, float(listened_sec or 0.0))
+        ratio = min(1.0, safe_listened / safe_duration) if safe_duration > 0 else 0.0
+        if event_type == "play_complete" and ratio < 0.75:
+            ratio = 1.0
+        async with self._write_lock:
+            cur = await self.conn.execute(
+                """
+                INSERT INTO listening_events(
+                    username, track_id, navidrome_id, title, artist, album,
+                    genre, artwork_url, source, event_type, listened_sec,
+                    duration_sec, completion_ratio, hour_of_day, mood, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    username,
+                    track_id,
+                    navidrome_id,
+                    title,
+                    artist,
+                    album,
+                    genre,
+                    artwork_url,
+                    source,
+                    event_type,
+                    safe_listened,
+                    safe_duration,
+                    ratio,
+                    int(hour_of_day) % 24,
+                    mood,
+                    now,
+                ),
+            )
+            await self.conn.commit()
+            return int(cur.lastrowid or 0)
+
+    async def get_listening_events(
+        self,
+        username: str,
+        since_ts: int | None = None,
+        limit: int = 800,
+    ) -> list[dict[str, Any]]:
+        if since_ts is not None:
+            query = (
+                "SELECT * FROM listening_events WHERE username = ? AND created_at >= ? "
+                "ORDER BY created_at DESC, id DESC LIMIT ?"
+            )
+            params: tuple[Any, ...] = (username, since_ts, limit)
+        else:
+            query = (
+                "SELECT * FROM listening_events WHERE username = ? "
+                "ORDER BY created_at DESC, id DESC LIMIT ?"
+            )
+            params = (username, limit)
+        async with self.conn.execute(query, params) as cur:
+            rows = await cur.fetchall()
+        return [dict(row) for row in rows]
+
+    async def record_search_history(
+        self,
+        username: str,
+        query: str,
+        kind: str = "query",
+        artwork_url: str | None = None,
+        subtitle: str | None = None,
+    ) -> None:
+        cleaned = " ".join(query.split()).strip()
+        if not cleaned:
+            return
+        now = int(time.time())
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO search_history(
+                    username, query, query_lower, kind, artwork_url, subtitle, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(username, query_lower) DO UPDATE SET
+                    query = excluded.query,
+                    kind = excluded.kind,
+                    artwork_url = COALESCE(excluded.artwork_url, search_history.artwork_url),
+                    subtitle = COALESCE(excluded.subtitle, search_history.subtitle),
+                    created_at = excluded.created_at
+                """,
+                (username, cleaned, cleaned.lower(), kind, artwork_url, subtitle, now),
+            )
+            await self.conn.commit()
+
+    async def get_recent_searches(self, username: str, limit: int = 8) -> list[dict[str, Any]]:
+        async with self.conn.execute(
+            "SELECT * FROM search_history WHERE username = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT ?",
+            (username, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [dict(row) for row in rows]
+
+    async def delete_search_history(self, username: str, query: str | None = None) -> int:
+        async with self._write_lock:
+            if query and query.strip():
+                cur = await self.conn.execute(
+                    "DELETE FROM search_history WHERE username = ? AND query_lower = ?",
+                    (username, " ".join(query.split()).strip().lower()),
+                )
+            else:
+                cur = await self.conn.execute(
+                    "DELETE FROM search_history WHERE username = ?",
+                    (username,),
+                )
+            await self.conn.commit()
+            return int(cur.rowcount or 0)
+
+    async def get_recent_discovery_tracks(self, limit: int = 100) -> list[TrackDTO]:
+        async with self.conn.execute(
+            "SELECT * FROM discovery_tracks WHERE navidrome_id IS NULL "
+            "ORDER BY updated_at DESC LIMIT ?",
+            (limit,),
+        ) as cur:
+            rows = await cur.fetchall()
+        out: list[TrackDTO] = []
+        for row in rows:
+            genres = json.loads(row["genres_json"] or "[]")
+            out.append(
+                TrackDTO(
+                    id=row["ext_id"],
+                    title=row["title"],
+                    artist=row["artist"],
+                    album=row["album"] or "",
+                    duration_sec=int(row["duration_sec"] or 0),
+                    artwork_url=row["artwork_url"],
+                    source="discovery",
+                    in_library=False,
+                    is_preview=True,
+                    navidrome_id=None,
+                    genre=genres[0] if genres else None,
+                    bpm=row["bpm"],
+                    preview_url=row["preview_url"],
+                    deezer_id=row["deezer_id"],
+                    isrc=row["isrc"],
+                )
+            )
+        return out

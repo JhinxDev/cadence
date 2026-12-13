@@ -64,7 +64,15 @@ export function Artwork({
   );
 }
 
-export function MixCollage({ mix, size = 162 }: { mix: MixCard; size?: number }) {
+export function MixCollage({
+  mix,
+  size = 162,
+  editorial = false,
+}: {
+  mix: MixCard;
+  size?: number;
+  editorial?: boolean;
+}) {
   const { artworkUrlFor } = useCadence();
   const [failedTiles, setFailedTiles] = useState<Record<number, boolean>>({});
   const urls = mix.artwork_urls
@@ -84,7 +92,7 @@ export function MixCollage({ mix, size = 162 }: { mix: MixCard; size?: number })
           height: size,
           borderRadius: 12,
           background: `radial-gradient(circle at 25% 20%, ${mix.accent_hex}88, #141421 75%)`,
-          border: "1px solid rgba(255,255,255,0.1)",
+          border: `1px solid ${editorial ? `${mix.accent_hex}55` : "rgba(255,255,255,0.1)"}`,
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
@@ -92,7 +100,7 @@ export function MixCollage({ mix, size = 162 }: { mix: MixCard; size?: number })
           flexShrink: 0,
         }}
       >
-        <span className="kicker" style={{ color: "rgba(255,255,255,0.72)" }}>
+        <span className="kicker" style={{ color: "rgba(255,255,255,0.78)" }}>
           {mix.badge}
         </span>
         <span style={{ fontSize: 18, fontWeight: 800, letterSpacing: -0.3 }}>{mix.title}</span>
@@ -103,6 +111,7 @@ export function MixCollage({ mix, size = 162 }: { mix: MixCard; size?: number })
   return (
     <div
       style={{
+        position: "relative",
         width: size,
         height: size,
         borderRadius: 12,
@@ -111,6 +120,7 @@ export function MixCollage({ mix, size = 162 }: { mix: MixCard; size?: number })
         gridTemplateColumns: "1fr 1fr",
         gridTemplateRows: "1fr 1fr",
         flexShrink: 0,
+        border: editorial ? `1px solid ${mix.accent_hex}44` : "1px solid rgba(255,255,255,0.08)",
       }}
     >
       {urls.map((u, idx) =>
@@ -133,6 +143,25 @@ export function MixCollage({ mix, size = 162 }: { mix: MixCard; size?: number })
             style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
           />
         )
+      )}
+      {editorial && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            inset: 0,
+            background: `linear-gradient(135deg, ${mix.accent_hex}33 0%, transparent 50%, rgba(0,0,0,0.62) 100%)`,
+            pointerEvents: "none",
+          }}
+        />
+      )}
+      {editorial && mix.badge && (
+        <span
+          className="mix-collage-badge"
+          style={{ borderColor: `${mix.accent_hex}77` }}
+        >
+          {mix.badge}
+        </span>
       )}
     </div>
   );

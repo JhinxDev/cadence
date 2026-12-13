@@ -1,4 +1,4 @@
-import type { Track } from "../types/cadence";
+import type { PlaybackEventKind, Track } from "../types/cadence";
 
 export interface CrossfadeGains {
   outgoing: number;
@@ -38,6 +38,12 @@ export interface CrossfadeControllerCallbacks {
   onAdvanceFromAuto: () => Track | null;
   onStatusChange: (status: PlayerStatusSnapshot) => void;
   onScrobble: (track: Track, submission: boolean) => void;
+  onPlaybackEvent?: (
+    track: Track,
+    eventType: PlaybackEventKind,
+    listenedSec: number,
+    durationSec: number
+  ) => void;
   onRequestMoreRadio: () => void;
   onEndedNoNext: () => void;
   onPlaybackError?: (message: string) => void;
@@ -64,6 +70,7 @@ export class CrossfadeAudioEngine {
   private isCrossfading = false;
   private fadeTimer: number | null = null;
   private scrobbleSubmittedId: string | null = null;
+  private completionSubmittedId: string | null = null;
   private activeTrack: Track | null = null;
   private restoredStartSeconds = 0;
   private playToken = 0;
@@ -256,6 +263,7 @@ export class CrossfadeAudioEngine {
     }
     this.activeTrack = track;
     this.scrobbleSubmittedId = null;
+    this.completionSubmittedId = null;
     this.restoredStartSeconds = 0;
 
     const url = this.callbacks.resolveUrl(track);
@@ -278,6 +286,9 @@ export class CrossfadeAudioEngine {
       await active.audio.play();
       if (token !== this.playToken) return;
       this.callbacks.onScrobble(track, false);
+      if (startSeconds < 1) {
+        this.callbacks.onPlaybackEvent?.(track, "play_start", 0, track.duration_sec);
+      }
     } catch (err) {
       if (token !== this.playToken || (isAbortError(err) && active.audio.paused)) {
         return;
@@ -487,10 +498,25 @@ export class CrossfadeAudioEngine {
       this.callbacks.onScrobble(this.activeTrack, true);
     }
 
+    if (
+      this.activeTrack &&
+      this.completionSubmittedId !== this.activeTrack.id &&
+      dur > 10 &&
+      current >= Math.max(15, dur * 0.75)
+    ) {
+      this.completionSubmittedId = this.activeTrack.id;
+      this.callbacks.onPlaybackEvent?.(this.activeTrack, "play_complete", current, dur);
+    }
+
     this.emitStatus();
   }
 
   private onActiveEnded(): void {
+    if (this.activeTrack && this.completionSubmittedId !== this.activeTrack.id) {
+      this.completionSubmittedId = this.activeTrack.id;
+      const dur = this.activeTrack.duration_sec || 0;
+      this.callbacks.onPlaybackEvent?.(this.activeTrack, "play_complete", dur, dur);
+    }
     const next = this.callbacks.peekNextTrack();
     if (this.standbyKey && next) {
       const standby = this.deckFor(this.standbyKey);
@@ -526,6 +552,7 @@ export class CrossfadeAudioEngine {
     this.activeKey = incomingKey;
     this.activeTrack = advanced;
     this.scrobbleSubmittedId = null;
+    this.completionSubmittedId = null;
     this.restoredStartSeconds = 0;
 
     const handleStandbyPlayFailure = () => {
@@ -567,6 +594,7 @@ export class CrossfadeAudioEngine {
     }
 
     this.callbacks.onScrobble(advanced, false);
+    this.callbacks.onPlaybackEvent?.(advanced, "play_start", 0, advanced.duration_sec);
     this.callbacks.onRequestMoreRadio();
     this.syncMediaSession(advanced, false);
     this.emitStatus();

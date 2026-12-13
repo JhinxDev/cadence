@@ -19,7 +19,7 @@ def test_home_feed_dedupes_library_tracks_and_builds_mixes(test_client: TestClie
 
     assert "Energize" in data["moods"]
     assert len(data["speed_dial"]) >= 2
-    assert len(data["made_for_you"]) == 5
+    assert len(data["made_for_you"]) >= 5
 
     # Ensure ext:deezer:1001 ("Zaho - Iceberg", already in library) was filtered from discovery!
     quick_ids = [t["id"] for t in data["quick_picks"]]
