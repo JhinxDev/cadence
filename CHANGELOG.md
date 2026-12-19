@@ -4,6 +4,14 @@ All notable changes to Cadence will be documented in this file.
 
 ## Unreleased
 
+## [0.5.0] - 2026-12-19
+
+### Added
+- **Standardized MCP Server (`POST /mcp` + `cadence mcp`):** Added a zero-dependency JSON-RPC 2.0 MCP server in `server/src/cadence/mcp.py` supporting Streamable HTTP (`/mcp`) and stdio (`cadence mcp`), matching Vantage and Lumen Home conventions. Exposes 14 tools covering health, capabilities, recent cached discovery tracks, personalized home feed, mixes, unified search, search suggestions, 7-day listening pulse, worth-saving discoveries, playback history, lyrics, starring, and saving tracks.
+- **Scriptable CLI (`cadence`):** Added `server/src/cadence/cli.py` registered under `[project.scripts]` with `--json` output and remote (`--url`/`CADENCE_URL`) or local SQLite execution parity across `mcp`, `health`, `capabilities`, `home`, `mixes`, `mix`, `search`, `pulse`, `worth-saving`, `history`, `discovery`, `star`, `save`, and `lyrics`.
+- **Health Alias & Optional Headless MCP Auth:** Added `/api/health` alias alongside `/health` with `mcp_enabled: true`, and optional `CADENCE_MCP_USERNAME` / `CADENCE_MCP_PASSWORD` settings alongside Bearer session tokens (`Authorization: Bearer <token>` or `X-Cadence-Token`).
+- **Tests:** Added `server/tests/test_mcp.py` verifying health aliases, HTTP methods, JSON-RPC initialization/ping/notifications, unauthenticated safety, authenticated batch tool execution, playback history filtering, error codes, and CLI version output.
+
 ## [0.4.1] - 2026-12-13
 
 ### Added & Improved

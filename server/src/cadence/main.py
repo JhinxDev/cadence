@@ -17,6 +17,7 @@ from cadence.clients.navidrome import NavidromeClient
 from cadence.config import Settings, get_settings
 from cadence.db import Database
 from cadence.engine.mixes import DiscoveryEngine
+from cadence.mcp import router as mcp_router
 from cadence.providers.base import AudioProvider
 from cadence.providers.command import CommandAudioProvider
 from cadence.providers.preview import PreviewAudioProvider
@@ -125,8 +126,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.include_router(v1_router)
     app.include_router(subsonic_router)
+    app.include_router(mcp_router)
 
     @app.get("/health")
+    @app.get("/api/health")
     async def health() -> dict[str, object]:
         provider = getattr(app.state, "provider", None)
         provider_name = str(getattr(provider, "name", cfg.effective_provider))
@@ -141,6 +144,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "discovery_enabled": True,
             "full_discovery_streaming": full_streaming,
             "navidrome_reachable": nav_ok,
+            "mcp_enabled": True,
         }
 
     return app
