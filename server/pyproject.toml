@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cadence-server"
-version = "0.4.1"
+version = "0.5.0"
 description = "Self-hosted Navidrome Discovery Companion for Cadence"
 requires-python = ">=3.12"
 dependencies = [
@@ -16,6 +16,9 @@ dependencies = [
     "pydantic-settings>=2.7.0",
     "uvicorn[standard]>=0.34.0",
 ]
+
+[project.scripts]
+cadence = "cadence.cli:main"
 
 [dependency-groups]
 dev = [

@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     cadence_cache_max_mb: int = Field(default=2048, alias="CADENCE_CACHE_MAX_MB")
     cadence_sync_playlists: bool = Field(default=True, alias="CADENCE_SYNC_PLAYLISTS")
     session_ttl_seconds: int = Field(default=60 * 60 * 24 * 30, alias="CADENCE_SESSION_TTL")
+    cadence_mcp_username: str = Field(default="", alias="CADENCE_MCP_USERNAME")
+    cadence_mcp_password: str = Field(default="", alias="CADENCE_MCP_PASSWORD")
 
     @property
     def is_insecure_secret_key(self) -> bool:
