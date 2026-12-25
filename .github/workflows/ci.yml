@@ -6,11 +6,17 @@ on:
     branches: [main]
     paths:
       - 'server/**'
+      # Compared by scripts/check_versions.py, which no other workflow runs for these files
+      - 'CHANGELOG.md'
+      - 'ios/project.yml'
       - 'scripts/check_versions.py'
       - '.github/workflows/ci.yml'
   pull_request:
     paths:
       - 'server/**'
+      # Compared by scripts/check_versions.py, which no other workflow runs for these files
+      - 'CHANGELOG.md'
+      - 'ios/project.yml'
       - 'scripts/check_versions.py'
       - '.github/workflows/ci.yml'
 
