@@ -4,6 +4,10 @@ All notable changes to Cadence will be documented in this file.
 
 ## Unreleased
 
+### Documentation
+
+- Moved the `README.md` header to the shared centered layout with a live latest-release badge and a short project summary.
+
 ## [0.5.0] - 2026-12-19
 
 ### Added
