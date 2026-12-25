@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
+import pkg from "../../package.json";
 import * as cadenceApi from "../api/cadenceClient";
 import * as subsonicApi from "../api/subsonicClient";
 import * as offlineApi from "../api/offlineCache";
@@ -977,7 +978,7 @@ export function CadenceProvider({ children }: { children: React.ReactNode }) {
     };
     const demoCaps: ServerCapabilities = {
       service: "cadence",
-      version: "0.4.1",
+      version: pkg.version,
       discovery_enabled: true,
       full_discovery_streaming: true,
       save_to_library_enabled: true,

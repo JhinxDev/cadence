@@ -31,6 +31,10 @@ Cadence is a clean-room MIT-licensed music streaming client for **iOS / Apple Ca
   npm run build
   cd src-tauri && cargo check
   ```
+- **Version check (add the tag before a release):**
+  ```bash
+  python scripts/check_versions.py vX.Y.Z
+  ```
 - **iOS icon verification & Simulator qualification (macOS):**
   ```bash
   python3 scripts/verify_app_icons.py ios/Cadence/Resources/Assets.xcassets/AppIcon.appiconset
@@ -43,6 +47,11 @@ Cadence is a clean-room MIT-licensed music streaming client for **iOS / Apple Ca
 1. **Opaque RGB CarPlay Icons:** `ios/Cadence/Resources/Assets.xcassets/AppIcon.appiconset/` must keep `AppIcon-1024.png` (`1024x1024`, `idiom: "universal"`, `platform: "ios"`) alongside explicit CarPlay slots `AppIcon-Car-120.png` (`120x120`, `idiom: "car"`, `size: "60x60"`, `scale: "2x"`) and `AppIcon-Car-180.png` (`180x180`, `idiom: "car"`, `size: "60x60"`, `scale: "3x"`). All icon PNGs must remain opaque RGB (`color_type == 2`, zero alpha channel).
 2. **Safe Entitlement Default:** Keep `enable_carplay_entitlement: false` as the default in `.github/workflows/ios-testflight.yml` so unapproved forks can still sign builds; `scripts/deploy-testflight-ios.sh` verifies signed entitlements via `codesign` when enabled.
 3. **Preserve Driver Navigation:** Never call `setRootTemplate` on a timer after CarPlay connects (which resets the driver's selected tab or pushed template). Update existing `CPListTemplate` instances in place with `updateSections(_:)`.
+
+## Release & Desktop Icon Rules
+
+1. **One Version for Every App:** The server, desktop, and iOS apps share one version. Raise every field listed by `scripts/check_versions.py` together, even when only one app changed, because the Windows installer takes its name and program version from the desktop files. CI fails when a field, the newest changelog entry, or the release tag differs.
+2. **Rounded Desktop Icons:** `desktop/app-icon.png` is the 1024 px master with transparent corners (the iOS `AppIcon-1024.png` with a 256 px corner radius). After changing it, run `npm run tauri icon` in `desktop/` and keep only the seven files tracked in `src-tauri/icons/`.
 
 ## App Store & Licensing Guardrails (Mandatory)
 
