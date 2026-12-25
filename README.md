@@ -1,25 +1,35 @@
-<div align="center">
+<p align="center">
+  <img src="ios/Cadence/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png" width="88" height="88" alt="Cadence" />
+</p>
 
-<img src="ios/Cadence/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png" width="96" height="96" alt="Cadence icon" />
+<h1 align="center">Cadence</h1>
 
-# Cadence
+<p align="center">
+  <strong>A clean-room, open-source YouTube Music experience for your Navidrome &amp; OpenSubsonic library across iOS, Apple CarPlay, and Windows Desktop.</strong>
+</p>
 
-**A clean-room, open-source YouTube Music experience for your Navidrome & OpenSubsonic library across iOS, Apple CarPlay, and Windows Desktop.**
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-E11D48?style=flat-square" alt="License: MIT" /></a>
+  <a href="https://github.com/JhinxDev/cadence/releases/latest"><img src="https://img.shields.io/github/v/release/JhinxDev/cadence?style=flat-square&color=A855F7" alt="Latest release" /></a>
+  <img src="https://img.shields.io/badge/status-Early%20Public%20%2F%20Beta-7C5CFF?style=flat-square" alt="Status: Early Public / Beta" />
+  <a href="ios/project.yml"><img src="https://img.shields.io/badge/iOS-17%2B%20SwiftUI-7C5CFF?style=flat-square" alt="iOS 17+" /></a>
+  <a href="desktop/package.json"><img src="https://img.shields.io/badge/Windows-Tauri%202%20Desktop-FF3B5C?style=flat-square" alt="Windows" /></a>
+  <a href="server/pyproject.toml"><img src="https://img.shields.io/badge/backend-Python%203.12%20%2F%20FastAPI-2BD984?style=flat-square" alt="Python 3.12+" /></a>
+  <a href="https://github.com/JhinxDev/cadence/actions/workflows/ci.yml"><img src="https://github.com/JhinxDev/cadence/actions/workflows/ci.yml/badge.svg" alt="Backend CI" /></a>
+  <a href="https://github.com/JhinxDev/cadence/actions/workflows/ios-simulator.yml"><img src="https://github.com/JhinxDev/cadence/actions/workflows/ios-simulator.yml/badge.svg" alt="iOS CI" /></a>
+  <a href="https://github.com/JhinxDev/cadence/actions/workflows/desktop-windows.yml"><img src="https://github.com/JhinxDev/cadence/actions/workflows/desktop-windows.yml/badge.svg" alt="Windows CI" /></a>
+</p>
 
-[![MIT License](https://img.shields.io/badge/license-MIT-FF3B5C?style=flat-square)](LICENSE)
-![Status: Early Public / Beta](https://img.shields.io/badge/status-Early%20Public%20%2F%20Beta-7C5CFF?style=flat-square)
-[![iOS 17+](https://img.shields.io/badge/iOS-17%2B%20SwiftUI-7C5CFF?style=flat-square)](ios/project.yml)
-[![Windows](https://img.shields.io/badge/Windows-Tauri%202%20Desktop-FF3B5C?style=flat-square)](desktop/package.json)
-[![Python 3.12+](https://img.shields.io/badge/backend-Python%203.12%20%2F%20FastAPI-2BD984?style=flat-square)](server/pyproject.toml)
-[![Backend CI](https://github.com/JhinxDev/cadence/actions/workflows/ci.yml/badge.svg)](https://github.com/JhinxDev/cadence/actions/workflows/ci.yml)
-[![iOS CI](https://github.com/JhinxDev/cadence/actions/workflows/ios-simulator.yml/badge.svg)](https://github.com/JhinxDev/cadence/actions/workflows/ios-simulator.yml)
-[![Windows CI](https://github.com/JhinxDev/cadence/actions/workflows/desktop-windows.yml/badge.svg)](https://github.com/JhinxDev/cadence/actions/workflows/desktop-windows.yml)
+<p align="center">
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#what-is-navidrome-vs-what-is-cadence">What Is Navidrome vs. Cadence?</a> ·
+  <a href="docs/SETUP.md">Full Setup Guide</a> ·
+  <a href="docs/CARPLAY.md">CarPlay Guide</a> ·
+  <a href="DESIGN.md">Design System</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-[Quick Start](#quick-start) · [What Is Navidrome vs. Cadence?](#what-is-navidrome-vs-what-is-cadence) · [Full Setup Guide](docs/SETUP.md) · [CarPlay Guide](docs/CARPLAY.md) · [Design System](DESIGN.md) · [Changelog](CHANGELOG.md)
-
-</div>
-
----
+**Cadence** is an open-source music client for your own Navidrome or OpenSubsonic library on iPhone, Apple CarPlay and Windows, currently an early public Beta. Point it straight at your server, or run the optional self-hosted Discovery Companion to add mixes, infinite radio, synced lyrics and stream-then-save discovery. Built by a solo developer; report edge cases or bugs on [GitHub Issues](https://github.com/JhinxDev/cadence/issues).
 
 ## Screenshots
 
