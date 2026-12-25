@@ -4,6 +4,17 @@ All notable changes to Cadence will be documented in this file.
 
 ## Unreleased
 
+## [0.5.1] - 2026-12-25
+
+### Fixed
+
+- **Windows Installer Matches the Release:** The v0.5.0 release offered `Cadence_0.4.1_x64-setup.exe` because it raised only the server version. The server, desktop, and iOS apps are back on one version, and the desktop demo mode reads its version from `package.json` instead of a typed copy.
+- **Cadence Icon on the Installer:** The installer and uninstaller showed the generic NSIS icon. Both now carry the Cadence icon, and the Windows icon set has rounded, transparent corners instead of a dark square.
+
+### Changed
+
+- **Version Check in CI:** `scripts/check_versions.py` compares every version field, the newest changelog entry, and the release tag. The server and Windows workflows run it first, so a tag that does not match the desktop version fails before an installer is built or uploaded.
+
 ### Documentation
 
 - Moved the `README.md` header to the shared centered layout with a live latest-release badge and a short project summary.

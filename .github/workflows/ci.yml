@@ -6,10 +6,18 @@ on:
     branches: [main]
     paths:
       - 'server/**'
+      # Compared by scripts/check_versions.py, which no other workflow runs for these files
+      - 'CHANGELOG.md'
+      - 'ios/project.yml'
+      - 'scripts/check_versions.py'
       - '.github/workflows/ci.yml'
   pull_request:
     paths:
       - 'server/**'
+      # Compared by scripts/check_versions.py, which no other workflow runs for these files
+      - 'CHANGELOG.md'
+      - 'ios/project.yml'
+      - 'scripts/check_versions.py'
       - '.github/workflows/ci.yml'
 
 permissions:
@@ -23,6 +31,9 @@ jobs:
         working-directory: server
     steps:
       - uses: actions/checkout@v4
+      - name: Check that every version matches
+        working-directory: .
+        run: python3 scripts/check_versions.py
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --dev
       - run: uv run ruff check src tests

@@ -6,12 +6,14 @@ on:
     branches: [main]
     paths:
       - 'desktop/**'
+      - 'scripts/check_versions.py'
       - '.github/workflows/desktop-windows.yml'
     tags:
       - 'v*'
   pull_request:
     paths:
       - 'desktop/**'
+      - 'scripts/check_versions.py'
       - '.github/workflows/desktop-windows.yml'
 
 permissions:
@@ -25,6 +27,13 @@ jobs:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check that every version matches, including the release tag
+        shell: bash
+        working-directory: .
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: python scripts/check_versions.py "$RELEASE_TAG"
 
       - uses: actions/setup-node@v4
         with:
@@ -54,7 +63,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
-          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis -Filter "*-setup.exe" | Select-Object -First 1
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $setup = Get-Item "src-tauri/target/release/bundle/nsis/Cadence_${version}_x64-setup.exe"
           Copy-Item $setup.FullName dist-release/
           $hash = (Get-FileHash "dist-release/$($setup.Name)" -Algorithm SHA256).Hash.ToLower()
           "$hash  $($setup.Name)" | Out-File -Encoding ascii dist-release/SHA256SUMS.txt
