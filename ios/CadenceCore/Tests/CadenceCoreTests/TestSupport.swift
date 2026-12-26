@@ -32,11 +32,15 @@ final class FakeTransport: HTTPTransport, Sendable {
         self.handler.withValue { $0 = handler }
     }
 
+    /// Runs before an answer is given, so a test can keep a request waiting.
+    let hold = Locked<(@Sendable (URLRequest) async -> Void)?>(nil)
+
     var requests: [URLRequest] { log.current }
     var paths: [String] { requests.compactMap { $0.url?.path } }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         log.withValue { $0.append(request) }
+        await hold.current?(request)
         let reply = handler.current(request)
         if let code = reply.error { throw URLError(code) }
         let response = HTTPURLResponse(
@@ -177,9 +181,28 @@ final class FakeSystem: PlaybackSystem {
     func activate() { activations += 1 }
     func publish(_ nowPlaying: NowPlayingSnapshot?) { published.append(nowPlaying) }
 
-    func beginBackgroundWork(_ name: String) -> @MainActor () -> Void {
+    private var expirations: [Int: @MainActor @Sendable () -> Void] = [:]
+    private var serial = 0
+
+    func beginBackgroundWork(
+        _ name: String,
+        expired: @escaping @MainActor @Sendable () -> Void
+    ) -> @MainActor () -> Void {
         openBackgroundWork += 1
-        return { [weak self] in self?.openBackgroundWork -= 1 }
+        serial += 1
+        let id = serial
+        expirations[id] = expired
+        return { [weak self] in
+            if self?.expirations.removeValue(forKey: id) != nil { self?.openBackgroundWork -= 1 }
+        }
+    }
+
+    /// What iOS does when the time it allowed is over.
+    func expireBackgroundWork() {
+        let waiting = expirations.values
+        expirations = [:]
+        openBackgroundWork = 0
+        for expired in waiting { expired() }
     }
 }
 

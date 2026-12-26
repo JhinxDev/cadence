@@ -7,6 +7,8 @@ public enum StreamProblem: Equatable, Sendable {
     case trackUnavailable(String)
     /// The server or its library is not answering. Keep the queue and retry.
     case serverUnavailable(String)
+    /// The server answers, but could not get this song from where it comes from.
+    case sourceFailed(String)
     case offline
     /// The server serves audio; the player failed for another reason.
     case playable
@@ -23,6 +25,9 @@ public enum StreamProblem: Equatable, Sendable {
             return .trackUnavailable(detail)
         case 500:
             return .trackUnavailable(detail)
+        // The server's own words; a proxy in front of a stopped server sends no `detail`.
+        case 502 where json?["detail"] != nil && code != "library_offline":
+            return .sourceFailed(detail)
         case 408, 429, 502...599:
             return .serverUnavailable(code == "library_offline" ? "Your music library is offline." : detail)
         case 200, 206:
