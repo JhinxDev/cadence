@@ -20,7 +20,9 @@ struct PlaylistView: View {
 
     var body: some View {
         let context = PlaybackContext.playlist(name, id: playlist.id)
-        let visible = tracks.enumerated().filter { !app.actions.removedIds.contains($0.element.id) }
+        // Row numbers only mean something together with the list this drawing shows.
+        let shown = tracks
+        let visible = shown.enumerated().filter { !app.actions.removedIds.contains($0.element.id) }
         let songs = visible.map(\.element)
 
         List {
@@ -55,19 +57,21 @@ struct PlaylistView: View {
                 ) { await load() }
                 .plainRow()
             } else if editMode == .active {
-                ForEach(Array(tracks.enumerated()), id: \.offset) { _, track in
+                ForEach(Array(shown.enumerated()), id: \.offset) { _, track in
                     LinkRow(title: track.title, subtitle: track.artist, url: track.artworkURL)
                         .listRowBackground(Color.clear)
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("playlist.edit.\(track.id)")
                 }
-                .onMove(perform: move)
-                .onDelete { remove(at: Array($0)) }
+                .onMove { move(from: $0, to: $1, of: shown) }
+                .onDelete { remove(at: Array($0), from: shown) }
             } else {
                 ForEach(Array(visible.enumerated()), id: \.offset) { shownIndex, item in
                     SongRow(
                         track: item.element,
-                        extra: [SongAction("Remove from playlist", "minus.circle") { remove(at: [item.offset]) }]
+                        extra: [SongAction("Remove from playlist", "minus.circle") {
+                            remove(at: [item.offset], from: shown)
+                        }]
                     ) {
                         app.actions.play(songs, startAt: shownIndex, context: context)
                     }
@@ -148,27 +152,27 @@ struct PlaylistView: View {
         }
     }
 
-    private func move(from source: IndexSet, to destination: Int) {
-        let before = tracks
-        var reordered = tracks
+    /// `shown` is the list the row numbers were read from. The screen may have loaded a newer one
+    /// since the menu opened or the drag began; the server check then refuses the change.
+    private func move(from source: IndexSet, to destination: Int, of shown: [Track]) {
+        var reordered = shown
         reordered.move(fromOffsets: source, toOffset: destination)
         let updated = reordered
         let id = playlist.id
         change(to: updated, failure: "Couldn't reorder the playlist") {
-            try await $0.reorderPlaylist(id: id, tracks: updated, basedOn: before)
+            try await $0.reorderPlaylist(id: id, tracks: updated, basedOn: shown)
         }
     }
 
-    private func remove(at positions: [Int]) {
-        let before = tracks
-        let updated = tracks.enumerated().filter { !positions.contains($0.offset) }.map(\.element)
+    private func remove(at positions: [Int], from shown: [Track]) {
+        let updated = shown.enumerated().filter { !positions.contains($0.offset) }.map(\.element)
         let id = playlist.id
         change(to: updated, failure: "Couldn't remove the song") {
-            try await $0.removeFromPlaylist(id: id, songIndexes: positions, basedOn: before)
+            try await $0.removeFromPlaylist(id: id, songIndexes: positions, basedOn: shown)
         }
         app.messages.show("Removed from \(name)") {
-            change(to: before, failure: "Couldn't bring the song back") {
-                try await $0.reorderPlaylist(id: id, tracks: before, basedOn: updated)
+            change(to: shown, failure: "Couldn't bring the song back") {
+                try await $0.reorderPlaylist(id: id, tracks: shown, basedOn: updated)
             }
         }
     }
