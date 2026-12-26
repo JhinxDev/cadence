@@ -88,7 +88,12 @@ Set your values in `.env`:
 | `CADENCE_DATA_DIR` | No | `/data` | SQLite cache database (`cadence.db`) and stream cache directory |
 | `CADENCE_MUSIC_DIR` | No | `/music` | Music library mount target used when saving or deleting tracks in Navidrome |
 | `CADENCE_CACHE_MAX_MB` | No | `2048` | LRU disk cap in MB for cached discovery streams |
+| `CADENCE_ARTWORK_CACHE_MB` | No | `512` | Disk space in MB for covers |
+| `CADENCE_LOUDNESS` | No | `true` | Measures how loud songs are, so the apps can play them at one volume. Does nothing without ffmpeg |
 | `CADENCE_SYNC_PLAYLISTS` | No | `true` | Enables syncing mix subsets back to Navidrome playlists |
+| `CADENCE_SESSION_TTL` | No | `2592000` | How long a sign-in lasts, in seconds (30 days) |
+| `CADENCE_MCP_TOKEN` | No | empty | Private key for agents, at least 24 characters. See [Agents and scripts](#agents-and-scripts) |
+| `CADENCE_MCP_USERNAME`, `CADENCE_MCP_PASSWORD` | With the key | empty | The Navidrome account that key acts for |
 
 If Navidrome runs in a separate Docker Compose stack on the same host, attach `docker-compose.yml` to that external Docker network (or point `NAVIDROME_URL` at your LAN/container host address), then start the service:
 
@@ -99,6 +104,37 @@ curl -fsS http://localhost:4545/api/v1/capabilities
 ```
 
 Confirm `"navidrome_reachable": true` in `/health` before connecting clients.
+
+### Even volume
+
+Old and new recordings differ a lot in loudness. With ffmpeg in the image, the server measures every song once in the background and the apps play them all at the same level (-14 LUFS). Set `WITH_FFMPEG=true` in `.env` and rebuild with `docker compose up -d --build`. The image grows by about 400 MB.
+
+### Agents and scripts
+
+The `cadence` command and the MCP address `POST /mcp` offer the same tools. Both need a sign-in for everything except the health check.
+
+Install the command on the computer you want to use it from:
+
+```bash
+uv tool install ./server
+cadence login --url https://cadence.example.com
+cadence home
+cadence stats --range month --json
+```
+
+`cadence login` asks for your Navidrome username and password and keeps only the session it gets back, in a file that belongs to your user. To connect an agent, let it start `cadence mcp`, which uses the same sign-in:
+
+```json
+{ "mcpServers": { "cadence": { "command": "cadence", "args": ["mcp"] } } }
+```
+
+A sign-in ends after 30 days. For an agent that should keep working, create a key instead (`openssl rand -hex 32`), put it into `.env` as `CADENCE_MCP_TOKEN` together with `CADENCE_MCP_USERNAME` and `CADENCE_MCP_PASSWORD`, restart the container, and store the same key on the computer:
+
+```bash
+cadence login --url https://cadence.example.com --with-token < key.txt
+```
+
+Agents that talk to `/mcp` directly send it as `Authorization: Bearer <key>`. The key opens only `/mcp`, not the REST routes the apps use.
 
 ### Tip: Organize Playlists for Vibe Chips
 

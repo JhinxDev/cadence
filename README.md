@@ -127,21 +127,22 @@ curl -fsS http://localhost:4545/health
 Example health response:
 
 ```json
-{"status":"ok","service":"cadence","version":"0.5.0","mode":"companion","provider":"preview","navidrome_reachable":true,"mcp_enabled":true}
+{"status":"ok","service":"cadence","mode":"companion","provider":"preview","navidrome_reachable":true,"mcp_enabled":true}
 ```
-
-## Agent Access (CLI & MCP)
-
-Cadence Companion `v0.5.0` ships standardized agent interfaces alongside its REST API:
-
-- **Streamable HTTP MCP:** `POST /mcp` with JSON-RPC 2.0 payloads (returns `202` on notifications, `405` on `GET`, `204` on `DELETE`). Health is available at both `/health` and `/api/health`.
-- **Stdio MCP:** Run `cadence mcp` (local SQLite mode) or `cadence --url http://localhost:4545 --token <bearer> mcp` (remote proxy mode).
-- **Scriptable CLI (`--json`):** Run `cadence health --json`, `cadence mixes --json`, `cadence mix supermix --json`, `cadence search "query" --json`, `cadence pulse --json`, `cadence worth-saving --json`, or `cadence history --limit 25 --json`.
-- **Authentication:** Unauthenticated calls support `initialize`, `ping`, `tools/list`, `cadence_health`, `cadence_capabilities`, and `cadence_discovery_recent`. User-scoped library and discovery tools require either a Cadence Bearer session token (`Authorization: Bearer <token>` or `X-Cadence-Token`) from `POST /api/v1/auth/login`, or optional server defaults `CADENCE_MCP_USERNAME` and `CADENCE_MCP_PASSWORD`.
 
 Then enter your HTTPS companion URL (`https://cadence.example.com`) and Navidrome credentials in Cadence on iOS or Windows. Cadence detects `/api/v1/capabilities` automatically and enables mixes, vibe chips, infinite radio, synced lyrics, and discovery.
 
 For reverse proxy / Cloudflare Tunnel setup, Windows Desktop builds, GitHub Actions TestFlight deployment, and CarPlay entitlement setup, see **[docs/SETUP.md](docs/SETUP.md)** and **[docs/CARPLAY.md](docs/CARPLAY.md)**.
+
+## Agent Access (CLI & MCP)
+
+Everything Cadence knows is also there for scripts and agents, through one list of tools:
+
+- **Command line:** `cadence login`, then for example `cadence home`, `cadence mix supermix`, `cadence radio --artist "Daft Punk"`, `cadence stats --range month` or `cadence releases`. Add `--json` for the full data.
+- **MCP:** let your agent start `cadence mcp`, or connect it to `POST /mcp` on your server.
+- **Sign-in:** everything except the health check needs one, either a normal Cadence sign-in or a private key you set on the server.
+
+See **[Agents and scripts](docs/SETUP.md#agents-and-scripts)** for the setup and **[docs/API.md](docs/API.md)** for the details.
 
 ## Repository Layout
 

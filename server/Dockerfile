@@ -15,6 +15,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     CADENCE_MUSIC_DIR=/music \
     CADENCE_PROVIDER=preview
 
+# Even volume needs ffmpeg, which adds about 400 MB: docker compose build --build-arg WITH_FFMPEG=true
+ARG WITH_FFMPEG=false
+RUN if [ "$WITH_FFMPEG" = "true" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends ffmpeg \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
+
 RUN groupadd -g 1000 cadence && useradd -u 1000 -g 1000 -m cadence \
     && mkdir -p /data /music /app \
     && chown -R 1000:1000 /data /app

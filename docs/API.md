@@ -127,3 +127,23 @@ Both take library and discovery ids. A discovery track is saved to the library f
 ## Stats
 
 `GET /stats?range=week|month|year|all` returns `plays`, `minutes`, `previous_minutes` (the period before, or `null`), `distinct_tracks`, `distinct_artists`, `new_artists`, `finished_share` (0 to 1, or `null` when unknown), `streak_days`, `days` (`date`, `minutes`, `plays`), `hours` (24 play counts), `top_artists`, `top_tracks` and `top_genres` (`name`, `subtitle`, `artwork_url`, `plays`, `minutes`, `track`).
+
+## Agents: MCP and the command line
+
+`POST /mcp` speaks JSON-RPC 2.0 (MCP, Streamable HTTP without a stream: `GET` answers `405`,
+`DELETE` `204`, notifications `202`). `cadence mcp` offers the same over stdin and stdout, and
+every tool is also a command: `cadence_get_mix` is `cadence mix`. The list lives in
+`server/src/cadence/tools.py`, and all three are generated from it.
+
+| Part | Sign-in |
+| --- | --- |
+| `initialize`, `ping`, `tools/list`, `cadence_health` | None. They contain nothing about the listener |
+| Every other tool | `Authorization: Bearer <token>` or `X-Cadence-Token: <token>` |
+
+The token is either a session from `POST /api/v1/auth/login`, or the server's
+`CADENCE_MCP_TOKEN` (24 characters or more), which acts for the account in
+`CADENCE_MCP_USERNAME`. That key works on `/mcp` only, never on `/api/v1`. Without a key those two
+settings do nothing.
+
+A tool that fails or gets a wrong argument answers with `isError: true` and a sentence that says
+what to do. An unknown tool is `-32602`.
