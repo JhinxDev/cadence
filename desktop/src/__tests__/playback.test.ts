@@ -278,6 +278,71 @@ describe("a stream that fails", () => {
     expect(t.currentId()).toBe("a");
   });
 
+  describe("when the data stops without an error", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it("loads the song again at the same place, also a second time", async () => {
+      const t = makePlayer();
+      t.player.playTracks(tracks("a", "b"), 0);
+      for (const position of [40, 60]) {
+        t.engine.listen(position - t.engine.position);
+        t.engine.stall();
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(t.engine.log.at(-1)).toBe("play a");
+        const loads = t.engine.log.length;
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(t.engine.log.length).toBe(loads + 1);
+        expect(t.engine.position).toBe(position);
+      }
+      expect(t.currentId()).toBe("a");
+      expect(t.notices).toEqual([]);
+    });
+
+    it("moves on when the song dies again right after that", async () => {
+      const t = makePlayer();
+      t.player.playTracks(tracks("a", "b"), 0);
+      t.engine.listen(40);
+      t.engine.stall();
+      await vi.advanceTimersByTimeAsync(25_000);
+      t.engine.listen(4);
+      t.engine.stall();
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(t.currentId()).toBe("b");
+    });
+
+    it("stops with a message when the server is gone", async () => {
+      const t = makePlayer();
+      t.problem.value = "offline";
+      t.player.playTracks(tracks("a", "b"), 0);
+      t.engine.listen(40);
+      t.engine.stall();
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(t.player.state.get().problem?.kind).toBe("offline");
+      expect(t.engine.position).toBe(40);
+    });
+
+    it("waits for a song that is slow to start", async () => {
+      const t = makePlayer();
+      t.player.playTracks(tracks("a", "b"), 0);
+      t.engine.stall();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(t.engine.log).toEqual(["play a"]);
+      expect(t.player.state.get().problem).toBeNull();
+    });
+
+    it("does nothing when the sound comes back", async () => {
+      const t = makePlayer();
+      t.player.playTracks(tracks("a", "b"), 0);
+      t.engine.listen(40);
+      t.engine.stall();
+      await vi.advanceTimersByTimeAsync(15_000);
+      t.engine.listen(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(t.engine.log).toEqual(["play a"]);
+    });
+  });
+
   it("falls back to the server when the downloaded file is broken", async () => {
     const t = makePlayer();
     t.flags.cached.set("a", "http://cadence-cache.localhost/a");

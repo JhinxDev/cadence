@@ -140,6 +140,10 @@ const RETRY_DELAYS_MS = [2000, 5000, 15000, 30000, 60000];
 const MAX_SKIPS = 4;
 const UNDO_LIMIT = 20;
 const STALL_LIMIT_MS = 8000;
+/** Checks of `STALL_LIMIT_MS` each before a song that went silent counts as a dead connection. */
+const STALL_CHECKS = 3;
+/** Seconds of sound after which a loaded song has proven itself and may be reloaded again. */
+const PROVEN_AFTER_SEC = 10;
 const REPORT_EVERY_MS = 30_000;
 const SLEEP_FADE_SEC = 10;
 
@@ -201,6 +205,8 @@ export class PlaybackController {
   private loadId = 0;
   private engineKey: number | null = null;
   private attempt = { retried: false, reauthed: false };
+  /** `listenedSec` of the play when its stream was last loaded. */
+  private listenedAtLoad = 0;
   private skipStreak = 0;
   private badCache = new Set<string>();
 
@@ -540,6 +546,7 @@ export class PlaybackController {
     if (!entry) return;
     this.loadId += 1;
     this.engineKey = entry.key;
+    this.listenedAtLoad = this.currentPlay?.listenedSec ?? 0;
     this.clearStall();
     if (this.state.get().sleepTimer?.kind === "end_of_song") this.engine.setSleepLevel(1);
     this.state.set({ problem: null, isWaitingForRadio: false });
@@ -552,6 +559,7 @@ export class PlaybackController {
     if (!entry) return;
     this.loadId += 1;
     this.engineKey = entry.key;
+    this.listenedAtLoad = this.currentPlay?.listenedSec ?? 0;
     this.engine.restoreMetadataOnly(entry.track, position, entry.track.duration_sec);
   }
 
@@ -570,6 +578,7 @@ export class PlaybackController {
     const track = this.queue.advance("auto");
     if (!track) return null;
     this.beginPlay(track, 0);
+    this.listenedAtLoad = 0;
     this.attempt = { retried: false, reauthed: false };
     this.engineKey = this.queue.currentEntry?.key ?? null;
     this.loadId += 1;
@@ -598,8 +607,8 @@ export class PlaybackController {
       isBuffering: status.isBuffering,
       isCrossfading: status.isCrossfading,
     });
-    if (status.isBuffering && !this.host.isOnline()) this.watchStall();
-    else if (!status.isBuffering) this.clearStall();
+    if (status.isBuffering) this.watchStall();
+    else this.clearStall();
 
     const bucket = Math.floor(status.currentTime / 5);
     if (bucket !== this.persistBucket || wasPlaying !== status.isPlaying) {
@@ -633,6 +642,9 @@ export class PlaybackController {
     if (!play || play.ended || play.track.id !== track.id) return;
     const { started, counted } = advancePlay(play, position, duration, elapsed);
     if (play.listenedSec >= 1) this.skipStreak = 0;
+    if (play.listenedSec >= this.listenedAtLoad + PROVEN_AFTER_SEC) {
+      this.attempt = { retried: false, reauthed: false };
+    }
     if (started) {
       this.queueListeningEvent("play_start", play);
       this.host.listened({ track: play.track, kind: "started" });
@@ -792,12 +804,25 @@ export class PlaybackController {
     this.host.notify(message);
   }
 
-  private watchStall(): void {
+  /**
+   * A connection can die without an error, and the player then waits forever. A song that is slow to
+   * start is left alone: the server may still be fetching it.
+   */
+  private watchStall(check = 1): void {
     if (this.stallTimer) return;
     this.stallTimer = setTimeout(() => {
       this.stallTimer = null;
-      if (!this.host.isOnline() && this.state.get().isBuffering) {
-        this.halt("offline", this.progress.get().currentTime);
+      const track = this.queue.currentTrack;
+      if (!track || !this.state.get().isBuffering) return;
+      const position = this.progress.get().currentTime;
+      const wasHeard = (this.currentPlay?.listenedSec ?? 0) >= this.listenedAtLoad + 1;
+      if (!this.host.isOnline()) {
+        this.halt("offline", position);
+      } else if (check < STALL_CHECKS || !wasHeard) {
+        this.watchStall(check + 1);
+      } else {
+        const url = this.resolveUrl(track);
+        void this.onStreamError(track, position, { url, mediaCode: null, message: "No more data" });
       }
     }, STALL_LIMIT_MS);
   }
@@ -813,6 +838,7 @@ export class PlaybackController {
       return;
     }
     this.clearStall();
+    if (this.state.get().isBuffering) this.watchStall();
     if (this.state.get().radioError || this.state.get().isWaitingForRadio) {
       this.clearRadioRetry();
       this.retryCount = 0;

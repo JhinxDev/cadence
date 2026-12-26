@@ -65,10 +65,10 @@ export class FakeEngine {
     private readonly clock: { now: number }
   ) {}
 
-  private status(): void {
+  private status(isBuffering = false): void {
     this.callbacks.onStatusChange({
       isPlaying: this.playing,
-      isBuffering: false,
+      isBuffering,
       currentTime: this.position,
       duration: this.track?.duration_sec ?? 0,
       isCrossfading: false,
@@ -136,6 +136,11 @@ export class FakeEngine {
       this.status();
       if (this.track) this.callbacks.onProgress?.(this.track, this.position, this.track.duration_sec);
     }
+  }
+
+  /** The data stops coming, without an error. */
+  stall(): void {
+    this.status(true);
   }
 
   /** The song reaches its end by itself. */
