@@ -20,7 +20,7 @@ function DeleteTrackDialog({ track }: { track: Track }) {
       return;
     }
     const request = new AbortController();
-    fetchSongFile(account, track.navidrome_id ?? track.id, request.signal)
+    fetchSongFile(account, app.actions.libraryId(track), request.signal)
       .then((found) => setFile(found?.path ?? null))
       // Without the path the dialog still names the song, artist and album.
       .catch(() => {});

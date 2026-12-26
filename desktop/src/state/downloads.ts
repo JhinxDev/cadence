@@ -105,8 +105,12 @@ export class DownloadManager {
     const known = new Map(this.store.get().jobs.map((j) => [j.trackId, j]));
     const fresh: Track[] = [];
     for (const track of tracks) {
-      const status = known.get(track.id)?.status;
-      if (status === "queued" || status === "downloading") continue;
+      const job = known.get(track.id);
+      if (job?.status === "queued" || job?.status === "downloading") {
+        // Already on its way by itself: from now on it is the listener's own.
+        if (!options.automatic && job.automatic) this.patch(track.id, { automatic: false });
+        continue;
+      }
       // Asking for an automatic download makes it the listener's own, safe from the size limit.
       const claimable =
         !options.automatic && this.store.get().cachedTracks.some((c) => c.id === track.id && c.automatic);
@@ -159,14 +163,19 @@ export class DownloadManager {
       }
       const url = this.deps.streamUrl(account, track);
       if (!url) throw new Error(`No downloadable source for ${track.title}`);
-      await this.deps.backend.download(track, url, {
+      const options = {
         bearerToken: account.bearerToken,
         owner,
         automatic: job.automatic,
-        onProgress: ({ received, total }) => {
+        onProgress: ({ received, total }: { received: number; total: number | null }) => {
           if (generation === this.generation) this.patch(trackId, { received, total });
         },
-      });
+      };
+      await this.deps.backend.download(track, url, options);
+      if (generation === this.generation && job.automatic && this.job(trackId)?.automatic === false) {
+        // Asked for while it was running. The file is here, so this only changes whose it is.
+        await this.deps.backend.download(track, url, { ...options, automatic: false });
+      }
       if (generation !== this.generation) return;
       if (this.job(trackId)?.status === "cancelled") {
         await this.deps.backend.remove(owner, trackId);

@@ -331,7 +331,7 @@ describe("album and artist pages", () => {
   });
 
   it("keeps one column below that width", async () => {
-    widen(1300);
+    widen(960);
     const app = demo();
     await openAlbum(app);
     expect(rowsOf("Night Kitchen").every((row) => !row.style.left && !row.style.right)).toBe(true);

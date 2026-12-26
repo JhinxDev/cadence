@@ -14,9 +14,10 @@ interface CoverProps {
   className?: string;
 }
 
-function Picture({ url }: { url: string }) {
+function Picture({ url, inGrid = false }: { url: string; inGrid?: boolean }) {
   const [failed, setFailed] = useState(false);
-  if (failed) return null;
+  // In a grid an empty tile keeps the other pictures in their places.
+  if (failed) return inGrid ? <span /> : null;
   return <img src={url} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setFailed(true)} />;
 }
 
@@ -32,7 +33,7 @@ export function Cover({ src, kind = "song", size, shape = "row", className = "" 
       style={size ? { width: size, height: size } : { width: "100%" }}
     >
       {grid ? (
-        urls.slice(0, 4).map((url) => <img key={url} src={url} alt="" loading="lazy" decoding="async" draggable={false} />)
+        urls.slice(0, 4).map((url) => <Picture key={url} url={url} inGrid />)
       ) : (
         <>
           <Icon size={size ? Math.max(14, Math.round(size * 0.4)) : 32} aria-hidden="true" />

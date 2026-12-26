@@ -36,17 +36,12 @@ export function PlaylistPage({ playlist }: { playlist: PlaylistSummary }) {
 
   const remove = async (indexes: number[]) => {
     const before = songs;
-    // From the end, so the earlier rows keep their numbers on the server.
-    let removed = 0;
-    for (const index of [...indexes].sort((a, b) => b - a)) {
-      if (!(await removeFromPlaylist(playlist.id, index))) break;
-      removed += 1;
-    }
-    if (!removed) return;
-    const what = removed === 1 ? before[indexes[0]]?.title ?? "the song" : `${removed} songs`;
+    const after = songs.filter((_, i) => !indexes.includes(i));
+    if (!(await removeFromPlaylist(playlist.id, indexes))) return;
+    const what = indexes.length === 1 ? before[indexes[0]]?.title ?? "the song" : `${indexes.length} songs`;
     app.ui.showToast(`Removed ${what} from the playlist`, {
       label: "Undo",
-      run: () => void reorderPlaylist(playlist.id, before),
+      run: () => void reorderPlaylist(playlist.id, before, after),
     });
   };
 

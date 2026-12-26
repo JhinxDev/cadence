@@ -64,6 +64,7 @@ function Sort<T extends string>({
 
 /** A downloaded song as the lists know songs, so it can be shown and played without a server. */
 function fromRecord(record: CachedTrackRecord): Track {
+  const fromCatalog = record.id.startsWith("ext:");
   return {
     id: record.id,
     title: record.title,
@@ -71,8 +72,8 @@ function fromRecord(record: CachedTrackRecord): Track {
     album: record.album,
     duration_sec: record.durationSec,
     artwork_url: record.artworkUrl,
-    source: "library",
-    in_library: true,
+    source: fromCatalog ? "discovery" : "library",
+    in_library: !fromCatalog,
     is_preview: false,
     is_starred: false,
     gain_db: record.gainDb,

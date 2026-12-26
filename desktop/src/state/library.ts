@@ -69,8 +69,8 @@ export class LibraryController {
   private loadSeq = 0;
   /** Playlist writes run one after another, so row indexes stay true. */
   private writes: Promise<unknown> = Promise.resolve();
-  /** Bumped when a removal fails: rows chosen on top of it no longer line up with the server. */
-  private removalEpoch = 0;
+  /** Counts failed changes per playlist: rows chosen on top of one no longer match the server. */
+  private failedChanges: Record<string, number> = {};
 
   constructor(
     private readonly session: SessionController,
@@ -352,45 +352,63 @@ export class LibraryController {
       return true;
     }, "Could not rename the playlist")) ?? false;
 
-  /** Takes the rows in their new order. */
-  reorderPlaylist = async (playlistId: string, tracks: Track[]): Promise<boolean> => {
-    this.cachePlaylist(playlistId, tracks);
+  /**
+   * Changes the rows of a playlist. The server only knows whole lists and row numbers, so a list
+   * that was edited somewhere else since `before` was loaded is left alone instead of overwritten.
+   */
+  private async changeRows(
+    playlistId: string,
+    before: Track[],
+    after: Track[],
+    failure: string,
+    send: (account: UserAccount) => Promise<void>
+  ): Promise<boolean> {
+    const epoch = this.failedChanges[playlistId] ?? 0;
+    const isStale = () => epoch !== (this.failedChanges[playlistId] ?? 0);
+    this.cachePlaylist(playlistId, after);
     const done = await this.write(async (account) => {
+      if (isStale()) return false;
       if (!account.isDemo) {
-        await subsonicApi.reorderPlaylist(account, playlistId, this.split(tracks).ids);
+        const current = await subsonicApi.fetchPlaylistTracks(account, playlistId);
+        if (current.length !== before.length || current.some((t, i) => t.id !== before[i].id)) {
+          throw new Error("This playlist changed in the meantime. Check it and try again.");
+        }
+        await send(account);
       }
-      return true;
-    }, "Could not reorder the playlist");
-    if (!done) await this.reloadPlaylists(playlistId);
-    return done ?? false;
-  };
-
-  /** Removes exactly the row at `index`, so a duplicate keeps its other copy. */
-  removeFromPlaylist = async (playlistId: string, index: number): Promise<boolean> => {
-    const rows = this.getCachedPlaylistTracks(playlistId);
-    const track = rows?.[index];
-    if (rows) this.cachePlaylist(playlistId, rows.filter((_, i) => i !== index));
-    const epoch = this.removalEpoch;
-    const done = await this.write(async (account) => {
-      if (epoch !== this.removalEpoch) return false;
-      if (!account.isDemo) await subsonicApi.removeFromPlaylist(account, playlistId, index);
       this.store.set((s) => ({
-        playlists: s.playlists.map((p) =>
-          p.id === playlistId ? { ...p, songCount: Math.max(0, p.songCount - 1) } : p
-        ),
+        playlists: s.playlists.map((p) => (p.id === playlistId ? { ...p, songCount: after.length } : p)),
       }));
       this.persist();
-      this.notify(`Removed ${track?.title ?? "the song"} from playlist`);
       return true;
-    }, "Could not remove the song from the playlist");
-    if (!done) {
-      // A removal skipped by the check above leaves the rows to the one that failed.
-      if (epoch !== this.removalEpoch) return false;
-      this.removalEpoch += 1;
-      if (rows) this.cachePlaylist(playlistId, rows);
-      await this.reloadPlaylists(playlistId);
-    }
-    return done ?? false;
+    }, failure);
+    if (done) return true;
+    // A change skipped as stale leaves the rows to the one that failed.
+    if (isStale()) return false;
+    this.failedChanges[playlistId] = epoch + 1;
+    this.cachePlaylist(playlistId, before);
+    await this.reloadPlaylists(playlistId);
+    return false;
+  }
+
+  /** Takes the rows in their new order. `before` is the list they were chosen on. */
+  reorderPlaylist = async (
+    playlistId: string,
+    tracks: Track[],
+    before = this.getCachedPlaylistTracks(playlistId)
+  ): Promise<boolean> =>
+    before !== null &&
+    this.changeRows(playlistId, before, tracks, "Could not reorder the playlist", (account) =>
+      subsonicApi.reorderPlaylist(account, playlistId, this.split(tracks).ids)
+    );
+
+  /** Removes exactly the rows at `indexes`, so a duplicate keeps its other copy. */
+  removeFromPlaylist = async (playlistId: string, indexes: number[]): Promise<boolean> => {
+    const before = this.getCachedPlaylistTracks(playlistId);
+    if (!before) return false;
+    const after = before.filter((_, i) => !indexes.includes(i));
+    return this.changeRows(playlistId, before, after, "Could not remove the song from the playlist", (account) =>
+      subsonicApi.removeFromPlaylist(account, playlistId, indexes)
+    );
   };
 
   deletePlaylist = async (playlistId: string): Promise<boolean> =>

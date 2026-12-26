@@ -124,8 +124,8 @@ export class SessionController {
     if (generation !== this.generation) return;
     if (password) {
       this.store.set({ account: { ...(this.account as UserAccount), password } });
-    } else if (!account.bearerToken) {
-      // Direct mode cannot do anything without it. Cached data stays for the next sign-in.
+    } else {
+      // The library and playlists need it. Cached data stays for the next sign-in.
       this.generation += 1;
       this.store.set({ account: null, authError: "Sign in again to reconnect to your server." });
     }

@@ -83,6 +83,7 @@ export function watchLikedOffline(deps: LikedOfflineDeps): () => void {
   const tried = new Set<string>();
   const removing = new Set<string>();
   let account: string | null = null;
+  let wasOnline = deps.connectivity.get().online;
   let scheduled = false;
   let stopped = false;
 
@@ -98,9 +99,15 @@ export function watchLikedOffline(deps: LikedOfflineDeps): () => void {
     const settings = deps.settings.get();
     const library = deps.library.store.get();
     const downloads = deps.downloads.store.get();
+    const { online } = deps.connectivity.get();
+    if (online && !wasOnline) {
+      // What failed may only have failed because the connection was gone.
+      for (const job of downloads.jobs) if (job.status === "error") tried.delete(job.trackId);
+    }
+    wasOnline = online;
     const plan = planLikedOffline({
       enabled: settings.keepLikedOffline,
-      online: deps.connectivity.get().online,
+      online,
       likedIsCurrent: library.loaded,
       liked: library.starredTracks,
       cached: downloads.cachedTracks,

@@ -624,8 +624,9 @@ export class PlaybackController {
     this.lastTickAt = now;
 
     const sleep = this.state.get().sleepTimer;
-    if (sleep?.kind === "end_of_song" && duration > 0 && duration - position <= SLEEP_FADE_SEC) {
-      this.engine.setSleepLevel(Math.max(0.05, (duration - position) / SLEEP_FADE_SEC));
+    if (sleep?.kind === "end_of_song" && duration > 0) {
+      // Full level outside the fade, also after jumping back out of it.
+      this.engine.setSleepLevel(Math.min(1, Math.max(0.05, (duration - position) / SLEEP_FADE_SEC)));
     }
 
     const play = this.currentPlay;
@@ -710,6 +711,8 @@ export class PlaybackController {
     }
     const problem = await this.diagnose(failure.url);
     if (loadId !== this.loadId) return;
+    // One catalog song that won't play says nothing about the songs after it.
+    const fromCatalog = !track.in_library && !track.navidrome_id;
     switch (problem) {
       case "unauthorized": {
         if (!this.attempt.reauthed) {
@@ -720,6 +723,10 @@ export class PlaybackController {
             this.load(position);
             return;
           }
+        } else if (fromCatalog) {
+          // The sign-in works: a v0.5 server passes on the catalog's refusal of an old link.
+          this.skipFailed("This track isn't available right now.");
+          return;
         }
         this.halt("unauthorized", position);
         return;
@@ -738,7 +745,7 @@ export class PlaybackController {
           this.load(position);
           return;
         }
-        if (problem === "playable") this.skipFailed(`Could not play ${track.title}.`);
+        if (problem === "playable" || fromCatalog) this.skipFailed(`Could not play ${track.title}.`);
         else this.halt("failed", position);
     }
   }

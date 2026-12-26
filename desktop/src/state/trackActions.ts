@@ -58,6 +58,10 @@ export class TrackActions {
   isInLibrary = (track: Track): boolean =>
     track.in_library || Boolean(this.store.get().savedMap[track.id]);
 
+  /** The id Navidrome knows the song by, also for a discovery song that was saved just now. */
+  libraryId = (track: Track): string =>
+    track.navidrome_id ?? this.store.get().savedMap[track.id] ?? track.id;
+
   private setStarredFlag(track: Track, starred: boolean): void {
     this.store.set((s) => ({ starredOverrides: { ...s.starredOverrides, [track.id]: starred } }));
     this.deps.playback().setStarred(track.id, starred);
@@ -170,10 +174,11 @@ export class TrackActions {
       return;
     }
     const generation = this.generation;
-    const ids = new Set([track.id]);
+    const libraryId = this.libraryId(track);
+    const ids = new Set([track.id, libraryId]);
     if (!account.isDemo) {
       try {
-        ids.add((await session.withAuthRetry((acct) => cadenceApi.deleteTrack(acct, track.id))).track_id);
+        ids.add((await session.withAuthRetry((acct) => cadenceApi.deleteTrack(acct, libraryId))).track_id);
       } catch (err) {
         ui.showToast(errorMessage(err, "Could not delete the file"));
         return;

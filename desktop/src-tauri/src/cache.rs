@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::future::Future;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -268,14 +268,20 @@ impl CacheManager {
         }
 
         let mut map = HashMap::new();
-        if let Ok(raw) = fs::read_to_string(&index_path) {
-            if let Ok(list) = serde_json::from_str::<Vec<CachedTrackRecord>>(&raw) {
-                for rec in list {
-                    if Self::is_safe_file_name(&rec.file_name)
-                        && root_dir.join(&rec.file_name).exists()
-                    {
-                        map.insert(rec.id.clone(), rec);
+        if let Ok(raw) = fs::read(&index_path) {
+            match serde_json::from_slice::<Vec<CachedTrackRecord>>(&raw) {
+                Ok(list) => {
+                    for rec in list {
+                        if Self::is_safe_file_name(&rec.file_name)
+                            && root_dir.join(&rec.file_name).exists()
+                        {
+                            map.insert(rec.id.clone(), rec);
+                        }
                     }
+                }
+                // Kept aside: the next download would write over the only list of what is here.
+                Err(_) => {
+                    let _ = fs::rename(&index_path, root_dir.join("index.broken.json"));
                 }
             }
         }
@@ -316,7 +322,13 @@ impl CacheManager {
         let json = serde_json::to_string_pretty(&records)
             .map_err(|e| format!("Failed to serialize cache index: {e}"))?;
         let tmp = self.root_dir.join("index.json.tmp");
-        fs::write(&tmp, json).map_err(|e| format!("Failed to write cache index: {e}"))?;
+        // On disk before it replaces the old list, so a power cut cannot leave an empty one.
+        File::create(&tmp)
+            .and_then(|mut file| {
+                file.write_all(json.as_bytes())?;
+                file.sync_all()
+            })
+            .map_err(|e| format!("Failed to write cache index: {e}"))?;
         fs::rename(&tmp, &self.index_path)
             .map_err(|e| format!("Failed to finalize cache index: {e}"))?;
         Ok(())
@@ -890,6 +902,18 @@ mod tests {
 
         let reloaded = manager(&dir);
         assert_eq!(reloaded.list("me").len(), 1);
+    }
+
+    #[test]
+    fn keeps_an_unreadable_index_aside() {
+        let dir = TempDir::new();
+        let folder = dir.0.join("offline_cache");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("index.json"), b"[{\"id\": \"a\"").unwrap();
+
+        assert!(manager(&dir).list("me").is_empty());
+        let kept = fs::read(folder.join("index.broken.json")).unwrap();
+        assert_eq!(kept, b"[{\"id\": \"a\"");
     }
 
     #[test]

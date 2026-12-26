@@ -309,12 +309,14 @@ export async function fetchPlaylistTracks(
 export async function removeFromPlaylist(
   account: UserAccount,
   playlistId: string,
-  songIndex: number
+  songIndexes: number[]
 ): Promise<void> {
-  await callSubsonic(account, "updatePlaylist.view", {
-    playlistId,
-    songIndexToRemove: String(songIndex),
-  });
+  await callSubsonic(
+    account,
+    "updatePlaylist.view",
+    { playlistId, songIndexToRemove: songIndexes.map(String) },
+    { post: true }
+  );
 }
 
 export async function createPlaylist(

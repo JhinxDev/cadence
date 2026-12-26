@@ -189,6 +189,25 @@ describe("a stream that fails", () => {
     expect(t.player.state.get().isPlaying).toBe(false);
   });
 
+  it.each(["unauthorized", "server_error"] as const)(
+    "moves on from a catalog song that keeps answering %s",
+    async (problem) => {
+      const t = makePlayer();
+      t.problem.value = problem;
+      const lost = { ...tracks("lost")[0], in_library: false, navidrome_id: null };
+      t.player.playTracks([lost, ...tracks("b")], 0);
+      t.engine.fail();
+      await settle();
+      expect(t.engine.log).toEqual(["play lost", "play lost"]);
+
+      t.engine.fail();
+      await settle();
+      expect(t.currentId()).toBe("b");
+      expect(t.player.state.get().problem).toBeNull();
+      expect(t.host.reauthenticate).toHaveBeenCalledTimes(problem === "unauthorized" ? 1 : 0);
+    }
+  );
+
   it("signs in again on 401 and retries the same song", async () => {
     const t = makePlayer();
     t.problem.value = "unauthorized";
@@ -469,6 +488,11 @@ describe("sleep timer", () => {
     t.player.setSleepTimer({ endOfSong: true });
     expect(t.engine.callbacks.peekNextTrack()).toBeNull();
     t.engine.listen(175);
+    expect(t.engine.sleepLevel).toBeLessThan(1);
+    t.engine.seek(30);
+    t.engine.listen(1);
+    expect(t.engine.sleepLevel).toBe(1);
+    t.engine.listen(145);
     expect(t.engine.sleepLevel).toBeLessThan(1);
     t.engine.end();
 

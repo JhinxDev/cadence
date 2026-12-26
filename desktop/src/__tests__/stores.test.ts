@@ -84,17 +84,96 @@ describe("library", () => {
 
   const playlist = [{ id: "dup", title: "Twice" }, { id: "other", title: "Other" }, { id: "dup", title: "Twice" }];
 
+  /** A server that holds one playlist, which any device can change. */
+  function playlistServer(...ids: string[]) {
+    const server = { ids };
+    serve((url, init) => {
+      const form = new URLSearchParams(String(init?.body ?? ""));
+      if (url.pathname.endsWith("getPlaylist.view")) {
+        return subsonic({ playlist: { entry: server.ids.map((id) => ({ id, title: id })) } });
+      }
+      if (url.pathname.endsWith("createPlaylist.view")) server.ids = form.getAll("songId");
+      if (url.pathname.endsWith("updatePlaylist.view")) {
+        const gone = form.getAll("songIndexToRemove").map(Number);
+        server.ids = server.ids.filter((_, i) => !gone.includes(i));
+      }
+      return subsonic({});
+    });
+    return server;
+  }
+
+  async function openPlaylist() {
+    const notify = vi.fn();
+    const library = new LibraryController(signedIn("direct"), notify);
+    library.open("acct");
+    await library.loadPlaylistTracks("p1");
+    return { library, notify, shown: () => idsOf(library.getCachedPlaylistTracks("p1")!) };
+  }
+
+  it("moves and removes rows, also several at once and one after another", async () => {
+    const server = playlistServer("a", "b", "c", "d");
+    const { library, shown } = await openPlaylist();
+    const results = await Promise.all([
+      library.reorderPlaylist("p1", tracks("d", "a", "b", "c")),
+      library.reorderPlaylist("p1", tracks("d", "c", "a", "b")),
+      library.removeFromPlaylist("p1", [0, 3]),
+    ]);
+
+    expect(results).toEqual([true, true, true]);
+    expect(server.ids).toEqual(["c", "a"]);
+    expect(shown()).toEqual(["c", "a"]);
+  });
+
+  it("does not overwrite songs that another device added to the playlist", async () => {
+    const server = playlistServer("a", "b", "c");
+    const { library, notify, shown } = await openPlaylist();
+    server.ids = ["a", "b", "c", "phone"];
+
+    expect(await library.reorderPlaylist("p1", tracks("b", "a", "c"))).toBe(false);
+    expect(server.ids).toEqual(["a", "b", "c", "phone"]);
+    expect(notify).toHaveBeenCalledWith(expect.stringMatching(/changed in the meantime/));
+    expect(shown()).toEqual(["a", "b", "c", "phone"]);
+    // What is shown now matches the server, so the same move works.
+    expect(await library.reorderPlaylist("p1", tracks("b", "a", "c", "phone"))).toBe(true);
+    expect(server.ids).toEqual(["b", "a", "c", "phone"]);
+  });
+
+  it("does not remove another song when the rows moved on another device", async () => {
+    const server = playlistServer("a", "b", "c");
+    const { library } = await openPlaylist();
+    server.ids = ["b", "c"];
+
+    expect(await library.removeFromPlaylist("p1", [1])).toBe(false);
+    expect(server.ids).toEqual(["b", "c"]);
+  });
+
+  it("brings removed songs back only while the list is still the one after the removal", async () => {
+    const server = playlistServer("a");
+    const { library } = await openPlaylist();
+    await library.removeFromPlaylist("p1", [0]);
+    expect(server.ids).toEqual([]);
+    expect(await library.reorderPlaylist("p1", tracks("a"), [])).toBe(true);
+    expect(server.ids).toEqual(["a"]);
+
+    await library.removeFromPlaylist("p1", [0]);
+    server.ids = ["new"];
+    await library.loadPlaylistTracks("p1");
+    expect(await library.reorderPlaylist("p1", tracks("a"), [])).toBe(false);
+    expect(server.ids).toEqual(["new"]);
+  });
+
   it("removes the chosen copy of a song that is in a playlist twice", async () => {
-    serve((url) =>
-      url.pathname.endsWith("getPlaylist.view") ? subsonic({ playlist: { entry: playlist } }) : subsonic({})
-    );
+    const sent: string[] = [];
+    serve((url, init) => {
+      if (url.pathname.endsWith("updatePlaylist.view")) sent.push(String(init?.body));
+      return url.pathname.endsWith("getPlaylist.view") ? subsonic({ playlist: { entry: playlist } }) : subsonic({});
+    });
     const library = new LibraryController(signedIn("direct"), vi.fn());
     library.open("acct");
     await library.loadPlaylistTracks("p1");
-    expect(await library.removeFromPlaylist("p1", 2)).toBe(true);
+    expect(await library.removeFromPlaylist("p1", [2])).toBe(true);
 
-    const update = requests.find((url) => url.pathname.endsWith("updatePlaylist.view"));
-    expect(update?.searchParams.get("songIndexToRemove")).toBe("2");
+    expect(sent.map((body) => new URLSearchParams(body).getAll("songIndexToRemove"))).toEqual([["2"]]);
     expect(idsOf(library.getCachedPlaylistTracks("p1")!)).toEqual(["dup", "other"]);
   });
 
@@ -113,7 +192,7 @@ describe("library", () => {
     library.open("acct");
     await library.loadPlaylistTracks("p1");
 
-    expect(await library.removeFromPlaylist("p1", 0)).toBe(false);
+    expect(await library.removeFromPlaylist("p1", [0])).toBe(false);
     expect(notify).toHaveBeenCalledWith("User is not authorized");
     expect(idsOf(library.getCachedPlaylistTracks("p1")!)).toEqual(["dup", "other", "dup"]);
   });
@@ -128,8 +207,8 @@ describe("library", () => {
     library.open("acct");
     await library.loadPlaylistTracks("p1");
     const results = await Promise.all([
-      library.removeFromPlaylist("p1", 0),
-      library.removeFromPlaylist("p1", 0),
+      library.removeFromPlaylist("p1", [0]),
+      library.removeFromPlaylist("p1", [0]),
     ]);
 
     expect(results).toEqual([false, false]);
@@ -402,6 +481,20 @@ describe("downloads", () => {
     expect(t.downloads.enqueue(tracks("a"), { automatic: true })).toBeNull();
     expect(t.downloads.enqueue(tracks("a"))).not.toBeNull();
     expect(t.running.get("a")!.options.automatic).toBe(false);
+  });
+
+  it("makes a song the listener's own when they ask for it while it downloads by itself", async () => {
+    const t = manager();
+    t.downloads.enqueue(tracks("a", "b", "c"), { automatic: true });
+    t.downloads.enqueue(tracks("a", "c"));
+    expect(t.running.get("a")!.options.automatic).toBe(true);
+    await t.finish("a");
+    expect(t.running.get("a")!.options.automatic).toBe(false);
+    await t.finish("a");
+    expect(t.status().a).toBe("done");
+    // Still waiting when it was asked for, so it starts as the listener's own.
+    expect(t.running.get("c")!.options.automatic).toBe(false);
+    expect(t.running.get("b")!.options.automatic).toBe(true);
   });
 
   it("cancels and retries single songs and whole albums", async () => {
