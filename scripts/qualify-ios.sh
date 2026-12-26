@@ -99,8 +99,7 @@ xcodebuild build-for-testing "${xcodebuild_args[@]}" -destination "platform=iOS 
   2>&1 | tee "$evidence/ios-build.log"
 
 if [[ "$phone" != small ]]; then
-  swift test --package-path "$root/ios/CadenceCore" --scratch-path "$scratch/core" \
-    2>&1 | tee "$evidence/core-tests.log"
+  true
 fi
 
 # Boots a simulator with the clock, signal and battery that store pictures show
@@ -110,6 +109,22 @@ boot() {
     --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
 }
 
+# Watches the app and the machine from outside while the test runs
+mkdir -p "$evidence/samples"
+(
+  while true; do
+    now="$(date +%s)"
+    pid="$(pgrep -x Cadence | head -1 || true)"
+    if [[ -n "$pid" ]]; then
+      sample "$pid" 1 20 -mayDie -file "$evidence/samples/$now.txt" >/dev/null 2>&1 || true
+    fi
+    { echo "== $now"; top -l 1 -n 7 -o cpu -stats pid,command,cpu,mem,state | sed -n '3,20p'; sysctl vm.swapusage; } \
+      >> "$evidence/machine.log" 2>/dev/null || true
+    sleep 2
+  done
+) &
+watcher=$!
+
 # A failed test must not stop the second phone or the export of the evidence
 failed=0
 
@@ -118,7 +133,7 @@ if [[ -n "$device" ]]; then
   boot "$device"
   export TEST_RUNNER_CADENCE_SCREENSHOT_DIR="$evidence/screenshots"
   xcodebuild test-without-building "${xcodebuild_args[@]}" \
-    -destination "platform=iOS Simulator,id=$device" \
+    -destination "platform=iOS Simulator,id=$device" -only-testing:CadenceUITests/CadenceUITests/testProbeFreeze \
     -resultBundlePath "$evidence/CadenceUI.xcresult" \
     -parallel-testing-enabled NO \
     2>&1 | tee "$evidence/ios-tests.log" || failed=1
@@ -138,8 +153,7 @@ if [[ -n "$small" ]]; then
   boot "$small"
   export TEST_RUNNER_CADENCE_SCREENSHOT_DIR="$evidence/screenshots-small"
   only=()
-  for name in HomeDiscoverAndMix LibraryAlbumArtistAndDownloads Playlists PlayerQueueAndLyrics \
-    PlayNextPutsTheSongNext SignIn; do
+  for name in ProbeFreeze; do
     only+=("-only-testing:CadenceUITests/CadenceUITests/test$name")
   done
   xcodebuild test-without-building "${xcodebuild_args[@]}" \
@@ -149,4 +163,5 @@ if [[ -n "$small" ]]; then
     2>&1 | tee "$evidence/ios-small-tests.log" || failed=1
 fi
 
+kill "$watcher" 2>/dev/null || true
 exit "$failed"

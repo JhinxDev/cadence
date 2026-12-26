@@ -55,6 +55,29 @@ final class CadenceUITests: XCTestCase {
         capture("catalog-album")
     }
 
+    func testProbeFreeze() {
+        for round in 1...9 {
+            launch("probe", ["--demo-mode"])
+            continueAfterFailure = true
+            func step(_ name: String, _ work: () -> Void) {
+                let start = Date()
+                work()
+                let took = Date().timeIntervalSince(start)
+                print("PROBE \(round) \(name) \(String(format: "%.1f", took)) from \(start.timeIntervalSince1970)\(took > 8 ? " SLOW" : "")")
+            }
+            step("library") { tab("Library"); _ = element("library.liked").waitForExistence(timeout: 60) }
+            step("albums") { tap("library.albums"); _ = element("album.tile.alb-1").waitForExistence(timeout: 60) }
+            step("album") { tap("album.tile.alb-1"); _ = element("song.row.demo-lib-1").waitForExistence(timeout: 60) }
+            step("download") { tap("list.download") }
+            step("artist") { tap("album.artist"); _ = app.staticTexts["Your songs"].waitForExistence(timeout: 60) }
+            step("swipes") { app.swipeUp(); app.swipeUp() }
+            step("artists") { tab("Library"); tap("library.artists"); _ = element("artist.row.Ines Calder").waitForExistence(timeout: 60) }
+            step("songs") { tap("library.songs"); _ = firstSongRow().waitForExistence(timeout: 60) }
+            step("downloads") { tap("library.downloads"); _ = element("downloads.group.album:alb-1").waitForExistence(timeout: 60) }
+            step("remove") { reveal(element("downloads.removeAll")); tap("downloads.removeAll"); app.alerts.buttons["Remove all"].tap() }
+        }
+    }
+
     func testLibraryAlbumArtistAndDownloads() {
         launch("library", ["--demo-mode"])
         tab("Library")

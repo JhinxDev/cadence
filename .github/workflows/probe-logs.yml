@@ -1,0 +1,35 @@
+name: Probe logs
+on:
+  push:
+    branches: [probe/freeze]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  logs:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Read the system log of the failed run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out
+          gh run download 51966709585 -R JhinxDev/cadence -n cadence-ios-evidence-small -D small
+          xcrun xcresulttool export diagnostics --path small/CadenceSmall.xcresult --output-path diag || true
+          find diag small/CadenceSmall.xcresult -maxdepth 6 | head -200 > out/files.txt
+          find . -name "*.logarchive" > out/archives.txt
+          grep -n "Start Test at" small/ios-small-tests.log > out/start.txt
+          A="$(head -1 out/archives.txt)"
+          if [ -n "$A" ]; then
+            log show --archive "$A" --info --debug --style compact --predicate 'process == "Cadence"' > cadence.log 2> out/err.txt || true
+            wc cadence.log > out/size.txt
+            gzip -c cadence.log > out/cadence.log.gz
+            log show --archive "$A" --style compact --predicate 'eventMessage CONTAINS[c] "hang" OR eventMessage CONTAINS[c] "unresponsive" OR eventMessage CONTAINS[c] "memorystatus" OR eventMessage CONTAINS[c] "watchdog"' | head -4000 > out/hangs.txt || true
+            log show --archive "$A" --info --style compact --predicate 'process == "testmanagerd" OR process == "nsurlsessiond"' | gzip > out/helpers.log.gz || true
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-logs
+          path: out/
