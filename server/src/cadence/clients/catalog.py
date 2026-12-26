@@ -205,12 +205,27 @@ def artist_keys(credit: str) -> set[str]:
     return {k for k in (artist_key(credit), *map(artist_key, split_artists(credit))) if k}
 
 
+# "[Live]" and "[Remix]" name another recording. "[Remastered]" and "[Bonus Track]" don't.
+_OTHER_RECORDING_RE = re.compile(
+    r"\b(?:live|en vivo|en direct|unplugged|acoustic|acoustique|instrumental|karaoke|demo|remix|"
+    r"mix|edit|version|cover|reprise|session|sped up|slowed|nightcore|orchestral|a ?cappella)\b"
+)
+_SAME_RECORDING_RE = re.compile(r"\b(?:remaster(?:ed)?|original|album|single|radio)\b")
+
+
+def _bracket_words(match: re.Match[str]) -> str:
+    inside = match.group(1)
+    if _OTHER_RECORDING_RE.search(inside) and not _SAME_RECORDING_RE.search(inside):
+        return f" {inside} "
+    return " "
+
+
 def normalize_key(artist: str, title: str) -> str:
     """Normalize artist + title for accent-insensitive duplicate & library matching."""
     primary_artist = re.split(r",|&| feat\.| ft\.| x ", _fold(artist))[0]
     folded = _fold(clean_display_title(title))
     folded = re.sub(r"\s*\((?:feat\.|ft\.|with|official|audio|video)[^)]*\)", "", folded)
-    folded = re.sub(r"\s*\[[^\]]*\]", "", folded)
+    folded = re.sub(r"\s*\[([^\]]*)\]", _bracket_words, folded)
     artist_part, title_part = _words(primary_artist), _words(folded)
     if not artist_part and not title_part:
         return ""

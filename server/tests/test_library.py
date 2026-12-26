@@ -17,6 +17,7 @@ from conftest import (
     song_id,
 )
 
+from cadence.clients.catalog import normalize_key
 from cadence.engine import saver
 from cadence.providers.preview import PreviewAudioProvider
 from cadence.services import CadenceService
@@ -318,6 +319,22 @@ async def test_liking_a_new_song_remembers_it_without_saving(
     assert answer.json()["saved_navidrome_id"] is None
     assert provider.acquired == [] and service.navidrome.stars == []
     assert await _events(service) == ["star"]
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "same"),
+    [
+        ("Kite", "Kite [Live]", False),
+        ("Kite", "Kite [Amber Remix]", False),
+        ("Kite (Live)", "Kite [Live]", True),
+        ("Kite", "Kite [Remastered 2011]", True),
+        ("Kite", "Kite [Bonus Track]", True),
+        ("Kite", "Kite [Remastered Version]", True),
+        ("Kite", "Kite [Original Mix]", True),
+    ],
+)
+def test_brackets_that_name_another_recording_count(one, other, same) -> None:
+    assert (normalize_key("A", one) == normalize_key("A", other)) is same
 
 
 async def test_liking_a_new_song_can_save_it_too(client, auth, service) -> None:
