@@ -99,7 +99,7 @@ export class DownloadManager {
   enqueue = (tracks: Track[], options: { label?: string; automatic?: boolean } = {}): string | null => {
     const account = this.deps.account();
     if (!account || account.isDemo) {
-      this.deps.notify("Sign in to a live server to cache songs offline on Windows");
+      this.deps.notify("Downloading songs needs the Windows app and a signed-in server");
       return null;
     }
     const known = new Map(this.store.get().jobs.map((j) => [j.trackId, j]));
@@ -114,7 +114,7 @@ export class DownloadManager {
       if (!fresh.some((t) => t.id === track.id)) fresh.push(track);
     }
     if (!fresh.length) {
-      if (tracks.length) this.deps.notify("Already downloaded or downloading");
+      if (tracks.length && !options.automatic) this.deps.notify("Already downloaded or downloading");
       return null;
     }
     const groupId = createId();
@@ -155,7 +155,7 @@ export class DownloadManager {
       const owner = this.deps.accountKey();
       if (!account || !owner) throw new Error("Not signed in");
       if (!account.bearerToken && !track.in_library) {
-        throw new Error("Only library songs can be downloaded from plain Navidrome");
+        throw new Error("Only songs in your library can be downloaded from Navidrome");
       }
       const url = this.deps.streamUrl(account, track);
       if (!url) throw new Error(`No downloadable source for ${track.title}`);
@@ -177,7 +177,7 @@ export class DownloadManager {
     } catch (err) {
       if (generation !== this.generation) return;
       if (this.job(trackId)?.status !== "cancelled") {
-        const message = typeof err === "string" ? err : errorMessage(err, `Failed caching ${track.title}`);
+        const message = typeof err === "string" ? err : errorMessage(err, `Could not download ${track.title}`);
         this.patch(trackId, { status: "error", error: message });
       }
     } finally {
@@ -192,13 +192,15 @@ export class DownloadManager {
   private reportGroup(groupId: string): void {
     const jobs = this.store.get().jobs.filter((j) => j.groupId === groupId);
     if (!jobs.length || jobs.some((j) => j.status === "queued" || j.status === "downloading")) return;
+    // What the app downloads by itself is not announced; failures show under Downloads.
+    if (jobs.every((j) => j.automatic)) return;
     const done = jobs.filter((j) => j.status === "done").length;
     const failed = jobs.filter((j) => j.status === "error");
-    const songs = (n: number) => `${n} track${n === 1 ? "" : "s"}`;
-    if (done && !failed.length) this.deps.notify(`Cached ${songs(done)} offline on Windows`);
-    else if (done) this.deps.notify(`Cached ${songs(done)} (${failed.length} failed)`);
+    const songs = (n: number) => `${n} song${n === 1 ? "" : "s"}`;
+    if (done && !failed.length) this.deps.notify(`Downloaded ${songs(done)}`);
+    else if (done) this.deps.notify(`Downloaded ${songs(done)}, ${failed.length} failed`);
     else if (failed.length === 1) this.deps.notify(failed[0].error ?? "Download failed");
-    else if (failed.length) this.deps.notify(`Failed caching ${songs(failed.length)} offline`);
+    else if (failed.length) this.deps.notify(`Could not download ${songs(failed.length)}`);
   }
 
   cancel = (trackId: string): void => {
@@ -242,7 +244,7 @@ export class DownloadManager {
     }
     this.publish(this.store.get().jobs.filter((j) => j.trackId !== trackId));
     await this.refresh();
-    if (!options.quiet) this.deps.notify("Removed offline cache");
+    if (!options.quiet) this.deps.notify("Removed the download");
   };
 
   clearAll = async (): Promise<void> => {
@@ -252,12 +254,12 @@ export class DownloadManager {
     try {
       await this.deps.backend.clear(owner);
     } catch (err) {
-      this.deps.notify(typeof err === "string" ? err : errorMessage(err, "Could not clear the offline cache"));
+      this.deps.notify(typeof err === "string" ? err : errorMessage(err, "Could not clear the downloads"));
       return;
     }
     this.publish([], []);
     await this.refresh();
-    this.deps.notify("Cleared Windows offline cache");
+    this.deps.notify("Cleared the downloads");
   };
 
   /** 0 means no limit. Only automatic downloads are ever removed to stay under it. */

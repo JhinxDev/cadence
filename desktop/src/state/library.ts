@@ -1,5 +1,12 @@
 import * as cadenceApi from "../api/cadenceClient";
-import { DEMO_ALBUMS, DEMO_ARTISTS, DEMO_LIBRARY_TRACKS, DEMO_PLAYLISTS } from "../api/demoCatalog";
+import {
+  DEMO_ALBUMS,
+  DEMO_ARTISTS,
+  DEMO_LIBRARY_TRACKS,
+  DEMO_PLAYLISTS,
+  demoAlbumTracks,
+  demoPlaylistTracks,
+} from "../api/demoCatalog";
 import { errorMessage } from "../api/errors";
 import * as subsonicApi from "../api/subsonicClient";
 import { readJson, scopedKey, STORAGE_KEYS, writeJson } from "../lib/storage";
@@ -27,6 +34,8 @@ export interface LibraryState {
   playlistTracks: Record<string, Track[]>;
   albumTracks: Record<string, Track[]>;
   isLoading: boolean;
+  /** The lists came from the server in this run, so what is missing from them is really gone. */
+  loaded: boolean;
   albumSort: AlbumSort;
   artistSort: ArtistSort;
   songSort: SongSort;
@@ -42,6 +51,7 @@ const EMPTY: LibraryState = {
   playlistTracks: {},
   albumTracks: {},
   isLoading: false,
+  loaded: false,
   albumSort: "name",
   artistSort: "name",
   songSort: "title",
@@ -136,7 +146,7 @@ export class LibraryController {
         subsonicApi.fetchStarredTracks(account),
       ]);
       if (generation !== this.generation || sequence !== this.loadSeq) return;
-      this.store.set({ playlists, albums, artists, starredTracks });
+      this.store.set({ playlists, albums, artists, starredTracks, loaded: true });
       this.persist();
     } catch {
       // Keep showing the cached library while the server is unreachable
@@ -219,7 +229,7 @@ export class LibraryController {
     const generation = this.generation;
     let tracks: Track[] | null = null;
     if (account.isDemo) {
-      tracks = DEMO_LIBRARY_TRACKS;
+      tracks = demoAlbumTracks(albumId);
     } else if (account.bearerToken && cadenceApi.hasFeature(this.session.capabilities, "releases")) {
       // Companion's album carries `gain_db`, and also opens releases that are not owned.
       try {
@@ -240,7 +250,7 @@ export class LibraryController {
     if (!account) return this.getCachedPlaylistTracks(playlistId) ?? [];
     const generation = this.generation;
     const tracks = account.isDemo
-      ? (this.getCachedPlaylistTracks(playlistId) ?? DEMO_LIBRARY_TRACKS)
+      ? (this.getCachedPlaylistTracks(playlistId) ?? demoPlaylistTracks(playlistId))
       : await subsonicApi.fetchPlaylistTracks(account, playlistId);
     if (generation === this.generation) this.cachePlaylist(playlistId, tracks);
     return tracks;

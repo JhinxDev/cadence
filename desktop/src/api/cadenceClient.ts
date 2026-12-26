@@ -484,7 +484,7 @@ export function resolveArtworkUrl(account: UserAccount | null, raw?: string | nu
     return account.password ? subsonicCoverUrl(account, cover.id, cover.size) : null;
   }
   const value = cover ? `/api/v1/artwork/${encodeURIComponent(cover.id)}?size=${cover.size}` : raw;
-  if (value.startsWith("http://") || value.startsWith("https://")) {
+  if (value.startsWith("http://") || value.startsWith("https://") || value.startsWith("data:")) {
     return value;
   }
   const base = normalizeBaseUrl(account.serverUrl);

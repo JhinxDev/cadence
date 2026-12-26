@@ -391,7 +391,7 @@ describe("downloads", () => {
     await t.finish("b");
     await t.finish("c");
     await t.finish("d");
-    expect(t.notify).toHaveBeenCalledWith("Cached 4 tracks offline on Windows");
+    expect(t.notify).toHaveBeenCalledWith("Downloaded 4 songs");
     expect(t.downloads.isDownloaded("a")).toBe(true);
   });
 

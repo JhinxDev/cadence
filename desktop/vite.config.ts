@@ -10,5 +10,9 @@ export default defineConfig({
   },
   build: {
     target: "esnext",
+    rollupOptions: {
+      // React changes rarely; keeping it apart keeps the app's own file small.
+      output: { manualChunks: { react: ["react", "react-dom", "react-dom/client"] } },
+    },
   },
 });

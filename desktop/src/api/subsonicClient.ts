@@ -198,6 +198,7 @@ function parseSong(raw: RawSong, account: UserAccount): Track {
     disc_number: raw.discNumber ?? null,
     play_count: raw.playCount ?? null,
     added_at: raw.created ?? null,
+    starred_at: raw.starred ?? null,
   };
 }
 
@@ -593,4 +594,27 @@ export async function fetchSubsonicLyrics(
     if (!(err instanceof SubsonicError && err.code === 70)) throw err;
   }
   return null;
+}
+
+export interface SongFile {
+  /** As the server lists it; some servers build it from the tags instead of the folder. */
+  path: string;
+  suffix: string | null;
+  size: number | null;
+}
+
+/** The file behind a library song, so a delete can name it. Null when the server has none. */
+export async function fetchSongFile(
+  account: UserAccount,
+  songId: string,
+  signal?: AbortSignal
+): Promise<SongFile | null> {
+  const data = await callSubsonic<{ song?: { path?: string; suffix?: string; size?: number } }>(
+    account,
+    "getSong.view",
+    { id: songId },
+    { signal }
+  );
+  const song = data.song;
+  return song?.path ? { path: song.path, suffix: song.suffix ?? null, size: song.size ?? null } : null;
 }

@@ -1,0 +1,33 @@
+/* The values of DESIGN.md. Deep purple is the only accent. */
+:root {
+  --canvas: #0b0a10;
+  --surface: #15131d;
+  --raised: #1f1c2a;
+  --stroke: rgba(255, 255, 255, 0.08);
+  --stroke-strong: rgba(255, 255, 255, 0.14);
+  --hover: rgba(255, 255, 255, 0.055);
+  --ink: #f5f3fa;
+  --ink-2: #b5b0c4;
+  /* The faintest text allowed: 5:1 or better on every surface above. */
+  --ink-3: #918ca3;
+  --accent: #7c3aed;
+  --accent-hover: #8b4df5;
+  --accent-ink: #b8a1ff;
+  --accent-soft: rgba(124, 58, 237, 0.2);
+  --success: #4ade9a;
+  --danger: #ff6b81;
+
+  --r-row: 6px;
+  --r-control: 8px;
+  --r-card: 10px;
+  --r-large: 14px;
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --sidebar-width: 232px;
+  --page-gutter: 32px;
+  --row-height: 44px;
+  --font: "Inter Variable", "Segoe UI", system-ui, sans-serif;
+  color-scheme: dark;
+}

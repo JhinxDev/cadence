@@ -12,6 +12,7 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^6.0.0",
     "@tauri-apps/api": "^2.9.0",
     "@tauri-apps/plugin-opener": "^2.7.3",
     "lucide-react": "^0.544.0",

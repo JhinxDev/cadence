@@ -84,6 +84,8 @@ export interface Track {
   gain_db?: number | null;
   /** When the song was added to the library (direct Navidrome only). */
   added_at?: string | null;
+  /** When the listener liked the song, when the server says so (direct Navidrome only). */
+  starred_at?: string | null;
 }
 
 export interface SpeedDialItem {

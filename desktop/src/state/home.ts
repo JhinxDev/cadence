@@ -42,7 +42,7 @@ const EMPTY: HomeState = {
 };
 
 const STYLE_LABELS: Record<MixStyle, string> = {
-  natural: "Natural flow",
+  natural: "Mixed",
   deep_cuts: "Deep cuts",
   upbeat: "High energy",
   chill: "Chill down",
@@ -92,7 +92,7 @@ async function directFeed(account: UserAccount): Promise<HomeFeed> {
     {
       id: "library-shuffle",
       title: "Library Shuffle",
-      subtitle: "Random gems across your Navidrome collection",
+      subtitle: "Random songs from your library",
       accent_hex: "#7C5CFF",
       track_count: Math.max(20, randomSongs.length),
       artwork_urls: art(recent),
@@ -100,8 +100,8 @@ async function directFeed(account: UserAccount): Promise<HomeFeed> {
     },
     {
       id: "library-replay",
-      title: "Liked & Replay Mix",
-      subtitle: "Your starred favorites and heavy rotation",
+      title: "Liked songs mix",
+      subtitle: "Songs you have liked",
       accent_hex: "#FF3B5C",
       track_count: 25,
       artwork_urls: art([...recent].reverse()),
@@ -109,8 +109,8 @@ async function directFeed(account: UserAccount): Promise<HomeFeed> {
     },
     {
       id: "library-recent",
-      title: "Freshly Added",
-      subtitle: "Tracks from your newest Navidrome albums",
+      title: "Recently added mix",
+      subtitle: "Songs from your newest albums",
       accent_hex: "#F59E0B",
       track_count: 20,
       artwork_urls: art(newest),
@@ -151,6 +151,8 @@ export class HomeController {
   private day = "";
   private searchHomeAt = 0;
   private mixes = new Map<string, MixDetail>();
+  /** Songs a like put under "Worth saving", so taking the like back takes them out again. */
+  private likedIntoWorthSaving = new Set<string>();
 
   constructor(
     private readonly session: SessionController,
@@ -183,6 +185,7 @@ export class HomeController {
     this.day = "";
     this.searchHomeAt = 0;
     this.mixes.clear();
+    this.likedIntoWorthSaving.clear();
     this.store.set(EMPTY);
   }
 
@@ -223,7 +226,7 @@ export class HomeController {
       if (smart) this.setFeed(mood, feed);
       else this.setFeed(this.store.get().selectedMood, feed);
     } catch (err) {
-      if (!stale()) this.notify(errorMessage(err, "Unable to load home feed"));
+      if (!stale()) this.notify(errorMessage(err, "Could not load Home"));
     } finally {
       if (generation === this.generation) this.store.set({ isLoadingHome: false });
     }
@@ -285,6 +288,20 @@ export class HomeController {
     this.rewrite((feed) => ({
       ...feed,
       worth_saving: (feed.worth_saving ?? []).filter((t) => t.id !== trackId),
+    }));
+  }
+
+  /** A liked song that is not saved heads "Worth saving" at once, as the server will list it. */
+  setLikedForLater(track: Track, liked: boolean): void {
+    if (!liked) {
+      if (this.likedIntoWorthSaving.delete(track.id)) this.removeWorthSaving(track.id);
+      return;
+    }
+    if (this.store.get().homeFeed?.worth_saving?.some((t) => t.id === track.id)) return;
+    this.likedIntoWorthSaving.add(track.id);
+    this.rewrite((feed) => ({
+      ...feed,
+      worth_saving: [track, ...(feed.worth_saving ?? []).filter((t) => t.id !== track.id)],
     }));
   }
 
@@ -373,7 +390,7 @@ export class HomeController {
     const card: MixCard = this.store.get().homeFeed?.made_for_you.find((m) => m.id === mixId) ?? {
       id: mixId,
       title: mixId,
-      subtitle: "Curated mix",
+      subtitle: "A mix for you",
       accent_hex: "#FF3B5C",
       track_count: 0,
       artwork_urls: [],

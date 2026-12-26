@@ -83,7 +83,7 @@ export class TrackActions {
     const account = session.account;
     if (!account || this.store.get().savingTrackIds.has(track.id)) return;
     if (!account.isDemo && (!session.capabilities.save_to_library_enabled || !account.bearerToken)) {
-      ui.showToast("Saving discovery tracks requires Cadence Companion in command mode");
+      ui.showToast("Saving songs needs a Cadence server with saving turned on");
       return;
     }
     const generation = this.generation;
@@ -99,18 +99,18 @@ export class TrackActions {
         this.markSaved(track.id, navidromeId);
         if (star) this.setStarredFlag(track, true);
       }
-      ui.showToast(`Saved ${track.title} to Navidrome`);
+      ui.showToast(`Saved ${track.title} to your library`);
       home.removeWorthSaving(track.id);
       if (!account.isDemo) void library.load();
     } catch (err) {
-      if (generation === this.generation) ui.showToast(errorMessage(err, "Failed to save track"));
+      if (generation === this.generation) ui.showToast(errorMessage(err, "Could not save the song"));
     } finally {
       if (generation === this.generation) this.setSaving(track.id, false);
     }
   };
 
   toggleStar = async (track: Track): Promise<void> => {
-    const { session, settings, ui } = this.deps;
+    const { session, settings, ui, home } = this.deps;
     const account = session.account;
     if (!account) return;
     const previous = this.isStarred(track);
@@ -119,12 +119,14 @@ export class TrackActions {
     const sequence = (this.likeSequence[track.id] ?? 0) + 1;
     this.likeSequence[track.id] = sequence;
     this.setStarredFlag(track, next);
-    const autoSave = settings.get().autoSaveOnLike;
+    const autoSave = settings.get().saveOnLike;
+    const waitsForSaving = !autoSave && !this.isInLibrary(track);
+    if (waitsForSaving) home.setLikedForLater(track, next);
 
     if (account.isDemo) {
       if (next && !track.in_library && autoSave) {
         this.markSaved(track.id, `demo-saved-${track.id}`);
-        ui.showToast("Liked & saved to Navidrome");
+        ui.showToast("Liked and saved to your library");
       }
       return;
     }
@@ -136,7 +138,7 @@ export class TrackActions {
         if (generation !== this.generation) return;
         if (result.saved_navidrome_id) {
           this.markSaved(track.id, result.saved_navidrome_id);
-          if (next && !track.in_library) ui.showToast("Saved & liked in Navidrome");
+          if (next && !track.in_library) ui.showToast("Liked and saved to your library");
         }
       } else {
         const songId =
@@ -149,7 +151,8 @@ export class TrackActions {
       // Only the newest click may undo; an older failure must not overwrite a later choice.
       if (generation !== this.generation || sequence !== this.likeSequence[track.id]) return;
       this.setStarredFlag(track, previous);
-      ui.showToast(errorMessage(err, "Failed updating like status"));
+      if (waitsForSaving) home.setLikedForLater(track, previous);
+      ui.showToast(errorMessage(err, "Could not change the like"));
     }
   };
 
@@ -163,7 +166,7 @@ export class TrackActions {
       account.isDemo ||
       Boolean(account.bearerToken && (caps.library_delete_enabled ?? caps.save_to_library_enabled));
     if (!allowed) {
-      ui.showToast("Deleting files from Navidrome requires Cadence Companion");
+      ui.showToast("Deleting files needs a Cadence server");
       return;
     }
     const generation = this.generation;
@@ -172,7 +175,7 @@ export class TrackActions {
       try {
         ids.add((await session.withAuthRetry((acct) => cadenceApi.deleteTrack(acct, track.id))).track_id);
       } catch (err) {
-        ui.showToast(errorMessage(err, "Delete failed"));
+        ui.showToast(errorMessage(err, "Could not delete the file"));
         return;
       }
     }
@@ -184,7 +187,7 @@ export class TrackActions {
       home.removeTrack(id);
     }
     await this.deps.downloads().remove(track.id, { quiet: true });
-    ui.showToast(`Deleted ${track.title} from Navidrome`);
+    ui.showToast(`Deleted ${track.title} from your library`);
     if (!account.isDemo) void library.load();
   };
 }

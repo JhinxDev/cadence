@@ -48,7 +48,7 @@ describe("router", () => {
     const router = new Router();
     router.navigate({ view: "library" });
     router.navigate({ view: "library" });
-    router.navigate({ view: "mixes" });
+    router.navigate({ view: "discover" });
     router.back();
     router.navigate({ view: "search" });
 
@@ -440,6 +440,27 @@ describe("plain Navidrome playlists and artwork", () => {
       ["/rest/updatePlaylist.view", "playlistId=p&songIdToAdd=c&songIdToAdd=d"],
       ["/rest/deletePlaylist.view", "id=p"],
     ]);
+  });
+
+  it("reads when a song was liked and where its file is", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        jsonResponse({
+          "subsonic-response": {
+            status: "ok",
+            ...(String(url).includes("getStarred2")
+              ? { starred2: { song: [{ id: "s", title: "T", starred: "2026-12-01T10:00:00Z" }] } }
+              : { song: { id: "s", path: "A/B/T.flac", suffix: "flac", size: 9 } }),
+          },
+        })
+      )
+    );
+    const [liked] = await subsonicApi.fetchStarredTracks(direct);
+    expect(liked.starred_at).toBe("2026-12-01T10:00:00Z");
+    expect(await subsonicApi.fetchSongFile(direct, "s")).toEqual({ path: "A/B/T.flac", suffix: "flac", size: 9 });
+    // The demo's covers are drawn into the address itself.
+    expect(cadenceApi.resolveArtworkUrl(direct, "data:image/png;base64,AA==")).toBe("data:image/png;base64,AA==");
   });
 
   it("keeps sign-in tokens out of saved artwork links", () => {

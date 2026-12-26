@@ -17,7 +17,8 @@
         "height": 860,
         "minWidth": 960,
         "minHeight": 640,
-        "backgroundColor": "#08080C",
+        "backgroundColor": "#0B0A10",
+        "dragDropEnabled": false,
         "center": true,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required"
       }

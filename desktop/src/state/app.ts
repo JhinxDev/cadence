@@ -1,6 +1,16 @@
 import pkg from "../../package.json";
 import * as cadenceApi from "../api/cadenceClient";
-import { DEMO_DISCOVERY_TRACKS, DEMO_HOME_FEED, DEMO_LIBRARY_TRACKS, DEMO_SEARCH_HOME } from "../api/demoCatalog";
+import {
+  DEMO_DISCOVERY_TRACKS,
+  DEMO_HOME_FEED,
+  DEMO_LIBRARY_TRACKS,
+  DEMO_RELEASES,
+  DEMO_REMOTE_STATE,
+  DEMO_SEARCH_HOME,
+  demoAlbumDetail,
+  demoArtistProfile,
+  demoStats,
+} from "../api/demoCatalog";
 import { errorMessage } from "../api/errors";
 import { offlineStreamUrl, setCloseToTrayPreference, tauriDownloadBackend, type DownloadBackend } from "../api/offlineCache";
 import * as subsonicApi from "../api/subsonicClient";
@@ -22,13 +32,15 @@ import type {
   HomeFeed,
   MixCard,
   PlaylistSummary,
+  Release,
   StatsRange,
   Track,
 } from "../types/cadence";
 import { DownloadManager } from "./downloads";
 import { HomeController } from "./home";
-import { spaceTogglesPlayback } from "./keyboard";
+import { handleShortcut, isOverlayOpen, type ShortcutTarget } from "./keyboard";
 import { LibraryController } from "./library";
+import { watchLikedOffline } from "./likedOffline";
 import { LyricsController } from "./lyrics";
 import { createMiniBridge } from "./miniBridge";
 import { RelatedController } from "./related";
@@ -57,6 +69,8 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
   });
   const updates = createStore<{ notice: UpdateNotice | null }>({ notice: null });
   const notify = ui.showToast;
+  /** What Demo Mode has hidden; a live server keeps its own list. */
+  let demoFeedback: FeedbackItem[] = [];
 
   const isExcluded = (trackId: string): boolean => actions.isDeleted(trackId);
   const library = new LibraryController(session, notify);
@@ -216,11 +230,19 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
     await playMoodMix(home.store.get().selectedMood);
   };
 
+  const playRelease = (release: Release, shuffle?: boolean): Promise<void> =>
+    playback.startFrom(async () => ({
+      tracks: (await companion.album(release.id)).tracks,
+      options: { contextTitle: release.title, contextKind: "album", shuffle },
+    }));
+
   /** Play was pressed with nothing queued: start what the page shows. */
   function startDefault(): void {
     const route = router.store.get().route;
     if (route.view === "mix") void playMix(route.mix);
     else if (route.view === "album") void playAlbum(route.album);
+    else if (route.view === "release") void playRelease(route.release);
+    else if (route.view === "artist") void playback.startArtistRadio(route.name);
     else if (route.view === "playlist") void playPlaylist(route.playlist);
     else {
       const picks = home.store.get().homeFeed?.quick_picks;
@@ -313,9 +335,11 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
     playback.preload([...DEMO_LIBRARY_TRACKS, ...DEMO_DISCOVERY_TRACKS], {
       radioSessionId: "demo-radio",
       radioMode: "balanced",
-      contextTitle: "My Supermix",
+      contextTitle: "Supermix",
       contextKind: "radio",
     });
+    demoFeedback = [];
+    sync.offer.set({ remote: DEMO_REMOTE_STATE });
   };
 
   const signOut = (): void => {
@@ -325,23 +349,50 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
 
   /* ---------------------------------------------------------------- Companion routes */
 
+  const isDemo = () => Boolean(session.account?.isDemo);
+
+  /** Demo Mode has no server, so what was hidden is remembered here. */
+  const demoHide = (item: Omit<FeedbackItem, "created_at">): FeedbackItem[] => {
+    demoFeedback = [
+      { ...item, created_at: Math.floor(Date.now() / 1000) },
+      ...demoFeedback.filter((f) => f.kind !== item.kind || f.key !== item.key),
+    ];
+    return demoFeedback;
+  };
+
   /** Releases, artist pages, feedback and stats. Check `session.capabilities.features` first. */
   const companion = {
-    releases: (days?: number) => session.withAuthRetry((a) => cadenceApi.fetchReleases(a, days)),
-    album: (albumId: string) => session.withAuthRetry((a) => cadenceApi.fetchAlbumDetail(a, albumId)),
-    artist: (name: string) => session.withAuthRetry((a) => cadenceApi.fetchArtistProfile(a, name)),
-    stats: (range?: StatsRange) => session.withAuthRetry((a) => cadenceApi.fetchStats(a, range)),
-    feedback: () => session.withAuthRetry(cadenceApi.fetchFeedback),
+    releases: async (days?: number) =>
+      isDemo() ? DEMO_RELEASES : session.withAuthRetry((a) => cadenceApi.fetchReleases(a, days)),
+    album: async (albumId: string) =>
+      isDemo()
+        ? demoAlbumDetail(albumId)
+        : session.withAuthRetry((a) => cadenceApi.fetchAlbumDetail(a, albumId)),
+    artist: async (name: string) =>
+      isDemo()
+        ? demoArtistProfile(name)
+        : session.withAuthRetry((a) => cadenceApi.fetchArtistProfile(a, name)),
+    stats: async (range: StatsRange = "month") =>
+      isDemo() ? demoStats(range) : session.withAuthRetry((a) => cadenceApi.fetchStats(a, range)),
+    feedback: async () => (isDemo() ? demoFeedback : session.withAuthRetry(cadenceApi.fetchFeedback)),
     /** "Don't play this again": the song also leaves the queue. */
     blockTrack: async (track: Track): Promise<FeedbackItem[]> => {
-      const items = await session.withAuthRetry((a) => cadenceApi.addFeedback(a, { kind: "track", track }));
+      const items = isDemo()
+        ? demoHide({
+            kind: "track",
+            key: track.id,
+            label: track.title,
+            subtitle: track.artist,
+            artwork_url: track.artwork_url,
+          })
+        : await session.withAuthRetry((a) => cadenceApi.addFeedback(a, { kind: "track", track }));
       playback.removeTrackEverywhere(track.id);
       return items;
     },
     blockArtist: async (artist: string): Promise<FeedbackItem[]> => {
-      const items = await session.withAuthRetry((a) =>
-        cadenceApi.addFeedback(a, { kind: "artist", artist })
-      );
+      const items = isDemo()
+        ? demoHide({ kind: "artist", key: artist.toLowerCase(), label: artist })
+        : await session.withAuthRetry((a) => cadenceApi.addFeedback(a, { kind: "artist", artist }));
       const { queue, currentTrack } = playback.state.get();
       const theirs = queue.tracks.filter((t) => t.artist.toLowerCase() === artist.toLowerCase());
       // The current song goes last, so no other song of theirs starts in its place.
@@ -351,8 +402,13 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
       ids.forEach((id) => playback.removeTrackEverywhere(id));
       return items;
     },
-    unblock: (item: Pick<FeedbackItem, "kind" | "key">) =>
-      session.withAuthRetry((a) => cadenceApi.removeFeedback(a, item.kind, item.key)),
+    unblock: async (item: Pick<FeedbackItem, "kind" | "key">): Promise<FeedbackItem[]> => {
+      if (!isDemo()) {
+        return session.withAuthRetry((a) => cadenceApi.removeFeedback(a, item.kind, item.key));
+      }
+      demoFeedback = demoFeedback.filter((f) => f.kind !== item.kind || f.key !== item.key);
+      return demoFeedback;
+    },
   };
 
   /* ---------------------------------------------------------------- window wiring */
@@ -360,35 +416,43 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
   const artworkUrlFor = (raw?: string | null) => cadenceApi.resolveArtworkUrl(session.account, raw);
   const miniBridge = createMiniBridge({ session, playback, actions, settings, ui, artworkUrlFor });
 
-  function onKeyDown(event: KeyboardEvent): void {
-    const state = ui.store.get();
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-      event.preventDefault();
+  let lastVolume = 0.9;
+  const shortcuts: ShortcutTarget = {
+    signedIn: () => Boolean(session.account),
+    overlayOpen: () => isOverlayOpen(),
+    isNowPlayingOpen: () => ui.store.get().isNowPlayingOpen,
+    isPanelOpen: () => ui.store.get().isPanelOpen,
+    closeNowPlaying: () => ui.setNowPlayingOpen(false),
+    closePanel: () => ui.setPanelOpen(false),
+    toggleQueue: () => {
+      ui.setNowPlayingOpen(false);
+      ui.togglePanel("queue");
+    },
+    search: () => {
+      ui.setNowPlayingOpen(false);
       router.navigate({ view: "search" });
       ui.triggerSearchFocus();
-      return;
-    }
-    if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
-      event.preventDefault();
-      if (event.key === "ArrowLeft") router.back();
-      else router.forward();
-      return;
-    }
-    if (event.key === "Escape" && state.isDrawerOpen) {
-      ui.setDrawerOpen(false);
-      return;
-    }
-    if (
-      event.code === "Space" &&
-      !state.isSettingsOpen &&
-      !state.trackPendingDeletion &&
-      session.account &&
-      spaceTogglesPlayback(event.target)
-    ) {
-      event.preventDefault();
-      if (!event.repeat) playback.togglePlayPause();
-    }
-  }
+    },
+    back: () => void router.back(),
+    forward: () => void router.forward(),
+    togglePlayPause: () => playback.togglePlayPause(),
+    next: () => playback.next(),
+    previous: () => playback.previous(),
+    changeVolume: (delta) =>
+      settings.set((s) => ({ volume: Math.round(Math.min(1, Math.max(0, s.volume + delta)) * 100) / 100 })),
+    likeCurrent: () => {
+      const track = playback.state.get().currentTrack;
+      if (track) void actions.toggleStar(track);
+    },
+  };
+
+  const toggleMute = (): void => {
+    const { volume } = settings.get();
+    if (volume > 0) lastVolume = volume;
+    settings.set({ volume: volume > 0 ? 0 : lastVolume });
+  };
+
+  const onKeyDown = (event: KeyboardEvent): void => handleShortcut(event, shortcuts);
 
   /** Mouse buttons 4 and 5 are `button` 3 and 4. The webview must not act on them itself. */
   function onMouseButton(event: MouseEvent): void {
@@ -450,6 +514,15 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
     outputs.start();
     stops.push(() => outputs.stop());
     stops.push(miniBridge.start());
+    stops.push(
+      watchLikedOffline({
+        settings,
+        connectivity,
+        library,
+        downloads,
+        accountKey: () => (session.account && !session.account.isDemo ? session.key : null),
+      })
+    );
 
     void (async () => {
       const before = session.account;
@@ -511,6 +584,8 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
     playMix,
     playMoodMix,
     playSpeedDial,
+    playRelease,
+    toggleMute,
     artworkUrlFor,
     updateSettings: (patch: Partial<Settings>): void => settings.set(patch),
   };

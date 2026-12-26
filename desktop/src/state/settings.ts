@@ -14,7 +14,7 @@ export const ALL_OPTIONAL_MOODS = [
 
 export interface Settings {
   crossfadeDuration: number;
-  autoSaveOnLike: boolean;
+  saveOnLike: boolean;
   preferredRadioMode: RadioMode;
   enabledMoods: string[];
   closeToTray: boolean;
@@ -30,11 +30,14 @@ export interface Settings {
   /** Shown on other devices in "Continue from". */
   deviceName: string;
   checkForUpdates: boolean;
+  /** Liked library songs download by themselves, within `cacheLimitMb`. */
+  keepLikedOffline: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   crossfadeDuration: 4,
-  autoSaveOnLike: true,
+  // Up to 0.5.1 this was "autoSaveOnLike" and on by default. The new name leaves that behind.
+  saveOnLike: false,
   preferredRadioMode: "balanced",
   enabledMoods: ["Chill", "Energize", "Discover"],
   closeToTray: true,
@@ -45,6 +48,7 @@ export const DEFAULT_SETTINGS: Settings = {
   cacheLimitMb: 4096,
   deviceName: "Windows PC",
   checkForUpdates: true,
+  keepLikedOffline: false,
 };
 
 export function createSettingsStore(): Store<Settings> {

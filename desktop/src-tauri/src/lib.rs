@@ -97,7 +97,7 @@ fn open_mini_player_impl(app: &tauri::AppHandle) -> Result<(), String> {
         .always_on_top(pinned)
         .shadow(true)
         .visible(false)
-        .background_color(Color(14, 14, 22, 255));
+        .background_color(Color(11, 10, 16, 255));
 
         #[cfg(target_os = "windows")]
         {

@@ -1,13 +1,17 @@
 import { createStore } from "../lib/store";
-import type { AlbumCard, MixCard, PlaylistSummary } from "../types/cadence";
+import type { AlbumCard, MixCard, PlaylistSummary, Release } from "../types/cadence";
 
 export type AppRoute =
   | { view: "home" }
-  | { view: "mixes" }
+  | { view: "discover" }
   | { view: "library" }
   | { view: "search" }
+  | { view: "stats" }
+  | { view: "settings" }
   | { view: "mix"; mix: MixCard }
   | { view: "album"; album: AlbumCard }
+  | { view: "release"; release: Release }
+  | { view: "artist"; name: string }
   | { view: "playlist"; playlist: PlaylistSummary };
 
 export interface HistoryEntry {
@@ -30,6 +34,8 @@ const LIMIT = 50;
 function routeId(route: AppRoute): string {
   if (route.view === "mix") return `mix:${route.mix.id}`;
   if (route.view === "album") return `album:${route.album.id}`;
+  if (route.view === "release") return `release:${route.release.id}`;
+  if (route.view === "artist") return `artist:${route.name.toLowerCase()}`;
   if (route.view === "playlist") return `playlist:${route.playlist.id}`;
   return route.view;
 }
@@ -55,16 +61,18 @@ export class Router {
     this.store.set(this.snapshot());
   }
 
-  navigate = (route: AppRoute, options: { replace?: boolean } = {}): void => {
+  /** `state` presets the page: the library tab to show, for example. */
+  navigate = (route: AppRoute, options: { replace?: boolean; state?: Record<string, unknown> } = {}): void => {
     const current = this.entries[this.index];
+    const preset = options.state ?? {};
     if (options.replace || routeId(route) === routeId(current.route)) {
       const same = routeId(route) === routeId(current.route);
       this.entries[this.index] = same
-        ? { ...current, route }
-        : { key: this.nextKey++, route, state: {}, scrollTop: 0 };
+        ? { ...current, route, state: { ...current.state, ...preset } }
+        : { key: this.nextKey++, route, state: preset, scrollTop: 0 };
     } else {
       this.entries = this.entries.slice(0, this.index + 1);
-      this.entries.push({ key: this.nextKey++, route, state: {}, scrollTop: 0 });
+      this.entries.push({ key: this.nextKey++, route, state: preset, scrollTop: 0 });
       if (this.entries.length > LIMIT) this.entries.shift();
       this.index = this.entries.length - 1;
     }

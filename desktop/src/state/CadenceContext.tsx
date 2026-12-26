@@ -19,9 +19,11 @@ import type { ServerFeature, Track } from "../types/cadence";
 import { createCadenceApp, type CadenceApp } from "./app";
 import { visibleMoods as toVisibleMoods } from "./settings";
 import { sortAlbums, sortArtists, sortSongs } from "./sort";
+import type { UiController, UiState } from "./ui";
 
 export type { AppRoute } from "./router";
 export type { Settings } from "./settings";
+export type { DialogRequest, PanelTab } from "./ui";
 export { ALL_OPTIONAL_MOODS } from "./settings";
 
 const AppContext = createContext<CadenceApp | null>(null);
@@ -58,18 +60,14 @@ export function useSettings() {
   return { settings, visibleMoods: moods, updateSettings: app.updateSettings };
 }
 
-export function useUi() {
-  const app = useApp();
-  const state = useStore(app.ui.store);
-  return {
-    ...state,
-    showToast: app.ui.showToast,
-    setIsDrawerOpen: app.ui.setDrawerOpen,
-    setIsSettingsOpen: app.ui.setSettingsOpen,
-    requestDeleteFromNavidrome: app.ui.requestDelete,
-    cancelDeleteFromNavidrome: app.ui.cancelDelete,
-    triggerSearchFocus: app.ui.triggerSearchFocus,
-  };
+/** One part of the window state, so a component only re-renders for what it shows. */
+export function useUiState<T>(select: (state: UiState) => T): T {
+  return useStoreSelector(useApp().ui.store, select);
+}
+
+/** The window controls themselves, without subscribing to anything. */
+export function useUiActions(): UiController {
+  return useApp().ui;
 }
 
 /** Stored artwork reference to a URL the current sign-in can load. */
@@ -90,6 +88,10 @@ export function useUpdateNotice() {
   const app = useApp();
   const { notice } = useStore(app.updates);
   return { notice, open: openReleasePage };
+}
+
+export function useToggleMute() {
+  return useApp().toggleMute;
 }
 
 export function useMiniPlayer() {
@@ -250,6 +252,19 @@ export function useIsCurrentTrack(trackId: string): boolean {
   return useStoreSelector(useApp().playback.state, (s) => s.currentTrack?.id === trackId);
 }
 
+export function useIsPlaying(): boolean {
+  return useStoreSelector(useApp().playback.state, (s) => s.isPlaying);
+}
+
+/** Like and save state of one song; a row only re-renders when its own changes. */
+export function useTrackFlags(track: Track) {
+  const store = useApp().actions.store;
+  const starred = useStoreSelector(store, (s) => s.starredOverrides[track.id] ?? track.is_starred);
+  const inLibrary = useStoreSelector(store, (s) => track.in_library || Boolean(s.savedMap[track.id]));
+  const saving = useStoreSelector(store, (s) => s.savingTrackIds.has(track.id));
+  return { starred, inLibrary, saving };
+}
+
 /** Changes about four times a second. Use it only in the small component that shows the time. */
 export function usePlaybackProgress() {
   return useStore(useApp().playback.progress);
@@ -264,6 +279,7 @@ function playbackActions(app: CadenceApp) {
     playPlaylist: app.playPlaylist,
     playMoodMix: app.playMoodMix,
     playSpeedDial: app.playSpeedDial,
+    playRelease: app.playRelease,
     playArtistRadio: player.startArtistRadio.bind(player),
     playTrackAndStartRadio: player.startRadio.bind(player),
     switchRadioMode: player.setRadioMode.bind(player),
