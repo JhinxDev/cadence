@@ -288,12 +288,19 @@ public final class AudioPlaybackController {
             didRefreshSignIn = false
             needsReload = true
         }
+        // Play during a stall asks for sound now: a fresh connection is the way to get it.
+        if state == .stalled, network.status.isOnline || loadedURL?.isFileURL == true {
+            needsReload = true
+        }
         wantsToPlay = true
         if needsReload {
             startCurrent(at: currentTime)
         } else {
             system?.activate()
-            if deckReady {
+            if state == .stalled {
+                // Offline there is nothing to load from; `networkChanged` does that later.
+                startIfWanted()
+            } else if deckReady {
                 state = .playing
                 startIfWanted()
             } else {
@@ -875,7 +882,9 @@ public final class AudioPlaybackController {
         if let length = deck?.duration, length.isFinite, length > 0 { duration = length }
         guard wantsToPlay else { return }
         if seconds > previous {
-            becamePlaying()
+            // A report from before the network dropped may still be on its way. Only the player
+            // saying that it plays ends the wait.
+            if !isWaitingForNetwork { becamePlaying() }
             emit(tracker.progress(to: seconds, duration: duration, now: scheduler.now))
             consecutiveFailures = 0
             serverRetries = 0
@@ -942,12 +951,12 @@ public final class AudioPlaybackController {
     /// Something outside the app paused the player. An ending or failing item also reports
     /// "paused" first, so wait a moment before believing it.
     private func checkForSystemPause() {
-        guard wantsToPlay, state == .playing else { return }
+        guard wantsToPlay, state == .playing, !isSeeking else { return }
         let serial = loadSerial
         pauseCheck?.cancel()
         pauseCheck = scheduler.after(0.5) { [weak self] in
             guard let self, serial == self.loadSerial, self.wantsToPlay, self.state == .playing,
-                  self.currentTime < self.duration - 1.5 else { return }
+                  !self.isSeeking, self.currentTime < self.duration - 1.5 else { return }
             self.systemPausedAt = self.scheduler.now
             self.pauseNow()
         }
@@ -997,13 +1006,21 @@ public final class AudioPlaybackController {
         guard stallWork == nil else { return }
         let serial = loadSerial
         stallWork = scheduler.after(Self.stallTimeout) { [weak self] in
-            guard let self, serial == self.loadSerial, self.state == .stalled, self.wantsToPlay else { return }
+            guard let self, serial == self.loadSerial else { return }
             self.stallWork = nil
-            // A dead connection can stall forever; a fresh one usually works.
-            guard self.reloadedAt == nil else { return }
-            self.reloadedAt = self.currentTime
+            guard self.state == .stalled, self.wantsToPlay else { return }
+            // A dead connection can stall forever; a fresh one usually works. When that one dies
+            // too, wait longer each time, as with a failing server.
+            let position = self.currentTime
+            let reloadNow = self.reloadedAt == nil
+            self.cancelLoadWork()
             self.releaseDeck()
-            self.startCurrent(at: self.currentTime)
+            if reloadNow {
+                self.reloadedAt = position
+                self.startCurrent(at: position)
+            } else {
+                self.retryLater("Your music server isn't answering.", position: position)
+            }
         }
     }
 

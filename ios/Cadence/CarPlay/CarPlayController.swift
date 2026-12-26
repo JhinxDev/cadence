@@ -432,10 +432,14 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
 
     /// Pushes, replacing the top screen when the car is already as deep as it goes.
     private func show(_ template: CPTemplate) {
-        if interface.templates.count >= Self.maxDepth {
-            interface.popTemplate(animated: false) { _, _ in }
+        guard interface.templates.count >= Self.maxDepth else {
+            interface.pushTemplate(template, animated: true) { _, _ in }
+            return
         }
-        interface.pushTemplate(template, animated: true) { _, _ in }
+        // Pushing before the pop has finished would still be one screen too many.
+        interface.popTemplate(animated: false) { [weak self] _, _ in
+            Task { @MainActor in self?.interface.pushTemplate(template, animated: true) { _, _ in } }
+        }
     }
 
     private func showNowPlaying() {

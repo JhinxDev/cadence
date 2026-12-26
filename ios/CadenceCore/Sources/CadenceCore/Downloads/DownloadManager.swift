@@ -198,9 +198,22 @@ public final class DownloadManager: OfflineLibrary {
             return
         }
         var allMoved = true
+        let present = (try? manager.contentsOfDirectory(atPath: directory.path)) ?? []
         for (id, record) in records where tracks[id] == nil {
             let old = legacy.appendingPathComponent(record.filename)
-            guard manager.fileExists(atPath: old.path) else { continue }
+            guard manager.fileExists(atPath: old.path) else {
+                // Moved by a run that ended before it could write the new list.
+                let stem = "\(MD5.hex(id))."
+                if let filename = present.first(where: { $0.hasPrefix(stem) && !$0.hasSuffix(".art") }) {
+                    tracks[id] = DownloadedTrack(
+                        track: record.track, filename: filename,
+                        bytes: Self.inspect(directory.appendingPathComponent(filename)).size,
+                        savedAt: record.savedAt, origin: .requested
+                    )
+                    items.removeAll { $0.id == id }
+                }
+                continue
+            }
             let (header, size) = Self.inspect(old)
             // Earlier versions could store a server error as audio. Those songs are fetched again.
             guard AudioFileCheck.problem(

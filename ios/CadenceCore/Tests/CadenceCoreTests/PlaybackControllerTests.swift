@@ -236,13 +236,65 @@ final class PlaybackControllerTests: XCTestCase {
         rig.scheduler.advance(by: 20)
         XCTAssertFalse(rig.decks.live === first, "Reloaded again")
 
-        // One that dies again at once is left to the player.
+        // One that dies again at once is tried again after a pause, like a failing server.
         rig.start(duration: 200)
         rig.listen(from: 50, to: 52)
         let third = rig.decks.live
         third.emit(.stalled)
         rig.scheduler.advance(by: 20)
-        XCTAssertTrue(rig.decks.live === third)
+        XCTAssertTrue(third.isInvalidated)
+        XCTAssertEqual(rig.player.state, .stalled)
+        XCTAssertTrue(rig.player.wantsToPlay)
+        XCTAssertEqual(rig.system.openBackgroundWork, 1)
+        rig.scheduler.advance(by: 3)
+        XCTAssertEqual(rig.player.state, .loading)
+        rig.start(duration: 200)
+        XCTAssertEqual(rig.decks.live.seeks.last, 52)
+    }
+
+    func testPlayDuringAStallLoadsAfreshAndKeepsTheRescue() {
+        let rig = Rig()
+        rig.player.play(tracks: Samples.tracks("a"))
+        rig.start(duration: 200)
+        rig.listen(to: 30)
+        rig.decks.live.emit(.stalled)
+        // The lock screen shows Play while stalled.
+        rig.player.resume()
+        XCTAssertEqual(rig.player.state, .loading)
+
+        rig.start(duration: 200)
+        rig.listen(from: 30, to: 45)
+        rig.decks.live.emit(.stalled)
+        rig.scheduler.advance(by: 20)
+        XCTAssertEqual(rig.player.state, .loading, "A later stall is still rescued")
+
+        rig.start(duration: 200)
+        rig.listen(from: 45, to: 60)
+        rig.network.update(.offline)
+        rig.decks.live.emit(.stalled)
+        let waiting = rig.decks.live
+        rig.player.resume()
+        XCTAssertEqual(rig.player.state, .stalled)
+        XCTAssertTrue(rig.player.isWaitingForNetwork)
+        XCTAssertFalse(waiting.isInvalidated)
+    }
+
+    func testALateTimeReportDoesNotEndTheWaitForTheNetwork() {
+        let rig = Rig()
+        rig.player.play(tracks: Samples.tracks("a"))
+        rig.start(duration: 200)
+        rig.listen(to: 30)
+        rig.network.update(.offline)
+        rig.decks.live.emit(.stalled)
+        rig.decks.live.time(30.4)
+        XCTAssertEqual(rig.player.state, .stalled)
+        XCTAssertTrue(rig.player.isWaitingForNetwork)
+        XCTAssertEqual(rig.system.openBackgroundWork, 1)
+
+        // The player itself carrying on from what it had does end it.
+        rig.decks.live.emit(.playing)
+        XCTAssertEqual(rig.player.state, .playing)
+        XCTAssertFalse(rig.player.isWaitingForNetwork)
     }
 
     func testRepeatOneIsNotPausedByTheEndOfTheSong() {
@@ -255,6 +307,17 @@ final class PlaybackControllerTests: XCTestCase {
         rig.decks.live.emit(.ended)
         rig.scheduler.advance(by: 1)
         XCTAssertTrue(rig.player.isPlaying)
+
+        // "Paused" arriving after the end, with the jump back still under way.
+        rig.listen(to: 20)
+        let deck = rig.decks.live
+        deck.holdsSeeks = true
+        deck.emit(.ended)
+        deck.emit(.paused)
+        rig.scheduler.advance(by: 1)
+        XCTAssertTrue(rig.player.isPlaying)
+        deck.finishSeeks()
+        XCTAssertTrue(deck.isPlaying)
     }
 
     func testThePreparedSongIsUsedWhenEveryStreamAddressDiffers() {

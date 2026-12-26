@@ -326,6 +326,29 @@ final class DownloadManagerTests: XCTestCase {
         XCTAssertEqual(Array(setup.manager.tracks.keys), ["good"])
     }
 
+    func testATakeOverCutShortIsFinishedByTheNextStart() throws {
+        let legacy = Samples.directory()
+        let directory = Samples.directory()
+        let manager = FileManager.default
+        try manager.createDirectory(at: legacy, withIntermediateDirectories: true)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        // The file was moved, but the app was killed before the new list was written.
+        try Audio.mp3().write(to: directory.appendingPathComponent("\(MD5.hex("a")).mp3"))
+        struct Old: Encodable {
+            let track: Track
+            let filename: String
+            let bytes: Int64
+            let savedAt: Date
+        }
+        let old = ["a": Old(track: song("a"), filename: "a.m4a", bytes: 8_000, savedAt: Date())]
+        try JSONEncoder().encode(old).write(to: legacy.appendingPathComponent("manifest.json"))
+
+        let setup = setUpDownloads(directory: directory, legacy: legacy)
+        XCTAssertTrue(setup.manager.isDownloaded("a"))
+        XCTAssertEqual(setup.manager.totalBytes, 8_000)
+        XCTAssertFalse(manager.fileExists(atPath: legacy.path))
+    }
+
     func testAnUnreadableOldListKeepsTheOldFiles() throws {
         let legacy = Samples.directory()
         try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
