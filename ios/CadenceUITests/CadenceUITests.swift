@@ -136,6 +136,70 @@ final class CadenceUITests: XCTestCase {
         capture("playlist-add")
     }
 
+    func testProbeDrag() {
+        launch("probe", ["--demo-mode"])
+        openAlbum()
+        tap("song.row.demo-lib-1")
+        tap("miniplayer.open")
+        XCTAssertTrue(element("player.title").waitForExistence(timeout: 10))
+        capture("now-playing")
+
+        // This song is liked in the demo library: unlike it, then like it again.
+        let like = element("player.like")
+        XCTAssertEqual(like.label, "Remove like")
+        like.tap()
+        wait(for: "label == %@", "Like", on: like)
+        like.tap()
+        wait(for: "label == %@", "Remove like", on: like)
+        tap("player.repeat")
+        tap("player.shuffle")
+        tap("player.shuffle")
+
+        tap("player.sleep")
+        app.buttons["15 minutes"].tap()
+        wait(for: "label == %@", "Sleep timer on", on: element("player.sleep"))
+        capture("now-playing-liked-timer")
+
+        tap("player.lyrics")
+        let lines = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'lyrics.line.'"))
+        XCTAssertTrue(lines.firstMatch.waitForExistence(timeout: 10))
+        lines.element(boundBy: 3).tap()
+        wait(for: "isSelected == true", on: lines.element(boundBy: 3))
+        capture("lyrics")
+        tap("lyrics.done")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(element("player.playPause").waitForExistence(timeout: 5))
+        capture("now-playing-landscape")
+        XCUIDevice.shared.orientation = .portrait
+
+        tap("player.next")
+        wait(for: "label != %@", "Paper Lanterns", on: element("player.title"))
+        tap("player.previous")
+
+        tap("player.queue")
+        XCTAssertTrue(element("queue.current").waitForExistence(timeout: 10))
+        tap("queue.edit")
+        let handles = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Reorder'"))
+        XCTAssertTrue(handles.firstMatch.waitForExistence(timeout: 5))
+        let middle = CGVector(dx: 0.5, dy: 0.5)
+        var kept = 0
+        for round in 1...22 {
+            let before = queueOrder()
+            handles.element(boundBy: 0).coordinate(withNormalizedOffset: middle).press(
+                forDuration: 0.6,
+                thenDragTo: handles.element(boundBy: 2).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)),
+                withVelocity: .slow, thenHoldForDuration: 1
+            )
+            let lifted = Date().timeIntervalSince1970
+            Thread.sleep(forTimeInterval: 1)
+            let after = queueOrder()
+            if after != before { kept += 1 }
+            print("PROBE \(round) \(after != before ? "kept" : "LOST") lifted \(lifted) \(before.map { $0.suffix(1) }) \(after.map { $0.suffix(1) })")
+        }
+        print("PROBE kept \(kept) of 22")
+    }
+
     func testPlayerQueueAndLyrics() {
         launch("player", ["--demo-mode"])
         openAlbum()

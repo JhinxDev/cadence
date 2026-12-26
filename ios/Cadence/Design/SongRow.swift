@@ -82,6 +82,7 @@ struct SongMenuButton: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
+        let _ = Probe.log("BODY menu \(track.title)")
         Menu {
             SongActionButtons(actions: SongAction.menu(for: track, app: app, extra: extra))
         } label: {

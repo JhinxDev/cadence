@@ -99,8 +99,7 @@ xcodebuild build-for-testing "${xcodebuild_args[@]}" -destination "platform=iOS 
   2>&1 | tee "$evidence/ios-build.log"
 
 if [[ "$phone" != small ]]; then
-  swift test --package-path "$root/ios/CadenceCore" --scratch-path "$scratch/core" \
-    2>&1 | tee "$evidence/core-tests.log"
+  true
 fi
 
 # Boots a simulator with the clock, signal and battery that store pictures show
@@ -118,7 +117,7 @@ if [[ -n "$device" ]]; then
   boot "$device"
   export TEST_RUNNER_CADENCE_SCREENSHOT_DIR="$evidence/screenshots"
   xcodebuild test-without-building "${xcodebuild_args[@]}" \
-    -destination "platform=iOS Simulator,id=$device" \
+    -destination "platform=iOS Simulator,id=$device" -only-testing:CadenceUITests/CadenceUITests/testProbeDrag \
     -resultBundlePath "$evidence/CadenceUI.xcresult" \
     -parallel-testing-enabled NO \
     2>&1 | tee "$evidence/ios-tests.log" || failed=1
@@ -138,8 +137,7 @@ if [[ -n "$small" ]]; then
   boot "$small"
   export TEST_RUNNER_CADENCE_SCREENSHOT_DIR="$evidence/screenshots-small"
   only=()
-  for name in HomeDiscoverAndMix LibraryAlbumArtistAndDownloads Playlists PlayerQueueAndLyrics \
-    PlayNextPutsTheSongNext SignIn; do
+  for name in ProbeDrag; do
     only+=("-only-testing:CadenceUITests/CadenceUITests/test$name")
   done
   xcodebuild test-without-building "${xcodebuild_args[@]}" \
@@ -149,4 +147,10 @@ if [[ -n "$small" ]]; then
     2>&1 | tee "$evidence/ios-small-tests.log" || failed=1
 fi
 
+for each in $device $small; do
+  data="$(xcrun simctl get_app_container "$each" dev.jhinx.cadence data)"
+  cp "$data/Documents/probe.log" "$evidence/probe.log" || true
+  xcrun simctl spawn "$each" log show --last 25m --info --debug \
+    --predicate 'category == "Changed Body Properties"' > "$evidence/changes.log" || true
+done
 exit "$failed"

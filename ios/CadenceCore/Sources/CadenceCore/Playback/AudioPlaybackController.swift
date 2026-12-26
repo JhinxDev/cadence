@@ -41,7 +41,10 @@ public final class AudioPlaybackController {
     private static let reloadProvenAfter: TimeInterval = 10
     private static let serverRetryDelays: [TimeInterval] = [3, 6, 12, 24, 30, 30, 30, 30]
 
-    public private(set) var queue = QueueEngine()
+    public private(set) var queue = QueueEngine() {
+        didSet { onQueueWritten?() }
+    }
+    @ObservationIgnored public var onQueueWritten: (@MainActor () -> Void)?
     public private(set) var state: PlaybackState = .idle
     public private(set) var currentTime: TimeInterval = 0
     public private(set) var duration: TimeInterval = 0

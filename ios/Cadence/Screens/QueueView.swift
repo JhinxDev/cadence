@@ -7,6 +7,8 @@ struct QueueView: View {
     @State private var editMode = EditMode.inactive
 
     var body: some View {
+        let _ = Probe.log("BODY QueueView")
+        let _ = Self._logChanges()
         let player = app.services.player
         let radio = app.services.radio
         let upNext = player.queue.upNext
@@ -32,7 +34,10 @@ struct QueueView: View {
                     ForEach(upNext) { entry in
                         QueueRow(entry: entry, isCurrent: false)
                     }
-                    .onMove { player.moveUpcoming(from: $0, to: $1) }
+                    .onMove { source, target in
+                        Probe.log("MOVE \(Array(source)) to \(target)")
+                        player.moveUpcoming(from: source, to: target)
+                    }
                     .onDelete { player.removeUpcoming(atOffsets: $0) }
                     if radio.isLoading || radio.isExtending {
                         HStack(spacing: Theme.Space.s) {
@@ -97,6 +102,8 @@ private struct QueueRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let _ = Probe.log("BODY row \(entry.track.title)")
+        let _ = Self._logChanges()
         let track = entry.track
         HStack(spacing: Theme.Space.s) {
             Button {

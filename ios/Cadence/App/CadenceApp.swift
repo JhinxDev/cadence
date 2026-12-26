@@ -30,7 +30,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         // Also runs for background and CarPlay launches, which have no phone screen.
+        Probe.install()
         AppModel.shared.start()
+        AppModel.shared.services.player.onQueueWritten = { Probe.log("QUEUE written") }
         return true
     }
 
