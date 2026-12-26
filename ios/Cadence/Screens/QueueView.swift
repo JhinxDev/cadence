@@ -8,7 +8,7 @@ struct QueueView: View {
 
     var body: some View {
         let _ = Probe.log("BODY QueueView")
-        let _ = Self._logChanges()
+        let _ = { if #available(iOS 17.1, *) { Self._logChanges() } }()
         let player = app.services.player
         let radio = app.services.radio
         let upNext = player.queue.upNext
@@ -103,7 +103,7 @@ private struct QueueRow: View {
 
     var body: some View {
         let _ = Probe.log("BODY row \(entry.track.title)")
-        let _ = Self._logChanges()
+        let _ = { if #available(iOS 17.1, *) { Self._logChanges() } }()
         let track = entry.track
         HStack(spacing: Theme.Space.s) {
             Button {
