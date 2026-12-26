@@ -591,8 +591,8 @@ async def call_tool(
     tool = TOOLS_BY_NAME[name]
     if tool.needs_login and who is None:
         raise ToolError(
-            "Sign in first: send Authorization: Bearer <token>, with a token from "
-            "`cadence login` or the server's CADENCE_MCP_TOKEN."
+            "This needs a valid sign-in. Run `cadence login`, or send Authorization: Bearer "
+            "<token> with a Cadence session or the server's CADENCE_MCP_TOKEN."
         )
     try:
         args = tool.args.model_validate(dict(arguments))

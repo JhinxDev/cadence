@@ -47,6 +47,12 @@ def read_login() -> dict[str, Any]:
     return saved if isinstance(saved, dict) else {}
 
 
+def saved_token(url: str) -> str:
+    """The saved token, but only for the server it belongs to."""
+    saved = read_login()
+    return str(saved.get("token") or "") if saved.get("url") == url.rstrip("/") else ""
+
+
 def write_login(login: dict[str, Any]) -> None:
     path = login_file()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -58,6 +64,11 @@ def write_login(login: dict[str, Any]) -> None:
     fresh.replace(path)
 
 
+async def _try_token(url: str, token: str) -> None:
+    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        await Remote(url, token, client).call("cadence_capabilities", {})
+
+
 def _login(args: argparse.Namespace) -> dict[str, Any]:
     url = (args.url or read_login().get("url") or input("Server address: ")).strip().rstrip("/")
     if not url.startswith(("http://", "https://")):
@@ -66,6 +77,7 @@ def _login(args: argparse.Namespace) -> dict[str, Any]:
         token = sys.stdin.readline().strip()
         if not token:
             raise CliError("No token arrived on standard input.")
+        asyncio.run(_try_token(url, token))
         write_login({"url": url, "token": token})
         return {"status": "signed in", "url": url}
 
@@ -106,14 +118,16 @@ def _logout() -> dict[str, Any]:
 
 class Remote:
     def __init__(self, url: str, token: str, client: httpx.AsyncClient) -> None:
-        self.endpoint = f"{url.rstrip('/')}/mcp"
+        self.url = url.rstrip("/")
+        self.token = token
         self.client = client
-        self.headers = {"Accept": "application/json, text/event-stream"}
-        if token:
-            self.headers["Authorization"] = f"Bearer {token}"
 
     async def send(self, payload: Any) -> Any:
-        resp = await self.client.post(self.endpoint, json=payload, headers=self.headers)
+        headers = {"Accept": "application/json, text/event-stream"}
+        # Read again each time, so a running `cadence mcp` notices a new sign-in
+        if token := self.token or saved_token(self.url):
+            headers["Authorization"] = f"Bearer {token}"
+        resp = await self.client.post(f"{self.url}/mcp", json=payload, headers=headers)
         if resp.status_code in (202, 204):
             return None
         resp.raise_for_status()
@@ -262,14 +276,10 @@ def as_text(data: Any) -> str:
 
 
 def _find_server(args: argparse.Namespace) -> None:
-    """Fill in address and token. A saved token only goes to the server it belongs to."""
     if args.local:
         return
-    saved = read_login()
-    args.url = (args.url or os.environ.get("CADENCE_URL") or saved.get("url") or "").strip()
+    args.url = (args.url or os.environ.get("CADENCE_URL") or read_login().get("url") or "").strip()
     args.token = (args.token or os.environ.get("CADENCE_TOKEN") or "").strip()
-    if not args.token and args.url.rstrip("/") == saved.get("url"):
-        args.token = saved.get("token", "")
     if not args.url:
         args.local = True
 
