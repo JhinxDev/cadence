@@ -1,30 +1,24 @@
-import CryptoKit
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
-public enum SubsonicError: LocalizedError {
-    case invalidURL
-    case serverError(String)
-    case decodingFailed
-
-    public var errorDescription: String? {
-        switch self {
-        case .invalidURL: return "Invalid server URL"
-        case .serverError(let msg): return msg
-        case .decodingFailed: return "Unexpected Subsonic response"
-        }
-    }
-}
-
+/// Client for the OpenSubsonic `/rest/*` routes (Navidrome, or the Cadence server's proxy).
 public final class OpenSubsonicClient: Sendable {
-    private let session: URLSession
+    private let transport: HTTPTransport
+    /// Complete listings that are paged on the device, kept for a few minutes.
+    let listings = Locked(ListingCache())
 
-    public init(session: URLSession = .shared) {
-        self.session = session
+    public init(transport: HTTPTransport) {
+        self.transport = transport
+    }
+
+    public convenience init(session: URLSession = .shared) {
+        self.init(transport: URLSessionTransport(session: session))
     }
 
     public static func makeAuthToken(password: String, salt: String) -> String {
-        let digest = Insecure.MD5.hash(data: Data((password + salt).utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+        MD5.hex(password + salt)
     }
 
     public static func randomSalt(length: Int = 12) -> String {
@@ -40,59 +34,64 @@ public final class OpenSubsonicClient: Sendable {
         extra: [String: String] = [:],
         saltOverride: String? = nil
     ) throws -> URL {
-        let base = CadenceAPIClient.normalizedBaseURL(serverURL)
-        guard !base.isEmpty,
-              var components = URLComponents(string: "\(base)/rest/\(endpoint)"),
-              let host = components.host,
-              !host.isEmpty else {
-            throw SubsonicError.invalidURL
-        }
-        let salt = saltOverride ?? Self.randomSalt()
-        let token = Self.makeAuthToken(password: password, salt: salt)
-        var items = [
+        try RequestBuilder.url(
+            base: CadenceAPIClient.normalizedBaseURL(serverURL),
+            path: "/rest/\(endpoint)",
+            query: authItems(username: username, password: password, salt: saltOverride)
+                + extra.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+        )
+    }
+
+    private func authItems(username: String, password: String, salt: String? = nil) -> [URLQueryItem] {
+        let salt = salt ?? Self.randomSalt()
+        return [
             URLQueryItem(name: "u", value: username),
-            URLQueryItem(name: "t", value: token),
+            URLQueryItem(name: "t", value: Self.makeAuthToken(password: password, salt: salt)),
             URLQueryItem(name: "s", value: salt),
             URLQueryItem(name: "v", value: "1.16.1"),
             URLQueryItem(name: "c", value: "Cadence"),
             URLQueryItem(name: "f", value: "json"),
         ]
-        for (k, v) in extra {
-            items.append(URLQueryItem(name: k, value: v))
+    }
+
+    /// The audio of one library song. A bitrate limit asks the server to convert to MP3, which
+    /// every iPhone plays, and to announce the length so that the player can seek.
+    public func streamURL(account: UserAccount, songId: String, quality: StreamQuality = .original) -> URL? {
+        var extra = ["id": songId]
+        if let kbps = quality.maxBitrate {
+            extra["maxBitRate"] = "\(kbps)"
+            extra["format"] = "mp3"
+            extra["estimateContentLength"] = "true"
         }
-        components.queryItems = items
-        guard let url = components.url else { throw SubsonicError.invalidURL }
-        return url
+        return try? buildURL(
+            serverURL: account.serverURL,
+            endpoint: "stream.view",
+            username: account.username,
+            password: account.password,
+            extra: extra
+        )
     }
 
     public func probeServer(serverURL: String) async -> Bool {
-        let base = CadenceAPIClient.normalizedBaseURL(serverURL)
-        guard !base.isEmpty,
-              let url = URL(string: "\(base)/rest/ping.view?v=1.16.1&c=Cadence&f=json"),
-              let host = url.host,
-              !host.isEmpty else {
+        guard let url = try? RequestBuilder.url(
+            base: CadenceAPIClient.normalizedBaseURL(serverURL),
+            path: "/rest/ping.view",
+            query: ["v": "1.16.1", "c": "Cadence", "f": "json"]
+                .sorted { $0.key < $1.key }
+                .map { URLQueryItem(name: $0.key, value: $0.value) }
+        ) else { return false }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 4
+        guard let (data, response) = try? await transport.send(request), response.statusCode == 200,
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return false
         }
-        do {
-            var req = URLRequest(url: url)
-            req.timeoutInterval = 4
-            let (data, response) = try await session.data(for: req)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                return false
-            }
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  root["subsonic-response"] is [String: Any] else {
-                return false
-            }
-            return true
-        } catch {
-            return false
-        }
+        return root["subsonic-response"] is [String: Any]
     }
 
-    private func coverArtworkURL(account: UserAccount, coverId: String, size: Int = 600) -> String? {
+    func coverArtworkURL(account: UserAccount, coverId: String, size: Int = 600) -> String? {
         if account.bearerToken != nil {
-            return "/api/v1/artwork/\(coverId)?size=\(size)"
+            return "/api/v1/artwork/\(RequestBuilder.pathSegment(coverId))?size=\(size)"
         }
         let cleanSalt = String(coverId.filter(\.isLetter).prefix(6))
         let stableSalt = "cadence\(cleanSalt)"
@@ -106,32 +105,64 @@ public final class OpenSubsonicClient: Sendable {
         ).absoluteString
     }
 
-    private func call(
+    func call(
         account: UserAccount,
         endpoint: String,
         extra: [String: String] = [:]
     ) async throws -> [String: Any] {
-        let url = try buildURL(
-            serverURL: account.serverURL,
+        try await call(
+            account: account,
             endpoint: endpoint,
-            username: account.username,
-            password: account.password,
-            extra: extra
+            items: extra.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
         )
-        let (data, response) = try await session.data(from: url)
-        guard let http = response as? HTTPURLResponse, http.statusCode < 400 else {
-            throw SubsonicError.serverError("Server returned an error for \(endpoint)")
+    }
+
+    /// `asForm` sends the parameters in the body, for calls with long song lists.
+    func call(
+        account: UserAccount,
+        endpoint: String,
+        items: [URLQueryItem],
+        asForm: Bool = false
+    ) async throws -> [String: Any] {
+        let parameters = authItems(username: account.username, password: account.password) + items
+        let url = try RequestBuilder.url(
+            base: CadenceAPIClient.normalizedBaseURL(account.serverURL),
+            path: "/rest/\(endpoint)",
+            query: asForm ? [] : parameters
+        )
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 30
+        if asForm {
+            request.httpMethod = "POST"
+            request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            request.httpBody = Data(RequestBuilder.encodedQuery(parameters).utf8)
+        }
+        let data: Data
+        let response: HTTPURLResponse
+        do {
+            (data, response) = try await transport.send(request)
+        } catch {
+            throw CadenceAPIError.from(error)
+        }
+        guard response.statusCode < 400 else {
+            if response.statusCode == 401 { throw CadenceAPIError.unauthorized }
+            throw CadenceAPIError.server(CadenceAPIClient.failure(status: response.statusCode, data: data))
         }
         guard
-            let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
             let sub = root["subsonic-response"] as? [String: Any]
         else {
-            throw SubsonicError.decodingFailed
+            throw CadenceAPIError.decodingFailed
         }
         if (sub["status"] as? String) != "ok" {
-            let err = sub["error"] as? [String: Any]
-            let msg = (err?["message"] as? String) ?? "OpenSubsonic error"
-            throw SubsonicError.serverError(msg)
+            let error = sub["error"] as? [String: Any]
+            let code = (error?["code"] as? Int) ?? 0
+            if code == 40 || code == 41 { throw CadenceAPIError.unauthorized }
+            throw CadenceAPIError.server(ServerFailure(
+                status: response.statusCode,
+                code: "subsonic_\(code)",
+                message: (error?["message"] as? String) ?? "OpenSubsonic error"
+            ))
         }
         return sub
     }
@@ -166,12 +197,18 @@ public final class OpenSubsonicClient: Sendable {
         return songs.compactMap { parseSong($0, account: account) }
     }
 
-    public func fetchAlbums(account: UserAccount, type: String = "newest", size: Int = 30) async throws -> [AlbumCard] {
-        let sub = try await call(
-            account: account,
-            endpoint: "getAlbumList2.view",
-            extra: ["type": type, "size": "\(size)"]
-        )
+    public func fetchAlbums(
+        account: UserAccount,
+        type: String = "newest",
+        size: Int = 30,
+        offset: Int = 0,
+        extra: [String: String] = [:]
+    ) async throws -> [AlbumCard] {
+        var parameters = extra
+        parameters["type"] = type
+        parameters["size"] = "\(max(1, min(size, 500)))"
+        parameters["offset"] = "\(max(0, offset))"
+        let sub = try await call(account: account, endpoint: "getAlbumList2.view", extra: parameters)
         let albums = parseObjectList((sub["albumList2"] as? [String: Any])?["album"])
         return albums.compactMap { parseAlbum($0, account: account) }
     }
@@ -528,7 +565,7 @@ public final class OpenSubsonicClient: Sendable {
         }
     }
 
-    private func parseObjectList(_ raw: Any?) -> [[String: Any]] {
+    func parseObjectList(_ raw: Any?) -> [[String: Any]] {
         if let list = raw as? [[String: Any]] {
             return list
         }
@@ -538,7 +575,7 @@ public final class OpenSubsonicClient: Sendable {
         return []
     }
 
-    private func parseId(_ raw: Any?) -> String? {
+    func parseId(_ raw: Any?) -> String? {
         if let str = raw as? String, !str.isEmpty {
             return str
         }
@@ -548,7 +585,7 @@ public final class OpenSubsonicClient: Sendable {
         return nil
     }
 
-    private func parseAlbum(_ row: [String: Any], account: UserAccount) -> AlbumCard? {
+    func parseAlbum(_ row: [String: Any], account: UserAccount) -> AlbumCard? {
         guard let id = parseId(row["id"]) else { return nil }
         let coverId = (row["coverArt"] as? String) ?? id
         let artURL = coverArtworkURL(account: account, coverId: coverId, size: 600)
@@ -562,7 +599,7 @@ public final class OpenSubsonicClient: Sendable {
         )
     }
 
-    private func parseArtist(_ row: [String: Any], account: UserAccount) -> ArtistCard? {
+    func parseArtist(_ row: [String: Any], account: UserAccount) -> ArtistCard? {
         guard let id = parseId(row["id"]) else { return nil }
         let coverId = row["coverArt"] as? String
         let artURL = coverId.flatMap { coverArtworkURL(account: account, coverId: $0, size: 400) }
@@ -578,7 +615,7 @@ public final class OpenSubsonicClient: Sendable {
         )
     }
 
-    private static func deduplicateTracks(_ tracks: [Track]) -> [Track] {
+    static func deduplicateTracks(_ tracks: [Track]) -> [Track] {
         var seen: Set<String> = []
         var result: [Track] = []
         for track in tracks where seen.insert(track.id).inserted {
@@ -625,12 +662,13 @@ public final class OpenSubsonicClient: Sendable {
         )
     }
 
-    public func scrobble(account: UserAccount, songId: String, submission: Bool) async {
-        _ = try? await call(
-            account: account,
-            endpoint: "scrobble.view",
-            extra: ["id": songId, "submission": submission ? "true" : "false"]
-        )
+    /// `time` is when the listening happened, for scrobbles sent later.
+    public func scrobble(account: UserAccount, songId: String, submission: Bool, time: Date? = nil) async throws {
+        var extra = ["id": songId, "submission": submission ? "true" : "false"]
+        if let time {
+            extra["time"] = "\(Int64(time.timeIntervalSince1970 * 1000))"
+        }
+        _ = try await call(account: account, endpoint: "scrobble.view", extra: extra)
     }
 
     public func parseSong(_ row: [String: Any], account: UserAccount) -> Track? {
@@ -645,7 +683,7 @@ public final class OpenSubsonicClient: Sendable {
             title: (row["title"] as? String) ?? "Untitled",
             artist: (row["artist"] as? String) ?? "Unknown Artist",
             album: (row["album"] as? String) ?? "",
-            durationSec: (row["duration"] as? Int) ?? 0,
+            durationSec: (row["duration"] as? Int) ?? (row["duration"] as? Double).map { Int($0) } ?? 0,
             artworkURL: artURL,
             source: .library,
             inLibrary: true,
@@ -656,7 +694,11 @@ public final class OpenSubsonicClient: Sendable {
             year: row["year"] as? Int,
             genre: row["genre"] as? String,
             albumId: parseId(row["albumId"]),
-            artistId: parseId(row["artistId"])
+            artistId: parseId(row["artistId"]),
+            playCount: row["playCount"] as? Int,
+            trackNumber: row["track"] as? Int,
+            discNumber: row["discNumber"] as? Int,
+            addedAt: row["created"] as? String
         )
     }
 }

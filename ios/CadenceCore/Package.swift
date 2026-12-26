@@ -1,6 +1,8 @@
 // swift-tools-version: 5.10
 import PackageDescription
 
+let strictConcurrency: [SwiftSetting] = [.enableExperimentalFeature("StrictConcurrency")]
+
 let package = Package(
     name: "CadenceCore",
     platforms: [
@@ -16,12 +18,14 @@ let package = Package(
     targets: [
         .target(
             name: "CadenceCore",
-            path: "Sources/CadenceCore"
+            path: "Sources/CadenceCore",
+            swiftSettings: strictConcurrency
         ),
         .testTarget(
             name: "CadenceCoreTests",
             dependencies: ["CadenceCore"],
-            path: "Tests/CadenceCoreTests"
+            path: "Tests/CadenceCoreTests",
+            swiftSettings: strictConcurrency
         ),
     ]
 )
