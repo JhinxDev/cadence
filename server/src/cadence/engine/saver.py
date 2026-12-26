@@ -133,11 +133,14 @@ def _file_into_library(
     source: Path, track: TrackDTO, music_dir: Path, cover: bytes | None, cover_mime: str
 ) -> Path:
     """Copy the audio into the music folder with its tags. It appears there complete or not."""
-    root = (music_dir / "Cadence").resolve()
-    folder = root / sanitize_segment(track.artist) / sanitize_segment(track.album or track.title)
-    if not folder.resolve().is_relative_to(root):
-        raise PermissionError("Refusing to write outside the Cadence music folder")
-    folder.mkdir(parents=True, exist_ok=True)
+    # One at a time: Windows spells a path differently when it is created during the check
+    with _filing:
+        root = (music_dir / "Cadence").resolve()
+        artist, album = sanitize_segment(track.artist), sanitize_segment(track.album or track.title)
+        folder = root / artist / album
+        if not folder.resolve().is_relative_to(root):
+            raise PermissionError("Refusing to write outside the Cadence music folder")
+        folder.mkdir(parents=True, exist_ok=True)
     for parent in (root, folder.parent, folder):
         with contextlib.suppress(OSError):
             os.chmod(parent, 0o755)
