@@ -30,7 +30,8 @@ struct SignInView: View {
                 .padding(.top, Theme.Space.xxl)
 
                 field("Server address") {
-                    TextField("https://music.example.com", text: $server)
+                    // Verbatim, or the example address is drawn as a link.
+                    TextField("Server address", text: $server, prompt: Text(verbatim: "https://music.example.com"))
                         .keyboardType(.URL)
                         .textContentType(.URL)
                         .focused($focus, equals: .server)

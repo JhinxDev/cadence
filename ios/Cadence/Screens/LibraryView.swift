@@ -57,7 +57,7 @@ struct LibraryView: View {
     private var content: some View {
         let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
         switch app.library.section {
-        case .playlists: PlaylistList(filter: query, order: playlistOrder)
+        case .playlists: PlaylistList(filter: query, order: playlistOrder) { isNaming = true }
         case .albums: AlbumGrid(filter: query)
         case .artists: ArtistList(filter: query)
         case .songs: SongList(filter: query)
@@ -99,6 +99,19 @@ private struct SectionChips: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
+        ScrollViewReader { proxy in
+            chips
+                // The chips that don't fit come into view as their neighbor is chosen.
+                .onChange(of: app.library.section) { _, section in
+                    withAnimation { proxy.scrollTo(section, anchor: .center) }
+                }
+                .onAppear { proxy.scrollTo(app.library.section, anchor: .center) }
+        }
+        // Only behind the chips: reaching further up it would hide the large title.
+        .background(Theme.canvas, ignoresSafeAreaEdges: [])
+    }
+
+    private var chips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Theme.Space.s) {
                 ForEach(LibrarySection.allCases) { section in
@@ -117,12 +130,12 @@ private struct SectionChips: View {
                     .buttonStyle(.pressable)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                     .accessibilityIdentifier("library.\(section.rawValue)")
+                    .id(section)
                 }
             }
             .padding(.horizontal, Theme.Space.l)
             .padding(.vertical, Theme.Space.xs)
         }
-        .background(Theme.canvas)
     }
 }
 
@@ -131,6 +144,7 @@ private struct SectionChips: View {
 private struct PlaylistList: View {
     let filter: String
     let order: PlaylistOrder
+    let create: () -> Void
     @Environment(AppModel.self) private var app
 
     private var playlists: [PlaylistSummary] {
@@ -173,10 +187,15 @@ private struct PlaylistList: View {
                 LoadState(
                     isLoading: !app.library.hasLoadedOverview, problem: app.library.problem,
                     emptyTitle: "No playlists yet",
-                    emptyText: "Make one with the plus button or from any song's menu.",
+                    emptyText: "Make one here or from any song's menu.",
                     symbol: "music.note.list"
                 ) { await app.library.loadPlaylists() }
                 .plainRow()
+                if app.library.hasLoadedOverview && app.library.problem == nil {
+                    Button("New playlist", systemImage: "plus", action: create)
+                        .buttonStyle(.secondaryAction)
+                        .plainRow()
+                }
             }
         }
         .pageList()
@@ -231,6 +250,7 @@ private struct AlbumGrid: View {
                     emptyText: filter.isEmpty ? "Albums in your library appear here." : "Try another name.",
                     symbol: "square.stack"
                 ) { await pager.reload() }
+                .padding(.horizontal, Theme.Space.l)
             } else if pager.isLoading {
                 ProgressView().padding()
             }
@@ -269,7 +289,8 @@ private struct ArtistList: View {
                     NavigationLink(value: Route.artist(name: artist.name, id: artist.id)) {
                         LinkRow(title: artist.name, subtitle: artist.reason, url: artist.artworkURL, round: true)
                     }
-                    .plainRow()
+                    // Room for the letters along the edge.
+                    .plainRow(trailing: showsIndex ? Theme.Space.xxl : Theme.Space.l)
                     .id(artist.id)
                     .accessibilityIdentifier("artist.row.\(artist.name)")
                 }

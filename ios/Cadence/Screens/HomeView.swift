@@ -25,6 +25,7 @@ struct HomeView: View {
                         emptyTitle: "Nothing here yet", emptyText: "Play some music and it shows up here.",
                         symbol: "house"
                     ) { await home.load(replace: true) }
+                    .padding(.horizontal, Theme.Space.l)
                 }
             }
             .padding(.vertical, Theme.Space.s)
@@ -92,27 +93,32 @@ private struct MoodFilter: View {
 /// What another device was playing.
 private struct ContinueRow: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let sync = app.services.stateSync
         if let offer = sync.offer, offer.queue.indices.contains(offer.index) {
             let track = offer.queue[offer.index]
+            let lines = typeSize.isAccessibilitySize ? 3 : 1
             HStack(spacing: Theme.Space.s) {
                 Button {
                     sync.acceptOffer()
                 } label: {
                     HStack(spacing: Theme.Space.m) {
-                        Artwork(track.artworkURL, side: 48, trackId: track.id)
+                        // With large text the words need the width more than the cover does.
+                        if !typeSize.isAccessibilitySize {
+                            Artwork(track.artworkURL, side: 48, trackId: track.id)
+                        }
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Continue from \(offer.deviceName)")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Theme.accentInk)
-                            Text(track.title).font(.body).lineLimit(1)
+                            Text(track.title).font(.body).lineLimit(lines)
                             Text("\(track.artist) · \(Format.time(offer.positionSec))")
                                 .font(.subheadline)
                                 .monospacedDigit()
                                 .foregroundStyle(Theme.inkSecondary)
-                                .lineLimit(1)
+                                .lineLimit(lines)
                         }
                         Spacer(minLength: 0)
                         Image(systemName: "play.circle.fill")
@@ -165,7 +171,7 @@ private struct HomeShelves: View {
             section("Worth saving") {
                 VStack(spacing: Theme.Space.s) {
                     ForEach(Array(saving.enumerated()), id: \.element.id) { index, track in
-                        SongRow(track: track, detail: detail(track), offersSave: true) {
+                        SongRow(track: track, detail: detail(track), detailLines: 2, offersSave: true) {
                             app.actions.play(saving, startAt: index)
                         }
                     }

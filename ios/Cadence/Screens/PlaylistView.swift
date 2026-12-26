@@ -71,7 +71,7 @@ struct PlaylistView: View {
                     ) {
                         app.actions.play(songs, startAt: shownIndex, context: context)
                     }
-                    .plainRow()
+                    .plainRow(trailing: Theme.Space.s)
                 }
             }
         }

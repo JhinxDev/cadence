@@ -172,7 +172,7 @@ private struct SearchSections: View {
                 ArtistResult(artist: top, subtitle: "Artist")
             } else if let song = songs.first {
                 SongRow(track: song) { play(songs, at: 0) }
-                    .plainRow()
+                    .plainRow(trailing: Theme.Space.s)
             } else if let album = results.libraryAlbums.first {
                 AlbumResult(album: album)
             } else if let artist = results.artists.first {
@@ -191,7 +191,7 @@ private struct SearchSections: View {
             SearchHeader(title: "Songs", more: songs.count > 6 ? .searchResults(.songs) : nil)
             ForEach(Array(songs.prefix(6).enumerated()), id: \.offset) { index, song in
                 SongRow(track: song) { play(songs, at: index) }
-                    .plainRow()
+                    .plainRow(trailing: Theme.Space.s)
             }
         }
     }

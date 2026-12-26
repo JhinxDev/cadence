@@ -126,6 +126,7 @@ struct SongRow: View {
     var number: Int?
     /// Replaces the artist line.
     var detail: String?
+    var detailLines = 1
     var extra: [SongAction] = []
     /// Shows a one-tap Save button.
     var offersSave = false
@@ -140,6 +141,7 @@ struct SongRow: View {
         let isDownloaded = app.services.downloads.isDownloaded(track.id)
         let actions = SongAction.menu(for: track, app: app, extra: extra)
         let lines = typeSize.isAccessibilitySize ? 3 : 1
+        let line = detail ?? track.artist
 
         HStack(spacing: Theme.Space.s) {
             Button(action: play) {
@@ -150,17 +152,21 @@ struct SongRow: View {
                             .font(.body)
                             .foregroundStyle(isCurrent ? Theme.accentInk : Theme.ink)
                             .lineLimit(lines)
-                        HStack(spacing: Theme.Space.s) {
-                            if isNew { NewTag() }
-                            if isDownloaded {
-                                Image(systemName: "arrow.down.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(Theme.success)
+                        if isNew || isDownloaded || !line.isEmpty {
+                            HStack(spacing: Theme.Space.s) {
+                                if isNew { NewTag() }
+                                if isDownloaded {
+                                    Image(systemName: "arrow.down.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.success)
+                                }
+                                if !line.isEmpty {
+                                    Text(line)
+                                        .font(.subheadline)
+                                        .foregroundStyle(Theme.inkSecondary)
+                                        .lineLimit(max(lines, detailLines))
+                                }
                             }
-                            Text(detail ?? track.artist)
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.inkSecondary)
-                                .lineLimit(lines)
                         }
                     }
                     Spacer(minLength: 0)
@@ -259,28 +265,35 @@ struct SongRows: View {
     let tracks: [Track]
     var context: PlaybackContext = .tracks
     var numbered = false
+    /// On an album page the album's artist is not repeated under each song.
+    var albumArtist: String?
     var onShow: (@MainActor (Track) async -> Void)?
     @Environment(AppModel.self) private var app
 
     var body: some View {
         let shown = app.actions.shown(tracks)
         ForEach(Array(shown.enumerated()), id: \.offset) { index, track in
-            SongRow(track: track, number: numbered ? (track.trackNumber ?? index + 1) : nil) {
+            let isAlbumArtist = albumArtist.map { $0.caseInsensitiveCompare(track.artist) == .orderedSame } ?? false
+            SongRow(
+                track: track,
+                number: numbered ? (track.trackNumber ?? index + 1) : nil,
+                detail: isAlbumArtist ? "" : nil
+            ) {
                 app.actions.play(shown, startAt: index, context: context)
             }
             .task { await onShow?(track) }
-            .plainRow()
+            .plainRow(trailing: Theme.Space.s)
         }
     }
 }
 
 extension View {
-    /// A list row on the page itself.
-    func plainRow() -> some View {
+    /// A list row on the page itself. Only a row that ends in a menu button sits closer to the edge.
+    func plainRow(trailing: CGFloat = Theme.Space.l) -> some View {
         listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(
-                top: Theme.Space.xs, leading: Theme.Space.l, bottom: Theme.Space.xs, trailing: Theme.Space.s
+                top: Theme.Space.xs, leading: Theme.Space.l, bottom: Theme.Space.xs, trailing: trailing
             ))
     }
 

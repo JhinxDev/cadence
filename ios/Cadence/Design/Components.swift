@@ -6,6 +6,7 @@ struct SectionTitle: View {
     let title: String
     var note: String?
     var more: Route?
+    @Environment(AppModel.self) private var app
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
@@ -21,8 +22,11 @@ struct SectionTitle: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // A button, not a link: in a list a link would add its own arrow and take the whole row.
             if let more {
-                NavigationLink(value: more) {
+                Button {
+                    app.router.open(more)
+                } label: {
                     Text("See all")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.accentInk)
@@ -76,9 +80,7 @@ struct LoadState: View {
     var body: some View {
         Group {
             if isLoading {
-                ProgressView()
-                    .controlSize(.large)
-                    .accessibilityLabel("Loading")
+                PlaceholderRows()
             } else if let problem {
                 ContentUnavailableView {
                     Label("Couldn't load", systemImage: "exclamationmark.circle")
@@ -165,13 +167,14 @@ extension PlayButtons where Extra == EmptyView {
     }
 }
 
-/// Download state of a whole album, playlist or mix.
+/// Download state of a whole album, playlist or mix, as an icon next to Play and Shuffle.
 struct DownloadButton: View {
     let tracks: [Track]
     let groupId: String
     let title: String
     let kind: DownloadGroupKind
     @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let downloads = app.services.downloads
@@ -196,21 +199,72 @@ struct DownloadButton: View {
                     app.actions.download(wanted, groupId: groupId, title: title, kind: kind)
                 }
             } label: {
-                if done == wanted.count {
-                    Label("Downloaded", systemImage: "checkmark.circle.fill")
-                } else if running {
-                    Label("\(done) of \(wanted.count)", systemImage: "xmark.circle")
-                        .monospacedDigit()
-                } else {
-                    Label("Download", systemImage: "arrow.down.circle")
-                }
+                icon(done: done, total: wanted.count, running: running)
+                    .frame(
+                        minWidth: 44, maxWidth: typeSize.isAccessibilitySize ? .infinity : 44, minHeight: 44
+                    )
+                    .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: Theme.Radius.card))
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.secondaryAction)
+            .buttonStyle(.pressable)
             .accessibilityLabel(
                 done == wanted.count ? "Downloaded" : running ? "Cancel download" : "Download"
             )
+            .accessibilityValue(running ? "\(done) of \(wanted.count)" : "")
             .accessibilityIdentifier("list.download")
         }
+    }
+
+    /// An arrow to fetch it, a ring with a stop square while it runs, a tick when it is there.
+    @ViewBuilder
+    private func icon(done: Int, total: Int, running: Bool) -> some View {
+        if done == total {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.title3)
+                .foregroundStyle(Theme.success)
+        } else if running {
+            ZStack {
+                Circle().stroke(Theme.ink.opacity(0.2), lineWidth: 2)
+                Circle()
+                    .trim(from: 0, to: CGFloat(done) / CGFloat(total))
+                    .stroke(Theme.accentInk, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Image(systemName: "stop.fill")
+                    .font(.caption)
+                    .foregroundStyle(Theme.ink)
+            }
+            .frame(width: 22, height: 22)
+        } else {
+            Image(systemName: "arrow.down.circle")
+                .font(.title3)
+                .foregroundStyle(Theme.ink)
+        }
+    }
+}
+
+/// Still rows in the shape of the ones on the way.
+private struct PlaceholderRows: View {
+    var body: some View {
+        VStack(spacing: Theme.Space.s) {
+            ForEach(0..<6, id: \.self) { row in
+                HStack(spacing: Theme.Space.m) {
+                    RoundedRectangle(cornerRadius: Theme.Radius.row)
+                        .fill(Theme.surfaceRaised)
+                        .frame(width: 48, height: 48)
+                    VStack(alignment: .leading, spacing: Theme.Space.s) {
+                        bar(width: row.isMultiple(of: 2) ? 180 : 130, height: 12)
+                        bar(width: 90, height: 10)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Loading")
+    }
+
+    private func bar(width: CGFloat, height: CGFloat) -> some View {
+        Capsule().fill(Theme.surfaceRaised).frame(width: width, height: height)
     }
 }
 
@@ -248,7 +302,8 @@ struct ArtistTile: View {
     var body: some View {
         NavigationLink(value: Route.artist(name: artist.name, id: artist.inLibrary ? artist.id : nil)) {
             TileLabel(
-                title: artist.name, subtitle: artist.reason, url: artist.artworkURL, width: width, round: true
+                title: artist.name, subtitle: artist.reason, url: artist.artworkURL, width: width, round: true,
+                subtitleLines: 2
             )
         }
         .buttonStyle(.pressable)
@@ -262,20 +317,23 @@ struct MixTile: View {
 
     var body: some View {
         NavigationLink(value: Route.mix(id: mix.id, title: mix.title)) {
-            TileLabel(title: mix.title, subtitle: mix.subtitle, url: mix.artworkURLs.first, width: width)
+            TileLabel(
+                title: mix.title, subtitle: mix.subtitle, url: mix.artworkURLs.first, width: width, subtitleLines: 2
+            )
         }
         .buttonStyle(.pressable)
         .accessibilityIdentifier("mix.tile.\(mix.id)")
     }
 }
 
-/// Cover above a title and one line. A nil width fills the column.
+/// Cover above a title and a short line. A nil width fills the column.
 struct TileLabel: View {
     let title: String
     let subtitle: String
     let url: String?
     var width: CGFloat?
     var round = false
+    var subtitleLines = 1
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -292,7 +350,8 @@ struct TileLabel: View {
             Text(subtitle)
                 .font(.caption)
                 .foregroundStyle(Theme.inkSecondary)
-                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                // Room is kept so that every tile of a row is as tall as the next.
+                .lineLimit(typeSize.isAccessibilitySize ? 3 : subtitleLines, reservesSpace: subtitleLines > 1)
         }
         .multilineTextAlignment(round ? .center : .leading)
         .frame(width: width, alignment: round ? .center : .leading)
@@ -326,6 +385,7 @@ struct LinkRow: View {
     let url: String?
     var round = false
     var symbol: String?
+    var subtitleLines = 1
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -349,7 +409,7 @@ struct LinkRow: View {
                     Text(subtitle)
                         .font(.subheadline)
                         .foregroundStyle(Theme.inkSecondary)
-                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : subtitleLines)
                 }
             }
         }

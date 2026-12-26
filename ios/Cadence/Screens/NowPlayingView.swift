@@ -46,7 +46,7 @@ struct NowPlayingView: View {
     private func layout(_ track: Track) -> some View {
         if verticalSize == .compact {
             VStack(spacing: Theme.Space.s) {
-                topBar(track)
+                topBar
                 HStack(spacing: Theme.Space.xl) {
                     SwipeableCover(track: track)
                     ScrollView {
@@ -57,7 +57,7 @@ struct NowPlayingView: View {
             }
         } else if typeSize.isAccessibilitySize {
             VStack(spacing: Theme.Space.s) {
-                topBar(track)
+                topBar
                 ScrollView {
                     VStack(spacing: Theme.Space.l) {
                         SwipeableCover(track: track)
@@ -68,7 +68,7 @@ struct NowPlayingView: View {
             }
         } else {
             VStack(spacing: Theme.Space.l) {
-                topBar(track)
+                topBar
                 SwipeableCover(track: track)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 controls(track)
@@ -76,7 +76,7 @@ struct NowPlayingView: View {
         }
     }
 
-    private func topBar(_ track: Track) -> some View {
+    private var topBar: some View {
         HStack {
             Button {
                 dismiss()
@@ -93,8 +93,8 @@ struct NowPlayingView: View {
                 .foregroundStyle(Theme.inkSecondary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
-            SongMenuButton(track: track)
-                .accessibilityIdentifier("player.more")
+            // Keeps the title centered.
+            Color.clear.frame(width: 44, height: 44)
         }
         .padding(.top, Theme.Space.s)
     }
@@ -130,6 +130,8 @@ struct NowPlayingView: View {
                 .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 likeButton(track)
+                SongMenuButton(track: track)
+                    .accessibilityIdentifier("player.more")
             }
             PlayerStatus()
             Scrubber()
@@ -158,7 +160,7 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.pressable)
             .padding(.vertical, Theme.Space.xs)
-            .floatingSurface(Capsule())
+            .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.large))
         }
     }
 
@@ -242,33 +244,25 @@ private struct PlayerStatus: View {
 private struct Scrubber: View {
     @Environment(AppModel.self) private var app
     @State private var dragged: TimeInterval?
-    @State private var isDragging = false
 
     var body: some View {
         let player = app.services.player
         let duration = max(player.duration, 1)
         let position = min(max(dragged ?? player.currentTime, 0), duration)
-        VStack(spacing: 0) {
-            Slider(
-                value: Binding(
-                    get: { position },
-                    set: { value in
-                        // VoiceOver changes the value without a drag.
-                        if isDragging { dragged = value } else { player.seek(to: value) }
-                    }
-                ),
-                in: 0...duration
-            ) { editing in
-                isDragging = editing
-                if !editing, let target = dragged {
-                    player.seek(to: target)
-                    dragged = nil
-                }
+        VStack(spacing: -Theme.Space.s) {
+            ScrubLine(share: position / duration, isDragging: dragged != nil) { share in
+                dragged = share * duration
+            } onEnd: {
+                if let target = dragged { player.seek(to: target) }
+                dragged = nil
             }
-            .tint(Theme.accent)
-            .accessibilityLabel("Position")
-            .accessibilityValue("\(Format.time(position)) of \(Format.time(duration))")
-            .accessibilityIdentifier("player.scrubber")
+            // VoiceOver gets an ordinary slider.
+            .accessibilityRepresentation {
+                Slider(value: Binding(get: { position }, set: { player.seek(to: $0) }), in: 0...duration)
+                    .accessibilityLabel("Position")
+                    .accessibilityValue("\(Format.time(position)) of \(Format.time(duration))")
+                    .accessibilityIdentifier("player.scrubber")
+            }
             HStack {
                 Text(Format.time(position))
                 Spacer()
@@ -279,6 +273,42 @@ private struct Scrubber: View {
             .foregroundStyle(Theme.inkMuted)
             .accessibilityHidden(true)
         }
+    }
+}
+
+/// A thin line with a knob that grows while it is dragged. A tap jumps there.
+private struct ScrubLine: View {
+    let share: Double
+    let isDragging: Bool
+    let onDrag: (Double) -> Void
+    let onEnd: () -> Void
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = max(proxy.size.width, 1)
+            let filled = width * share
+            let knob: CGFloat = isDragging ? 24 : 12
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.ink.opacity(0.2))
+                Capsule().fill(Theme.accent).frame(width: filled)
+            }
+            .frame(height: 4)
+            .overlay(alignment: .leading) {
+                Circle()
+                    .fill(Theme.ink)
+                    .frame(width: knob, height: knob)
+                    .offset(x: filled - knob / 2)
+                    .animation(.easeOut(duration: 0.15), value: isDragging)
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { onDrag(min(max($0.location.x / width, 0), 1)) }
+                    .onEnded { _ in onEnd() }
+            )
+        }
+        .frame(height: 44)
     }
 }
 

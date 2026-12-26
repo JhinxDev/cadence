@@ -25,6 +25,7 @@ struct DiscoverView: View {
                         emptyText: "New music appears once you have played a few songs.",
                         symbol: "sparkles"
                     ) { await discover.load(replace: true) }
+                    .padding(.horizontal, Theme.Space.l)
                 }
             }
             .padding(.vertical, Theme.Space.s)
@@ -177,7 +178,7 @@ struct ReleaseRow: View {
     var body: some View {
         NavigationLink(value: Route.album(id: release.id, title: release.title)) {
             HStack(spacing: Theme.Space.m) {
-                LinkRow(title: release.title, subtitle: details, url: release.artworkURL)
+                LinkRow(title: release.title, subtitle: details, url: release.artworkURL, subtitleLines: 2)
                 Spacer(minLength: 0)
                 if !release.inLibrary { NewTag() }
             }
@@ -194,7 +195,12 @@ struct ReleaseRow: View {
         case .ep: "EP"
         case .single: "Single"
         }
-        let date = Format.day(release.releaseDate)?.formatted(.dateTime.day().month().year())
+        // The year only says something for an older release.
+        let date = Format.day(release.releaseDate).map { day in
+            Calendar.current.isDate(day, equalTo: Date(), toGranularity: .year)
+                ? day.formatted(.dateTime.day().month())
+                : day.formatted(.dateTime.day().month().year())
+        }
         return [release.artist, kind, date].compactMap { $0 }.joined(separator: " · ")
     }
 }

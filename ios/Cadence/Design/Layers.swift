@@ -25,10 +25,11 @@ struct MessageBar: View {
                 .padding(.vertical, Theme.Space.s)
                 .frame(minHeight: 48)
                 .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.large))
-                .padding(.horizontal, Theme.Space.l)
-                .transition(.opacity)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("message.bar")
+                .padding(.horizontal, Theme.Space.l)
+                .padding(.bottom, Theme.Space.s)
+                .transition(.opacity)
                 .id(message.id)
             }
         }
@@ -37,22 +38,20 @@ struct MessageBar: View {
 }
 
 extension View {
-    /// For sheets that open nothing further: messages show on top of them too.
-    func messageHost(bottom: CGFloat = Theme.Space.s) -> some View {
-        overlay(alignment: .bottom) {
-            MessageBar().padding(.bottom, bottom)
-        }
+    /// For screens without a tab bar: messages show on top of their content.
+    func messageHost() -> some View {
+        overlay(alignment: .bottom) { MessageBar() }
     }
 
     /// For the screens that can be on top: the root, Now Playing, the queue and lyrics. The one on
-    /// top shows messages, sheets and questions.
-    func appLayer(messageBottom: CGFloat = Theme.Space.s) -> some View {
-        modifier(AppLayer(messageBottom: messageBottom))
+    /// top shows sheets and questions, and messages unless its pages do that themselves.
+    func appLayer(showsMessages: Bool = true) -> some View {
+        modifier(AppLayer(showsMessages: showsMessages))
     }
 }
 
 private struct AppLayer: ViewModifier {
-    let messageBottom: CGFloat
+    let showsMessages: Bool
     @Environment(AppModel.self) private var app
     @State private var id = UUID()
 
@@ -60,7 +59,9 @@ private struct AppLayer: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .messageHost(bottom: messageBottom)
+            .overlay(alignment: .bottom) {
+                if showsMessages { MessageBar() }
+            }
             .sheet(item: Binding(
                 get: { isTop ? app.router.sheet : nil },
                 set: { if isTop { app.router.sheet = $0 } }

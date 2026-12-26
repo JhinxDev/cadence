@@ -48,6 +48,13 @@ struct QueueView: View {
                             .foregroundStyle(Theme.inkSecondary)
                             .plainRow()
                             .accessibilityIdentifier("queue.empty")
+                        if let track = player.currentTrack {
+                            Button("Start radio from this song", systemImage: "dot.radiowaves.left.and.right") {
+                                Task { await app.actions.startRadio(from: track, mode: app.radioMode) }
+                            }
+                            .buttonStyle(.secondaryAction)
+                            .plainRow()
+                        }
                     }
                 }
             }
@@ -57,7 +64,7 @@ struct QueueView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
-                    Button(editMode == .active ? "Done editing" : "Edit") {
+                    Button(editMode == .active ? "Done" : "Edit") {
                         editMode = editMode == .active ? .inactive : .active
                     }
                     .accessibilityIdentifier("queue.edit")
@@ -122,6 +129,6 @@ private struct QueueRow: View {
                     .buttonStyle(.borderless)
             }
         }
-        .plainRow()
+        .plainRow(trailing: isCurrent ? Theme.Space.l : Theme.Space.s)
     }
 }

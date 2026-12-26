@@ -20,8 +20,8 @@ final class ArtworkLoader {
         memory.totalCostLimit = 80 * 1024 * 1024
         _ = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
-        ) { [memory] _ in
-            memory.removeAllObjects()
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.memory.removeAllObjects() }
         }
     }
 

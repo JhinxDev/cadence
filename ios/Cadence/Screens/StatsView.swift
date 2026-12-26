@@ -91,10 +91,10 @@ struct StatsView: View {
             StatNumber("Minutes", stats.minutes.formatted()),
             StatNumber("Plays", stats.plays.formatted()),
         ]
-        if let before = stats.previousMinutes, before > 0 {
+        if stats.range != .all, let before = stats.previousMinutes, before > 0 {
             let change = Double(stats.minutes - before) / Double(before)
             numbers.append(StatNumber(
-                "Change from the period before",
+                "vs. \(Self.name(stats.range).lowercased()) before",
                 change.formatted(.percent.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false)))
             ))
         }
@@ -123,7 +123,7 @@ struct StatsView: View {
                     SongRow(track: track, detail: "\(track.artist) · \(plays(entry.plays))") {
                         app.actions.play([track])
                     }
-                    .plainRow()
+                    .plainRow(trailing: Theme.Space.s)
                 } else if round {
                     Button {
                         app.router.open(.artist(name: entry.name, id: nil))

@@ -47,8 +47,8 @@ struct MainTabs: View {
             NowPlayingView()
                 .environment(app)
         }
-        // Above the tab bar and the mini player.
-        .appLayer(messageBottom: hasTrack ? 116 : 60)
+        // Each page shows the messages itself, above the tab bar and the mini player.
+        .appLayer(showsMessages: false)
     }
 }
 
@@ -60,9 +60,10 @@ private struct TabStack<Root: View>: View {
 
     var body: some View {
         NavigationStack(path: app.router.path(tab)) {
-            root.navigationDestination(for: Route.self) { RouteView(route: $0) }
+            root
+                .modifier(PageBottom())
+                .navigationDestination(for: Route.self) { RouteView(route: $0).modifier(PageBottom()) }
         }
-        .modifier(MiniPlayerInset())
     }
 }
 
@@ -100,16 +101,21 @@ private struct MiniPlayerAccessory: ViewModifier {
     }
 }
 
-/// The same player above the tab bar on earlier versions.
-private struct MiniPlayerInset: ViewModifier {
+/// What sits at the bottom of every page, inside its safe area: the message, and on earlier
+/// versions the mini player under it.
+private struct PageBottom: ViewModifier {
     @Environment(AppModel.self) private var app
 
+    private var needsPlayer: Bool {
+        if #available(iOS 26.1, *) { return false }
+        return app.services.player.currentTrack != nil
+    }
+
     func body(content: Content) -> some View {
-        if #available(iOS 26.1, *) {
-            content
-        } else {
-            content.safeAreaInset(edge: .bottom, spacing: 0) {
-                if app.services.player.currentTrack != nil {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                MessageBar()
+                if needsPlayer {
                     MiniPlayer()
                         .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.large))
                         .padding(.horizontal, Theme.Space.s)

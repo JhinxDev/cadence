@@ -68,7 +68,7 @@ struct AlbumView: View {
             .plainRow()
         }
 
-        SongRows(tracks: album.tracks, context: context, numbered: true)
+        SongRows(tracks: album.tracks, context: context, numbered: true, albumArtist: album.artist)
 
         Text(Format.summary(album.tracks))
             .font(.subheadline)
