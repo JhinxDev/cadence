@@ -2,14 +2,23 @@
 
 import logging
 import re
+from urllib.parse import unquote_plus
 
-_SECRET_PARAMS = re.compile(r"(?i)([?&](?:token|t|s|p|u|apiKey|password)=)[^&\s\"]*")
+_PARAM = re.compile(r"([?&])([^=&\s\"]*)=[^&\s\"]*")
+_SECRET_NAMES = frozenset({"token", "t", "s", "p", "u", "apikey", "password"})
 _QUIET_PATHS = ("/health", "/api/health")
+
+
+def _hide(param: re.Match[str]) -> str:
+    # The server decodes names before reading them, so "%74oken" is a token too
+    if unquote_plus(param[2]).lower() not in _SECRET_NAMES:
+        return param[0]
+    return f"{param[1]}{param[2]}=***"
 
 
 def redact_url(value: str) -> str:
     """Blank out Subsonic credentials and session tokens in a request path."""
-    return _SECRET_PARAMS.sub(r"\1***", value)
+    return _PARAM.sub(_hide, value)
 
 
 class AccessLogFilter(logging.Filter):

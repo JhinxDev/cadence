@@ -219,7 +219,7 @@ def _plain(value: Any) -> Any:
 
 
 async def _recent(service: CadenceService, who: Listener, args: RecentArgs) -> Any:
-    tracks = await service.db.get_recent_discovery_tracks(limit=args.limit)
+    tracks = await service.engine.recently_offered(who.username, args.limit)
     return {"count": len(tracks), "tracks": tracks}
 
 
@@ -488,7 +488,7 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "cadence_discovery_recent",
         "discovery",
-        "New songs Cadence came across lately that are not in the library.",
+        "New songs Cadence offered lately that are not in the library.",
         _recent,
         RecentArgs,
     ),

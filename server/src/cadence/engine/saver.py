@@ -1,14 +1,18 @@
 """Puts new songs into the music folder, and takes songs out of it."""
 
 import asyncio
+import base64
 import contextlib
 import logging
 import os
 import re
+import secrets
 import shutil
+import threading
 from pathlib import Path
 
 import httpx
+import mutagen
 from mutagen import MutagenError
 from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, COMM, TALB, TCON, TDRC, TIT2, TPE1
@@ -16,7 +20,7 @@ from mutagen.mp3 import MP3
 from mutagen.mp4 import MP4, MP4Cover
 
 from cadence.clients.catalog import clean_display_title, is_catalog_media_url, normalize_key
-from cadence.clients.navidrome import NavidromeClient
+from cadence.clients.navidrome import NavidromeClient, NavidromeError
 from cadence.db import Database
 from cadence.models import DeleteTrackResponse, SaveTrackResponse, TrackDTO
 from cadence.providers.base import AudioProvider, TrackUnavailable
@@ -39,9 +43,15 @@ AUDIO_EXTENSIONS = {
 SIDECAR_NAMES = {"cover.jpg", "cover.png", "folder.jpg", "source.txt", ".ds_store"}
 
 
+# One at a time, because two people may save the same song at the same moment
+_filing = threading.Lock()
+
+
 def sanitize_segment(value: str, fallback: str = "Unknown") -> str:
-    cleaned = INVALID_PATH_CHARS.sub("_", value.strip()).strip(". ")
-    return cleaned[:100] or fallback
+    cleaned = INVALID_PATH_CHARS.sub("_", value.strip()).strip(". ")[:100]
+    # A Linux file name holds 255 bytes, which 100 characters of some scripts already pass
+    cleaned = cleaned.encode()[:200].decode(errors="ignore").rstrip(". ")
+    return cleaned or fallback
 
 
 def _embed_tags(
@@ -80,8 +90,11 @@ def _embed_tags(
                 encoding=3, mime=cover_mime, type=3, desc="Cover", data=cover_bytes
             )
         audio.save()
-    elif ext == ".flac":
-        audio = FLAC(file_path)
+    elif ext in (".flac", ".ogg", ".opus"):
+        # All three hold Vorbis comments. Only the way a cover is attached differs
+        audio = FLAC(file_path) if ext == ".flac" else mutagen.File(file_path)
+        if audio is None:
+            raise ValueError("Not a recognisable Ogg file")
         audio["title"] = track.title
         audio["artist"] = track.artist
         audio["albumartist"] = track.artist
@@ -96,8 +109,11 @@ def _embed_tags(
             pic.type = 3
             pic.mime = cover_mime
             pic.data = cover_bytes
-            audio.clear_pictures()
-            audio.add_picture(pic)
+            if isinstance(audio, FLAC):
+                audio.clear_pictures()
+                audio.add_picture(pic)
+            else:
+                audio["metadata_block_picture"] = base64.b64encode(pic.write()).decode("ascii")
         audio.save()
 
 
@@ -128,7 +144,9 @@ def _file_into_library(
 
     suffix = source.suffix or ".m4a"
     stem = sanitize_segment(track.title)
-    target, unfinished = folder / f"{stem}{suffix}", folder / f".{stem}.tmp{suffix}"
+    target = folder / f"{stem}{suffix}"
+    # Its own name, so two people saving the same song don't write into one file
+    unfinished = folder / f".{stem}.{secrets.token_hex(4)}.tmp{suffix}"
     try:
         shutil.copyfile(source, unfinished)
         try:
@@ -138,7 +156,8 @@ def _file_into_library(
             logger.warning("No tags for %s: %s", target.name, exc)
             shutil.copyfile(source, unfinished)
         os.chmod(unfinished, 0o644)
-        unfinished.replace(target)
+        with _filing:
+            unfinished.replace(target)
     finally:
         unfinished.unlink(missing_ok=True)
     if cover and not (folder / "cover.jpg").exists():
@@ -146,6 +165,15 @@ def _file_into_library(
             (folder / "cover.jpg").write_bytes(cover)
             os.chmod(folder / "cover.jpg", 0o644)
     return target
+
+
+async def _ask_for_scan(navidrome: NavidromeClient, username: str, password: str) -> None:
+    """The change on disk is done, so a refused scan is no reason to report a failure."""
+    try:
+        await navidrome.start_scan(username, password)
+    except (NavidromeError, httpx.HTTPError) as exc:
+        # Only Navidrome's administrators may start one. Its own schedule finds the change too
+        logger.warning("Navidrome did not start a scan: %s", exc or type(exc).__name__)
 
 
 async def _find_after_scan(
@@ -193,8 +221,10 @@ async def save_discovery_track(
     target = await asyncio.to_thread(
         _file_into_library, acquired.file_path, tagged, music_dir, cover, cover_mime
     )
-    await navidrome.start_scan(username, password)
-    song_id = await _find_after_scan(navidrome, username, password, tagged)
+    await _ask_for_scan(navidrome, username, password)
+    song_id = None
+    with contextlib.suppress(NavidromeError, httpx.HTTPError):
+        song_id = await _find_after_scan(navidrome, username, password, tagged)
     if song_id:
         await db.mark_discovery_saved(track.id, song_id)
     return SaveTrackResponse(
@@ -250,7 +280,7 @@ async def delete_library_track(
         parent = parent.parent
 
     await db.clear_navidrome_link(track_id)
-    await navidrome.start_scan(username, password)
+    await _ask_for_scan(navidrome, username, password)
     return DeleteTrackResponse(
         status="deleted",
         track_id=track_id,

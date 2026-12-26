@@ -9,8 +9,9 @@ import logging
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Iterable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -32,7 +33,7 @@ from cadence.engine.cache import SingleFlight
 from cadence.engine.discovery import DiscoveryEngine
 from cadence.engine.saver import delete_library_track, save_discovery_track
 from cadence.engine.taste import TasteProfile
-from cadence.loudness import LoudnessMeter
+from cadence.loudness import LoudnessMeter, SongUnreadable
 from cadence.models import (
     AlbumDetailResponse,
     ArtistCardDTO,
@@ -194,6 +195,7 @@ class CadenceService:
             await self.loudness.aclose()
         await self.engine.aclose()
         await self.provider.aclose()
+        await self.catalog.aclose()
 
     # About this server
 
@@ -323,7 +325,8 @@ class CadenceService:
             return 0  # The server noted it already when the listener pressed the button
         hour = event.local_hour
         if hour is None:
-            hour = self.engine.local_now(who.username).hour
+            # The listener's hour when it happened, which for an offline event isn't this one
+            hour = (self.engine.local_now(who.username) - timedelta(seconds=now - at)).hour
         return await self.db.record_listening_event(
             username=who.username,
             track_id=track.id,
@@ -333,7 +336,8 @@ class CadenceService:
             album=track.album,
             genre=track.genre,
             artwork_url=track.artwork_url,
-            source=track.source,
+            # The id says where the song is from. A client may leave ``source`` out
+            source="discovery" if is_discovery(track.id) else "library",
             event_type=event.event_type,
             listened_sec=event.listened_sec,
             duration_sec=event.duration_sec or track.duration_sec,
@@ -558,11 +562,20 @@ class CadenceService:
             raise ServiceError(502, "The server can't fetch new music right now.") from exc
         if found.remote_url and not is_catalog_media_url(found.remote_url):
             raise track_unavailable()
-        self._failed_in_a_row.clear()
-        await self.db.clear_unplayable(track.id)
+        if found.file_path is not None:
+            await self._note_success(track.id)
         if found.file_path is not None and self.loudness is not None and not found.is_preview:
             self.loudness.measure_soon(track.id, found.file_path)
         return found
+
+    async def note_stream(self, track_id: str, *, works: bool) -> None:
+        """Whether the address found for a catalog track really held audio."""
+        await (self._note_success if works else self._note_failure)(track_id)
+
+    async def _note_success(self, track_id: str) -> None:
+        self._failed_in_a_row.clear()
+        if await self.db.clear_unplayable(track_id):
+            self.engine.availability_changed()
 
     async def _note_failure(self, track_id: str) -> None:
         """Leave the track out for a while, unless everything fails and the source is down."""
@@ -570,11 +583,13 @@ class CadenceService:
             self._failed_in_a_row.append(track_id)
         if len(self._failed_in_a_row) < _FAILURES_THAT_MEAN_AN_OUTAGE:
             await self.db.mark_unplayable(track_id)
+            self.engine.availability_changed()
             return
         if len(self._failed_in_a_row) == _FAILURES_THAT_MEAN_AN_OUTAGE:
             logger.warning("Several tracks failed in a row, so the source itself seems down")
             for failed in self._failed_in_a_row:
                 await self.db.clear_unplayable(failed)
+            self.engine.availability_changed()
 
     def prepare(self, tracks: Iterable[TrackDTO], limit: int = 3) -> int:
         """Fetch the next discovery tracks early, so they start at once."""
@@ -620,7 +635,8 @@ class CadenceService:
         async def _fetch(song_id: str, path: Path) -> bool:
             url = self.library_stream_url(who, song_id) + "&format=raw"
             async with self.http.stream("GET", url, timeout=60.0) as resp:
-                resp.raise_for_status()
+                if resp.status_code != 200:
+                    raise SongUnreadable(f"Navidrome answered {resp.status_code}")
                 if any(kind in resp.headers.get("content-type", "") for kind in _TEXT_TYPES):
                     return False
                 with path.open("wb") as file:
@@ -723,8 +739,10 @@ class CadenceService:
 
         assert song_id is not None
         await self.navidrome.star(who.username, who.password, song_id, starred=starred)
-        song = await self.navidrome.get_song(who.username, who.password, song_id)
         self.engine.library_changed(who.username)
+        song = None
+        with suppress(NavidromeError, httpx.HTTPError):  # The like itself is in
+            song = await self.navidrome.get_song(who.username, who.password, song_id)
         if song:
             await self._note(who, self.navidrome.song_to_dto(song), "star" if starred else "unstar")
         return StarTrackResponse(track_id=track_id, starred=starred, saved_navidrome_id=song_id)

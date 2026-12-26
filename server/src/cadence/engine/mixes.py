@@ -188,6 +188,17 @@ def _artists_line(tracks: list[TrackDTO]) -> tuple[list[str], str]:
     return shown, ", ".join(shown) + (" and more" if len(names) > 3 else "")
 
 
+def _covers(tracks: list[TrackDTO]) -> list[str]:
+    return list(dict.fromkeys(t.artwork_url for t in tracks if t.artwork_url))[:4]
+
+
+def _contents(owned: int, total: int) -> str:
+    parts = [f"{owned} from your library"] if owned else []
+    if total - owned:
+        parts.append(f"{total - owned} new")
+    return " and ".join(parts) + (" songs" if total else "")
+
+
 def build_mix(
     profile: TasteProfile,
     sources: MixSources,
@@ -281,9 +292,6 @@ def build_mix(
 
     owned = sum(1 for t in tracks if t.in_library)
     featured, line = _artists_line(tracks)
-    parts = [f"{owned} from your library"] if owned else []
-    if len(tracks) - owned:
-        parts.append(f"{len(tracks) - owned} new")
     return MixDetailResponse(
         mix=MixCardDTO(
             id=mix_id,
@@ -292,7 +300,7 @@ def build_mix(
             accent_hex=accent,
             track_count=len(tracks),
             mood=mood if mood != "All" else None,
-            artwork_urls=list(dict.fromkeys(t.artwork_url for t in tracks if t.artwork_url))[:4],
+            artwork_urls=_covers(tracks),
             badge=badge,
             kind=kind,
             reason=reason,
@@ -303,7 +311,7 @@ def build_mix(
         mode=mode,
         style=style,
         library_ratio=round(owned / len(tracks), 2) if tracks else 0.0,
-        insights_note=" and ".join(parts) + (" songs" if tracks else ""),
+        insights_note=_contents(owned, len(tracks)),
         generated_at=now,
     )
 
@@ -319,14 +327,28 @@ def refreshed(detail: MixDetailResponse, profile: TasteProfile) -> MixDetailResp
         if not profile.is_blocked(t) and (not t.in_library or _still_owned(t, profile))
     ]
     owned = sum(1 for t in tracks if t.in_library)
-    card = detail.mix.model_copy(update={"track_count": len(tracks)})
-    return detail.model_copy(
-        update={
-            "mix": card,
-            "tracks": tracks,
-            "library_ratio": round(owned / len(tracks), 2) if tracks else 0.0,
+    card_changes: dict[str, object] = {"track_count": len(tracks)}
+    changes: dict[str, object] = {
+        "tracks": tracks,
+        "library_ratio": round(owned / len(tracks), 2) if tracks else 0.0,
+    }
+    if len(tracks) != len(detail.tracks):
+        # The card mustn't go on naming or showing what was taken out
+        featured, line = _artists_line(tracks)
+        card_changes |= {
+            "subtitle": line,
+            "featured_artists": featured,
+            "artwork_urls": _covers(tracks),
         }
-    )
+        changes["insights_note"] = _contents(owned, len(tracks))
+    changes["mix"] = detail.mix.model_copy(update=card_changes)
+    return detail.model_copy(update=changes)
+
+
+def built_around_hidden(detail: MixDetailResponse, profile: TasteProfile) -> bool:
+    """An artist mix whose artist was hidden since it was made has to be made again."""
+    card = detail.mix
+    return card.kind == "artist" and profile.blocks_artist(card.title.removesuffix(" Mix"))
 
 
 def _still_owned(track: TrackDTO, profile: TasteProfile) -> bool:

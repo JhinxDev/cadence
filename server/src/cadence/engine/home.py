@@ -110,7 +110,9 @@ def speed_dial(
     ]
     albums: list[SpeedDialItemDTO] = []
     if not is_vibe(mood):
-        for card in [*profile.library.recent_albums, *profile.library.frequent_albums]:
+        for card in visible_albums(
+            profile, [*profile.library.recent_albums, *profile.library.frequent_albums]
+        ):
             if card.song_count >= 3:
                 albums.append(_album_tile(card, "ALBUM", "You played it recently"))
 
@@ -144,12 +146,18 @@ def speed_dial(
     return tiles[:DIAL_SIZE]
 
 
+def visible_albums(profile: TasteProfile, albums: list[AlbumCardDTO]) -> list[AlbumCardDTO]:
+    return [a for a in albums if not profile.blocks_artist(a.artist)]
+
+
 def refresh_tiles(items: list[SpeedDialItemDTO], profile: TasteProfile) -> list[SpeedDialItemDTO]:
-    """Stored tiles with today's likes, without songs and playlists that are gone."""
+    """Stored tiles with today's likes, without what is gone or hidden."""
     playlists = {str(p.get("id")) for p in profile.library.playlists}
     out: list[SpeedDialItemDTO] = []
     for item in items:
         if item.kind == "playlist" and item.target_id not in playlists:
+            continue
+        if item.kind == "album" and profile.blocks_artist(item.subtitle):
             continue
         if item.kind == "track":
             tracks = [profile.present(t) for t in profile.playable(item.tracks)]
@@ -235,7 +243,7 @@ def search_home(
     ]
 
     covers: dict[str, str] = {}
-    for song in [*analytics.recent_tracks, *profile.library.starred]:
+    for song in profile.playable([*analytics.recent_tracks, *profile.library.starred]):
         for genre in profile.genres_of(song)[:1]:
             if song.artwork_url:
                 covers.setdefault(genre, song.artwork_url)

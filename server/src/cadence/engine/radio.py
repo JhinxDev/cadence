@@ -24,6 +24,7 @@ from cadence.models import RadioMode, TrackDTO
 
 MODES: tuple[RadioMode, ...] = ("familiar", "balanced", "discover")
 _DAY = 86400
+_KNOWN_SONGS = 300  # Many hours of music. The whole library in every radio would fill the memory
 
 
 @dataclass
@@ -140,14 +141,14 @@ class RadioBuilder:
 
     @staticmethod
     def _rested(profile: TasteProfile, songs: list[TrackDTO]) -> list[TrackDTO]:
-        """Leave out what played in the last day, unless that would leave nothing to play."""
+        """The best of them without what played in the last day, unless little else is left."""
         analytics = profile.analytics
         rested = [
             t
             for t in songs
             if analytics.now - analytics.last_heard(normalize_key(t.artist, t.title)) > _DAY
         ]
-        return rested if len(rested) >= 10 else songs
+        return (rested if len(rested) >= 10 else songs)[:_KNOWN_SONGS]
 
     async def explore(
         self, pool: RadioPool, profile: TasteProfile, artists: list[str], rng: random.Random

@@ -1,6 +1,7 @@
 """Transparent streaming-safe OpenSubsonic /rest/* proxy to Navidrome."""
 
 from pathlib import PurePosixPath
+from urllib.parse import parse_qsl
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -11,17 +12,18 @@ from cadence.services import CadenceService, library_offline
 
 router = APIRouter(tags=["subsonic-proxy"])
 
-_HOP_BY_HOP_REQUEST = {
-    "host",
-    "connection",
-    "keep-alive",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-    "content-length",
-    "accept-encoding",
+# Only these reach Navidrome. A Cadence sign-in stays here, and so do headers such as Remote-User,
+# which Navidrome may trust when they come from this server
+_PASSED_ON = {
+    "accept",
+    "accept-language",
+    "cache-control",
+    "content-type",
+    "if-modified-since",
+    "if-none-match",
+    "if-range",
+    "range",
+    "user-agent",
 }
 _HOP_BY_HOP_RESPONSE = {
     "transfer-encoding",
@@ -45,12 +47,22 @@ _CHANGES_LIBRARY = {
 
 def _validate_subpath(subpath: str) -> str:
     clean = subpath.lstrip("/")
-    if not clean or "\\" in clean or "?" in clean or "#" in clean:
+    # The path arrives decoded once, so a "%" left in it was encoded twice to slip past this check
+    if not clean or any(sign in clean for sign in "\\?#%") or not clean.isprintable():
         raise HTTPException(status_code=400, detail="Invalid Subsonic endpoint path")
     parts = PurePosixPath(clean).parts
     if any(part in ("", ".", "..") for part in parts):
         raise HTTPException(status_code=400, detail="Invalid Subsonic endpoint path")
     return clean
+
+
+def _username(request: Request, body: bytes) -> str | None:
+    """Who signed the request. Apps put it in the address or in a posted form."""
+    if found := request.query_params.get("u"):
+        return found
+    if request.headers.get("content-type", "").startswith("application/x-www-form-urlencoded"):
+        return dict(parse_qsl(body.decode("utf-8", errors="replace"))).get("u")
+    return None
 
 
 @router.api_route("/rest/{subpath:path}", methods=["GET", "POST"])
@@ -60,7 +72,7 @@ async def proxy_subsonic(subpath: str, request: Request) -> Response:
     client: httpx.AsyncClient = request.app.state.http_client
     target = f"{service.settings.navidrome_url.rstrip('/')}/rest/{safe_subpath}"
 
-    headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP_REQUEST}
+    headers = {k: v for k, v in request.headers.items() if k.lower() in _PASSED_ON}
     headers["accept-encoding"] = "identity"
     body = await request.body()
     try:
@@ -81,7 +93,7 @@ async def proxy_subsonic(subpath: str, request: Request) -> Response:
     if "content-encoding" in upstream.headers:
         excluded.add("content-length")
     passed = {k: v for k, v in upstream.headers.items() if k.lower() not in excluded}
-    username = request.query_params.get("u")
+    username = _username(request, body)
     if username and safe_subpath.removesuffix(".view") in _CHANGES_LIBRARY:
         # These answers are short. Reading them tells whether the mixes need a fresh library
         try:

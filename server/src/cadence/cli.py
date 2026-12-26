@@ -89,23 +89,20 @@ def _login(args: argparse.Namespace) -> dict[str, Any]:
             json={"username": username, "password": password},
             timeout=_TIMEOUT,
         )
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise CliError(f"{url} doesn't answer ({exc}).") from exc
     if resp.status_code == 401:
         raise CliError("Wrong username or password.")
     if resp.status_code != 200:
         raise CliError(f"{url} answered with status {resp.status_code}.")
-    body = resp.json()
-    write_login(
-        {
-            "url": url,
-            "username": body["username"],
-            "token": body["token"],
-            "expires_at": body["expires_at"],
-        }
-    )
-    until = time.strftime("%Y-%m-%d", time.localtime(body["expires_at"]))
-    return {"status": "signed in", "url": url, "username": body["username"], "until": until}
+    try:
+        body = resp.json()
+        login = {key: body[key] for key in ("username", "token", "expires_at")}
+        until = time.strftime("%Y-%m-%d", time.localtime(login["expires_at"]))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise CliError(f"{url} doesn't answer like a Cadence server.") from exc
+    write_login({"url": url, **login})
+    return {"status": "signed in", "url": url, "username": login["username"], "until": until}
 
 
 def _logout() -> dict[str, Any]:
@@ -151,14 +148,17 @@ class Remote:
         }
         try:
             reply = await self.send(message)
-        except (httpx.HTTPError, ValueError) as exc:
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
             raise CliError(f"The Cadence server didn't answer: {exc}") from exc
-        if "error" in reply:
-            raise CliError(reply["error"].get("message", "The server refused the request."))
-        text = reply["result"]["content"][0]["text"]
-        if reply["result"].get("isError"):
-            raise CliError(text)
-        return json.loads(text)
+        try:
+            if "error" in reply:
+                raise CliError(reply["error"].get("message", "The server refused the request."))
+            text = reply["result"]["content"][0]["text"]
+            if reply["result"].get("isError"):
+                raise CliError(text)
+            return json.loads(text)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+            raise CliError(f"{self.url} doesn't answer like a Cadence server.") from exc
 
 
 async def _run_tool(args: argparse.Namespace, tool: Tool, arguments: dict[str, Any]) -> Any:
@@ -213,25 +213,37 @@ def _add_argument(parser: argparse.ArgumentParser, tool: Tool, name: str, field:
     parser.add_argument(*(flags or (f"--{name.replace('_', '-')}",)), dest=name, **options)
 
 
+_EVERYWHERE: tuple[tuple[str, dict[str, Any]], ...] = (
+    ("--url", {"help": "Server address (or CADENCE_URL)"}),
+    ("--token", {"help": "Sign-in token (or CADENCE_TOKEN)"}),
+    ("--local", {"action": "store_true", "help": "Use this machine's database"}),
+    ("--json", {"action": "store_true", "dest": "as_json", "help": "Print JSON"}),
+)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cadence", description="Cadence in the terminal")
     parser.add_argument("--version", action="version", version=f"cadence {__version__}")
-    parser.add_argument("--url", help="Server address (or CADENCE_URL)")
-    parser.add_argument("--token", help="Sign-in token (or CADENCE_TOKEN)")
-    parser.add_argument("--local", action="store_true", help="Use this machine's database")
-    parser.add_argument("--json", action="store_true", dest="as_json", help="Print JSON")
+    # These work before and after the command. After it they default to nothing, so that they
+    # don't overwrite what was given before it
+    after = argparse.ArgumentParser(add_help=False)
+    for flag, options in _EVERYWHERE:
+        parser.add_argument(flag, **options)
+        after.add_argument(flag, **{**options, "default": argparse.SUPPRESS})
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
 
-    login = commands.add_parser("login", help="Sign in to a server and remember it")
+    def _command(name: str, help: str) -> argparse.ArgumentParser:
+        return commands.add_parser(name, help=help, parents=[after])
+
+    login = _command("login", "Sign in to a server and remember it")
     login.add_argument("--username")
     login.add_argument(
         "--with-token", action="store_true", help="Read a token or key from standard input"
     )
-    commands.add_parser("logout", help="Forget the sign-in")
-    mcp = commands.add_parser("mcp", help="Run the MCP server over stdin and stdout")
-    mcp.add_argument("--local", action="store_true", default=argparse.SUPPRESS)
+    _command("logout", "Forget the sign-in")
+    _command("mcp", "Run the MCP server over stdin and stdout")
     for tool in TOOLS:
-        command = commands.add_parser(tool.command, help=tool.description)
+        command = _command(tool.command, tool.description)
         command.set_defaults(tool=tool)
         for name, info in tool.args.model_fields.items():
             _add_argument(command, tool, name, info)

@@ -363,14 +363,17 @@ class Database:
             await self.conn.commit()
             return until
 
-    async def clear_unplayable(self, ext_id: str) -> None:
+    async def clear_unplayable(self, ext_id: str) -> bool:
+        """Allow a track again. True when it had failed before."""
         async with self._write_lock:
-            await self.conn.execute(
+            async with self.conn.execute(
                 "UPDATE discovery_tracks SET failure_count = 0, unplayable_until = 0 "
                 "WHERE ext_id = ? AND failure_count > 0",
                 (ext_id,),
-            )
+            ) as cur:
+                changed = cur.rowcount > 0
             await self.conn.commit()
+        return changed
 
     async def get_unplayable_ids(self) -> set[str]:
         async with self.conn.execute(
@@ -729,6 +732,7 @@ class Database:
     # What the listener has already been shown
 
     async def record_impressions(self, username: str, track_keys: list[str]) -> None:
+        """Count a song as shown, at most once in twelve hours."""
         if not track_keys:
             return
         now = int(time.time())
@@ -740,6 +744,7 @@ class Database:
                 ON CONFLICT(username, track_key) DO UPDATE SET
                     shown_count = impressions.shown_count + 1,
                     last_shown_at = excluded.last_shown_at
+                WHERE excluded.last_shown_at - impressions.last_shown_at > 43200
                 """,
                 [(username, key, now) for key in dict.fromkeys(track_keys)],
             )
@@ -812,13 +817,27 @@ class Database:
             return None
         return json.loads(row["payload_json"])
 
+    async def get_mix_snapshot_day(self, username: str, snapshot_key: str) -> str | None:
+        async with self.conn.execute(
+            "SELECT day FROM mix_snapshots WHERE username = ? AND snapshot_key = ?",
+            (username, snapshot_key),
+        ) as cur:
+            row = await cur.fetchone()
+        return row["day"] if row else None
+
+    async def get_mix_snapshot_keys(self, username: str) -> list[str]:
+        async with self.conn.execute(
+            "SELECT snapshot_key FROM mix_snapshots WHERE username = ?", (username,)
+        ) as cur:
+            return [row["snapshot_key"] async for row in cur]
+
     async def set_mix_snapshot(
         self, username: str, snapshot_key: str, day: str, payload: Any
     ) -> None:
         now = int(time.time())
         async with self._write_lock:
             await self.conn.execute(
-                "DELETE FROM mix_snapshots WHERE created_at < ?", (now - 3 * 86400,)
+                "DELETE FROM mix_snapshots WHERE created_at < ?", (now - 14 * 86400,)
             )
             await self.conn.execute(
                 """

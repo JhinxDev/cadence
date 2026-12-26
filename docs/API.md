@@ -47,7 +47,7 @@ New optional fields on every track: `album_id`, `artist_id`, `track_number`, `di
 
 - `event_type` is `play_start`, `play_complete`, `skip`, `save`, `star`, `unstar` or `radio_seed`.
 - Send exactly one ending per play. `play_complete` means at least half the track or four minutes was heard. Anything shorter that the listener ended is a `skip`.
-- A play that broke off because of the app or the network (a dead stream, a crash) sends no ending. The server works out from the next start whether it counts.
+- A play that broke off because of the app or the network (a dead stream, a crash) sends no ending. The server works out from the next start whether it counts. That stays so when the listener presses Next on a stream that died.
 - `event_id` (up to 64 characters) belongs to one event, so the start and the ending of a play need different ids, for example `<play>:start` and `<play>:end`. Sending the same id again is harmless, so clients keep events in an outbox and resend until they get a `200`.
 - `occurred_at` may be up to 60 days old.
 - The server does not scrobble. Apps still report library songs to Navidrome through `/rest/scrobble`.
@@ -121,6 +121,8 @@ Send it when the track changes, on pause, and every 30 seconds while playing. Se
 | --- | --- |
 | `POST /playlists` | `{"name": "...", "track_ids": [...]}` |
 | `POST /playlists/{id}/tracks` | `{"track_ids": [...]}` |
+
+One request takes at most 500 `track_ids`.
 
 Both take library and discovery ids. A discovery track is saved to the library first, which can take a minute. The answer is `{"playlist_id", "added", "already_there", "failed": [track ids]}`. Renaming, reordering, removing and deleting use the normal Subsonic routes through `/rest`.
 

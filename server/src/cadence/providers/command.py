@@ -1,8 +1,14 @@
 """Generic external subprocess provider hook for self-hosted deployments."""
 
 import asyncio
+import contextlib
 import json
+import os
 import re
+import secrets
+import shutil
+import signal
+from dataclasses import replace
 from pathlib import Path
 
 from cadence.engine.cache import SingleFlight
@@ -19,6 +25,16 @@ _MIME_TYPES = {
     ".ogg": "audio/ogg",
 }
 _TIMEOUT_SEC = 90.0
+_UNFINISHED = ".unfinished"  # Folder inside the cache where a script works on its file
+
+
+def _kill(proc: asyncio.subprocess.Process) -> None:
+    """Stop the script and whatever it started."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        if hasattr(os, "killpg"):
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
 
 
 class CommandAudioProvider:
@@ -33,6 +49,8 @@ class CommandAudioProvider:
         self.max_cache_mb = max_cache_mb
         self._running = SingleFlight()
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        # What a stopped server left behind
+        shutil.rmtree(self.cache_dir / _UNFINISHED, ignore_errors=True)
 
     @staticmethod
     def _safe_stem(ext_id: str) -> str:
@@ -75,6 +93,7 @@ class CommandAudioProvider:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
             )
         except OSError as exc:
             raise ProviderBroken(f"Provider script could not be started: {exc}") from exc
@@ -82,7 +101,7 @@ class CommandAudioProvider:
             stdout, stderr = await asyncio.wait_for(proc.communicate(payload), _TIMEOUT_SEC)
         except BaseException as exc:
             if proc.returncode is None:
-                proc.kill()
+                _kill(proc)
                 await proc.wait()
             if isinstance(exc, TimeoutError):
                 raise TrackUnavailable(f"Provider took longer than {_TIMEOUT_SEC:.0f} s") from exc
@@ -107,28 +126,42 @@ class CommandAudioProvider:
             source_label=data.get("source_label") or "command",
         )
 
-    async def resolve_stream(self, track: TrackDTO) -> ResolvedAudio:
-        """The full track from the cache or the script. Callers asking together share one run."""
+    async def _fetch(self, action: str, track: TrackDTO, target_dir: Path) -> ResolvedAudio:
+        """Run the script. Its file gets the real name once it is finished, never earlier."""
+        stem = self._safe_stem(track.id)
+        folder = target_dir / _UNFINISHED / secrets.token_hex(6)
+        folder.mkdir(parents=True)
+        try:
+            found = await self._invoke(action, track, folder / stem)
+            assert found.file_path is not None
+            if found.file_path.resolve().is_relative_to(folder.resolve()):
+                # A preview must not be taken for the full song later
+                name = f"{stem}.preview" if found.is_preview else stem
+                finished = target_dir / f"{name}{found.file_path.suffix}"
+                found.file_path.replace(finished)
+                touch_cache_file(finished)  # Downloaders date a file by its publication
+                found = replace(found, file_path=finished)
+        finally:
+            await asyncio.to_thread(shutil.rmtree, folder, ignore_errors=True)
+        await asyncio.to_thread(enforce_cache_limit, self.cache_dir, self.max_cache_mb)
+        return found
+
+    async def _get(self, action: str, track: TrackDTO, target_dir: Path) -> ResolvedAudio:
+        """From the cache or the script. Callers wanting the same song share one run."""
         cached = self._cached(track.id)
         if cached is not None and cached.file_path is not None:
             touch_cache_file(cached.file_path)
             return cached
+        return await self._running.run(track.id, lambda: self._fetch(action, track, target_dir))
 
-        async def _fetch() -> ResolvedAudio:
-            resolved = await self._invoke(
-                "resolve", track, self.cache_dir / self._safe_stem(track.id)
-            )
-            await asyncio.to_thread(enforce_cache_limit, self.cache_dir, self.max_cache_mb)
-            return resolved
-
-        return await self._running.run(track.id, _fetch)
+    async def resolve_stream(self, track: TrackDTO) -> ResolvedAudio:
+        return await self._get("resolve", track, self.cache_dir)
 
     async def acquire_for_library(self, track: TrackDTO, target_dir: Path) -> ResolvedAudio:
-        cached = self._cached(track.id)
-        if cached is not None:
-            return cached
-        target_dir.mkdir(parents=True, exist_ok=True)
-        return await self._invoke("acquire", track, target_dir / self._safe_stem(track.id))
+        found = await self._get("acquire", track, target_dir)
+        if found.is_preview:
+            raise TrackUnavailable("The provider only has a preview")
+        return found
 
     async def aclose(self) -> None:
         await self._running.aclose()

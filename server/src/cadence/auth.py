@@ -90,7 +90,8 @@ def verify_session_token(secret_key: str, token: str) -> str | None:
         session_id.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
-    if not hmac.compare_digest(sig, expected):
+    # As bytes: comparing text raises on a signature with other than ASCII characters
+    if not hmac.compare_digest(sig.encode("utf-8"), expected.encode("utf-8")):
         return None
     return session_id
 

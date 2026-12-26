@@ -45,6 +45,7 @@ class DiscoveryPool:
     new: list[TrackDTO] = field(default_factory=list)
     known: list[TrackDTO] = field(default_factory=list)
     artists: list[ArtistCardDTO] = field(default_factory=list)
+    reliable: bool = True  # False when the catalog was down while the songs were chosen
 
     @property
     def tracks(self) -> list[TrackDTO]:

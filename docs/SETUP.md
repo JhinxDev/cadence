@@ -185,20 +185,24 @@ Cadence pipes one JSON object into stdin:
   "album": "Album Title",
   "duration_sec": 210,
   "isrc": "OPTIONAL_ISRC",
-  "output_stem": "/data/stream_cache/ext_deezer_2001"
+  "output_stem": "/data/stream_cache/.unfinished/4f1c09ab2d7e/ext_deezer_2001"
 }
 ```
 
-The script must exit `0` and print one JSON object to stdout pointing to an existing readable audio file:
+`action` is `resolve` for playback and `acquire` for a song that will be saved. The script writes its file to `output_stem` plus an extension (`.m4a`, `.flac`, `.mp3`, `.opus` or `.ogg`). The folder exists, is new for every run and is deleted afterwards. Cadence moves the finished file out of it, so a download that breaks off is never played or saved.
+
+The script must exit `0` within 90 seconds and print one JSON object to stdout:
 
 ```json
 {
-  "file_path": "/data/stream_cache/ext_deezer_2001.m4a",
+  "file_path": "/data/stream_cache/.unfinished/4f1c09ab2d7e/ext_deezer_2001.m4a",
   "mime_type": "audio/mp4",
   "is_preview": false,
   "source_label": "custom-command"
 }
 ```
+
+With `"is_preview": true` the file is played, but never saved to the library.
 
 ---
 

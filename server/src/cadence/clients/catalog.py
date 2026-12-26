@@ -7,6 +7,10 @@ import re
 import time
 import unicodedata
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 from urllib.parse import urlsplit
@@ -29,6 +33,37 @@ _HOUR = 3600
 _DAY = 24 * _HOUR
 _DEEZER_BURST = 45
 _DEEZER_WINDOW_SEC = 5.0
+_DEEZER_BUSY = {4, 700}  # Too many calls, service busy. Every other error is about the question
+
+_NO_ANSWER = object()
+
+
+@dataclass
+class Lookups:
+    """How a piece of work fared with the catalog. "Nothing found" is an answer too."""
+
+    asked: int = 0
+    failed: int = 0
+
+    @property
+    def reliable(self) -> bool:
+        """False when so many lookups failed that the result shouldn't be kept."""
+        return self.failed * 10 <= self.asked
+
+
+_lookups: ContextVar[Lookups | None] = ContextVar("catalog_lookups", default=None)
+
+
+@contextmanager
+def count_lookups() -> Iterator[Lookups]:
+    """Count the catalog lookups made inside, also by tasks started there."""
+    counted = Lookups()
+    token = _lookups.set(counted)
+    try:
+        yield counted
+    finally:
+        _lookups.reset(token)
+
 
 # Deezer's own genre ids, named the way listeners would say them.
 DEEZER_GENRES: dict[int, str] = {
@@ -161,11 +196,22 @@ class ExternalCatalogClient:
         self._client = http_client
         self._slots = asyncio.Semaphore(8)
         self._recent_calls: deque[float] = deque(maxlen=_DEEZER_BURST)
-        self._inflight: dict[str, asyncio.Task[Any | None]] = {}
+        self._inflight: dict[str, asyncio.Task[Any]] = {}
+
+    async def aclose(self) -> None:
+        """Stop running lookups, so none of them writes to a closed database."""
+        running = list(self._inflight.values())
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
 
     async def _get_json(
         self, url: str, params: dict[str, Any] | None = None, ttl_seconds: int = 6 * _HOUR
     ) -> Any | None:
+        """The answer, or None when there is nothing or nobody answered (see count_lookups)."""
+        counted = _lookups.get()
+        if counted is not None:
+            counted.asked += 1
         cache_key = (
             "http:" + hashlib.sha256(f"{url}:{sorted((params or {}).items())}".encode()).hexdigest()
         )
@@ -177,7 +223,12 @@ class ExternalCatalogClient:
             running = asyncio.create_task(self._fetch(cache_key, url, params, ttl_seconds))
             self._inflight[cache_key] = running
             running.add_done_callback(lambda _: self._inflight.pop(cache_key, None))
-        return await asyncio.shield(running)
+        answer = await asyncio.shield(running)
+        if answer is _NO_ANSWER:
+            if counted is not None:
+                counted.failed += 1
+            return None
+        return answer
 
     async def _wait_for_quota(self, url: str) -> None:
         """Deezer allows 50 calls in 5 seconds, so space out bursts instead of being refused."""
@@ -192,7 +243,7 @@ class ExternalCatalogClient:
 
     async def _fetch(
         self, cache_key: str, url: str, params: dict[str, Any] | None, ttl_seconds: int
-    ) -> Any | None:
+    ) -> Any:
         for attempt in range(3):
             try:
                 async with self._slots:
@@ -202,21 +253,24 @@ class ExternalCatalogClient:
                     else:
                         async with httpx.AsyncClient(timeout=6.0) as client:
                             resp = await client.get(url, params=params)
-                if resp.status_code != 200:
+                if resp.status_code == 404:
                     return None
+                if resp.status_code != 200:
+                    return _NO_ANSWER
                 data = resp.json()
             except (httpx.HTTPError, ValueError):
-                return None
+                return _NO_ANSWER
             error = data.get("error") if isinstance(data, dict) else None
             if not error:
                 await self.db.set_cache(cache_key, data, ttl_seconds=ttl_seconds)
                 return data
-            if isinstance(error, dict) and error.get("code") == 4 and attempt < 2:
+            if not isinstance(error, dict) or error.get("code") not in _DEEZER_BUSY:
+                logger.info("Catalog has nothing for %s: %s", urlsplit(url).path, error)
+                return None
+            if attempt < 2:
                 await asyncio.sleep(1.5 * (attempt + 1))
-                continue
-            logger.warning("Catalog refused %s: %s", urlsplit(url).path, error)
-            return None
-        return None
+        logger.warning("Catalog is too busy for %s", urlsplit(url).path)
+        return _NO_ANSWER
 
     @staticmethod
     def _deezer_track_to_dto(
@@ -344,10 +398,9 @@ class ExternalCatalogClient:
     async def get_artist_top_tracks(
         self, artist_id_or_name: str, limit: int = 10, reason: str | None = None
     ) -> list[TrackDTO]:
-        artist_id = artist_id_or_name
-        if artist_id.startswith("ext:deezer-artist:"):
-            artist_id = artist_id.split(":")[-1]
-        elif not artist_id.isdigit():
+        # Only the prefix marks an id. "311" and "1975" are bands
+        artist_id = artist_id_or_name.removeprefix("ext:deezer-artist:")
+        if artist_id == artist_id_or_name:
             found = await self.find_artist(artist_id_or_name)
             if not found:
                 return []

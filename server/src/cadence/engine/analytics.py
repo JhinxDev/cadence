@@ -328,10 +328,12 @@ def build_listening_pulse(
     top_genres: list[str],
     top_tracks: list[TrackDTO],
     owns_artist: Any = None,
+    hidden: set[str] | None = None,
 ) -> ListeningPulseDTO:
-    """The last seven days in a few lines."""
+    """The last seven days in a few lines. ``hidden`` artists are counted but not named."""
+    hidden = hidden or set()
     week = sorted(
-        (a for a in analytics.artist_stats.values() if a.plays_7d),
+        (a for key, a in analytics.artist_stats.items() if a.plays_7d and key not in hidden),
         key=lambda a: (a.plays_7d, a.score),
         reverse=True,
     )

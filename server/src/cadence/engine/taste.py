@@ -78,11 +78,15 @@ class TasteProfile:
                 return fact["genres"]
         return []
 
+    def blocks_artist(self, credit: str) -> bool:
+        """True when any artist named in the credit is one the listener hid."""
+        return bool(self.blocked_artists & artist_keys(credit))
+
     def is_blocked(self, track: TrackDTO) -> bool:
         return (
             track.id in self.unplayable_ids
             or normalize_key(track.artist, track.title) in self.blocked_tracks
-            or bool(self.blocked_artists & artist_keys(track.artist))
+            or self.blocks_artist(track.artist)
         )
 
     def knows_artist(self, credit: str) -> bool:
@@ -111,7 +115,8 @@ class TasteProfile:
             updates["is_starred"] = key in self.analytics.liked_keys
         if genres and not track.genre:
             updates["genre"] = genres[0]
-        if gain is not None:
+        # The meter only guesses for a library song that already says how loud it is
+        if gain is not None and (owned is None or track.gain_db is None):
             updates["gain_db"] = gain
         return track.model_copy(update=updates) if updates else track
 

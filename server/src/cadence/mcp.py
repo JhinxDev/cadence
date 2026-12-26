@@ -84,7 +84,7 @@ async def handle_mcp_request(
         return rpc_error(req_id, -32601, f"Unsupported MCP method: {method}")
 
     name, arguments = params.get("name"), params.get("arguments") or {}
-    if name not in TOOLS_BY_NAME:
+    if not isinstance(name, str) or name not in TOOLS_BY_NAME:
         return rpc_error(req_id, -32602, f"Unknown tool: {name}")
     if not isinstance(arguments, dict):
         return rpc_error(req_id, -32602, "Tool arguments must be an object")
@@ -125,7 +125,7 @@ async def mcp_http_endpoint(request: Request) -> Response:
         )
     try:
         payload = await request.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return JSONResponse(rpc_error(None, -32700, "The body is not JSON"), status_code=400)
 
     service: CadenceService = request.app.state.service

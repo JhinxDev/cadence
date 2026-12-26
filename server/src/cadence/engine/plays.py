@@ -10,6 +10,7 @@ from cadence.models import TrackDTO
 
 _ATTACH_WINDOW_SEC = 3 * 3600
 _LONG_LISTEN_SEC = 240.0
+_LONGEST_PAUSE_SEC = 600
 
 
 @dataclass(slots=True)
@@ -29,8 +30,12 @@ class Play:
     def local_date(self) -> date:
         """Calendar day where the listener was, worked out from the hour the player reported."""
         started = datetime.fromtimestamp(self.started_at, UTC)
-        offset = (self.hour - started.hour + 12) % 24 - 12
-        return (started + timedelta(hours=offset)).date()
+        return (started + timedelta(hours=hours_from_utc(self.hour, started.hour))).date()
+
+
+def hours_from_utc(local_hour: int, utc_hour: int) -> int:
+    """Where a listener is, from the hour they see. Covers Hawaii (-10) to New Zealand (+13)."""
+    return (local_hour - utc_hour + 10) % 24 - 10
 
 
 def counts_as_finished(listened_sec: float, duration_sec: int) -> bool:
@@ -122,6 +127,8 @@ def build_plays(events: Iterable[dict[str, Any]]) -> list[Play]:
         if play.duration_sec <= 0 or play.skipped or index + 1 >= len(plays):
             continue
         until_next = plays[index + 1].started_at - play.started_at
+        if not play.ended and until_next > play.duration_sec + _LONGEST_PAUSE_SEC:
+            continue  # The app was closed at some point, and nobody knows when
         play.listened_sec = max(play.listened_sec, float(min(play.duration_sec, until_next)))
         if play.finished is None:
             play.finished = counts_as_finished(play.listened_sec, play.duration_sec)

@@ -47,8 +47,7 @@ def current_releases(
     return [
         r.model_copy(update={"in_library": normalize_key(r.artist, r.title) in owned})
         for r in releases
-        if since <= r.release_date <= today.isoformat()
-        and artist_key(r.artist) not in profile.blocked_artists
+        if since <= r.release_date <= today.isoformat() and not profile.blocks_artist(r.artist)
     ]
 
 

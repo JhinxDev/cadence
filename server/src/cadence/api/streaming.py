@@ -37,7 +37,10 @@ class RelayResponse(StreamingResponse):
             await self.upstream.aclose()
 
 
-async def _relay(client: httpx.AsyncClient, source: StreamSource, request: Request) -> Response:
+async def _relay(
+    service: CadenceService, track_id: str, source: StreamSource, request: Request
+) -> Response:
+    client = service.http
     headers = {"accept-encoding": "identity"}
     if wanted := request.headers.get("range"):
         headers["range"] = wanted
@@ -65,8 +68,12 @@ async def _relay(client: httpx.AsyncClient, source: StreamSource, request: Reque
             await upstream.aclose()
         if error.get("code") == NavidromeError.WRONG_LOGIN:
             raise NavidromeError(str(error.get("message")), NavidromeError.WRONG_LOGIN)
+        if not source.from_library and upstream.status_code < 500:
+            await service.note_stream(track_id, works=False)
         raise offline if upstream.status_code >= 500 else track_unavailable()
 
+    if not source.from_library:
+        await service.note_stream(track_id, works=True)
     passed = {name: upstream.headers[name] for name in _PASS_ON if name in upstream.headers}
     if "content-encoding" in upstream.headers:
         passed.pop("content-length", None)
@@ -89,4 +96,4 @@ async def stream(
         return FileResponse(source.file_path, media_type=source.mime_type, headers=headers)
     if source.url is None:
         raise track_unavailable()
-    return await _relay(service.http, source, request)
+    return await _relay(service, track_id, source, request)

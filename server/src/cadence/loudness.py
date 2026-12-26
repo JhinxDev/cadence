@@ -26,6 +26,10 @@ _SILENCE_LUFS = -60.0
 _ENOUGH_SONGS = 20
 
 
+class SongUnreadable(Exception):
+    """A song could not be fetched. The message goes into the log, so it names no address."""
+
+
 def parse_summary(output: str) -> tuple[float, float | None] | None:
     """Read the summary ffmpeg's ebur128 filter prints at the end."""
     summary = output[output.rfind("Summary:") :]
@@ -134,7 +138,9 @@ class LoudnessMeter:
                     failures = 0
                 except Exception as exc:
                     failures += 1
-                    logger.warning("Could not measure %s: %s", track_id, exc)
+                    # Other errors may quote the address, which holds sign-in details
+                    why = str(exc) if isinstance(exc, SongUnreadable) else type(exc).__name__
+                    logger.warning("Could not measure %s: %s", track_id, why)
                     if failures >= 5:
                         logger.warning("Loudness measuring stopped, the next Home starts it again")
                         return

@@ -267,10 +267,12 @@ class NavidromeClient:
     async def get_song(self, username: str, password: str, song_id: str) -> dict[str, Any] | None:
         try:
             data = await self._call("getSong.view", username, password, {"id": song_id})
-            song = data.get("song")
-            return song if isinstance(song, dict) else None
-        except Exception:
-            return None
+        except NavidromeError as exc:
+            if exc.code == NavidromeError.NOT_FOUND:
+                return None
+            raise
+        song = data.get("song")
+        return song if isinstance(song, dict) else None
 
     async def remove_from_playlist(
         self, username: str, password: str, playlist_id: str, song_index: int

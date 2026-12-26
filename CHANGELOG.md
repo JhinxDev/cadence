@@ -33,6 +33,12 @@ The server and both apps were rebuilt from the inside, with one design and the s
 - Passwords and tokens in addresses reached the access log.
 - Genres stayed empty for most songs.
 - Saving the same song twice at the same time downloaded it twice.
+- When the music catalog was down for a moment, a thin Discover Mix or an artist without a genre stayed for the whole day or longer. Cadence now keeps the last good answer and asks again.
+- Saving and deleting failed for family members who may not start a library scan. The song is saved or deleted, and Navidrome notices it by itself.
+- A new download with an old date could be thrown out of the cache before it was played, and one that broke off could be played as if it were complete.
+- Days and hours were wrong for listeners in New Zealand.
+- The first Home of the day waited for the next day's songs to be prepared. It now comes first, and songs prepared for a day without listening are used at the next visit.
+- Navidrome no longer receives sign-ins and trusted headers that were meant for Cadence.
 
 ## [0.5.1] - 2026-12-25
 
