@@ -327,6 +327,8 @@ async def test_what_a_stopped_server_left_behind_is_removed(script: Path, tmp_pa
     provider = CommandAudioProvider(str(script), tmp_path / "cache")
     waiting = asyncio.create_task(provider.resolve_stream(_song("Slowly")))
     await _until((script.parent / "halfway").exists)
+    [folder] = (tmp_path / "cache" / ".unfinished").iterdir()
+    os.utime(folder, (time.time() - 7200, time.time() - 7200))
 
     restarted = CommandAudioProvider(str(script), tmp_path / "cache")
     ready, leftovers = restarted.is_ready(_song("Slowly")), _files(tmp_path / "cache")
