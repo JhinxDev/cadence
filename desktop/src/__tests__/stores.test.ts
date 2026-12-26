@@ -66,6 +66,27 @@ describe("library", () => {
     expect(paths().filter((p) => p.endsWith("getAlbumList2.view"))).toHaveLength(3);
   });
 
+  it("shows the parts that arrive when another one fails", async () => {
+    serve((url) => {
+      if (url.pathname.endsWith("getArtists.view")) return new Response("", { status: 500 });
+      if (url.pathname.endsWith("getPlaylists.view")) {
+        return subsonic({ playlists: { playlist: [{ id: "p1", name: "Road" }] } });
+      }
+      if (url.pathname.endsWith("getStarred2.view")) return subsonic({ starred2: { song: [{ id: "s1" }] } });
+      return subsonic({});
+    });
+    const library = new LibraryController(signedIn("direct"), vi.fn());
+    library.open("acct");
+    library.store.set({ artists: [{ id: "ar1", name: "Cached", reason: "", in_library: true }] });
+    await library.load();
+
+    const state = library.store.get();
+    expect(state.playlists.map((p) => p.name)).toEqual(["Road"]);
+    expect(idsOf(state.starredTracks)).toEqual(["s1"]);
+    expect(state.artists.map((a) => a.name)).toEqual(["Cached"]);
+    expect(state).toMatchObject({ likedLoaded: true, isLoading: false });
+  });
+
   it("sorts albums and songs", () => {
     const albums = [
       { id: "1", title: "Zeta", artist: "B", song_count: 1, year: 2001 },

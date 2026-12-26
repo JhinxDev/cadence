@@ -34,8 +34,8 @@ export interface LibraryState {
   playlistTracks: Record<string, Track[]>;
   albumTracks: Record<string, Track[]>;
   isLoading: boolean;
-  /** The lists came from the server in this run, so what is missing from them is really gone. */
-  loaded: boolean;
+  /** The liked songs came from the server in this run, so a missing one is really unliked. */
+  likedLoaded: boolean;
   albumSort: AlbumSort;
   artistSort: ArtistSort;
   songSort: SongSort;
@@ -51,7 +51,7 @@ const EMPTY: LibraryState = {
   playlistTracks: {},
   albumTracks: {},
   isLoading: false,
-  loaded: false,
+  likedLoaded: false,
   albumSort: "name",
   artistSort: "name",
   songSort: "title",
@@ -127,7 +127,7 @@ export class LibraryController {
     });
   }
 
-  /** All albums, every artist, playlists and liked songs. A failure keeps what was cached. */
+  /** All albums, every artist, playlists and liked songs. What fails keeps what was cached. */
   async load(): Promise<void> {
     const account = this.session.account;
     if (!account) return;
@@ -138,23 +138,21 @@ export class LibraryController {
     const generation = this.generation;
     const sequence = ++this.loadSeq;
     this.store.set({ isLoading: true });
-    try {
-      const [playlists, albums, artists, starredTracks] = await Promise.all([
-        subsonicApi.fetchPlaylists(account),
-        subsonicApi.fetchAllAlbums(account),
-        subsonicApi.fetchArtists(account),
-        subsonicApi.fetchStarredTracks(account),
-      ]);
-      if (generation !== this.generation || sequence !== this.loadSeq) return;
-      this.store.set({ playlists, albums, artists, starredTracks, loaded: true });
-      this.persist();
-    } catch {
-      // Keep showing the cached library while the server is unreachable
-    } finally {
-      if (generation === this.generation && sequence === this.loadSeq) {
-        this.store.set({ isLoading: false });
-      }
-    }
+    const isCurrent = () => generation === this.generation && sequence === this.loadSeq;
+    const part = async <T>(request: Promise<T>, show: (value: T) => Partial<LibraryState>) => {
+      const value = await request;
+      if (isCurrent()) this.store.set(show(value));
+    };
+    // Each part stands alone, so one slow or failing request cannot hide the others.
+    await Promise.allSettled([
+      part(subsonicApi.fetchPlaylists(account), (playlists) => ({ playlists })),
+      part(subsonicApi.fetchAllAlbums(account), (albums) => ({ albums })),
+      part(subsonicApi.fetchArtists(account), (artists) => ({ artists })),
+      part(subsonicApi.fetchStarredTracks(account), (starredTracks) => ({ starredTracks, likedLoaded: true })),
+    ]);
+    if (!isCurrent()) return;
+    this.persist();
+    this.store.set({ isLoading: false });
   }
 
   async loadSongs(force = false): Promise<void> {

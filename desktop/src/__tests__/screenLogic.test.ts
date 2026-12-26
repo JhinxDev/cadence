@@ -250,7 +250,7 @@ describe("the liked-songs watcher", () => {
   const watch = (accountKey: string | null) => {
     const settings = createStore({ keepLikedOffline: true, cacheLimitMb: 0 } as Settings);
     const connectivity = createStore({ online: true });
-    const library = createStore({ loaded: true, starredTracks: [makeTrack("liked", { is_starred: true })] });
+    const library = createStore({ likedLoaded: true, starredTracks: [makeTrack("liked", { is_starred: true })] });
     const downloads = createStore({
       cachedTracks: [{ id: "unliked", automatic: true }, { id: "mine", automatic: false }] as CachedTrackRecord[],
       downloadingTrackIds: new Set<string>(),

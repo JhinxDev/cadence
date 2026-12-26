@@ -108,7 +108,7 @@ export function watchLikedOffline(deps: LikedOfflineDeps): () => void {
     const plan = planLikedOffline({
       enabled: settings.keepLikedOffline,
       online,
-      likedIsCurrent: library.loaded,
+      likedIsCurrent: library.likedLoaded,
       liked: library.starredTracks,
       cached: downloads.cachedTracks,
       busy: downloads.downloadingTrackIds,

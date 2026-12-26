@@ -735,8 +735,11 @@ export class PlaybackController {
         this.skipFailed("This track isn't available right now.");
         return;
       case "library_offline":
-      case "offline":
         this.halt(problem, position);
+        return;
+      case "offline":
+        // This computer is online, so it is the server that doesn't answer.
+        this.halt(problem, position, "Your music server can't be reached. Your queue is kept.");
         return;
       case "server_error":
       case "playable":
