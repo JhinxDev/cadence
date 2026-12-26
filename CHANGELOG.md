@@ -2,7 +2,7 @@
 
 All notable changes to Cadence will be documented in this file.
 
-## Unreleased
+## [0.6.0] - 2026-12-26
 
 The server and both apps were rebuilt from the inside, with one design and the same words everywhere.
 
@@ -56,6 +56,10 @@ The server and both apps were rebuilt from the inside, with one design and the s
 - When the music catalog was down for a moment, a thin Discover Mix or an artist without a genre stayed for the whole day or longer. Cadence now keeps the last good answer and asks again. While the catalog hangs, pages stop waiting for it after a few seconds.
 - Saving and deleting failed for family members who may not start a library scan. The song is saved or deleted, and Navidrome notices it by itself.
 - A new download with an old date could be thrown out of the cache before it was played, and one that broke off could be played as if it were complete.
+- Removing a song from a playlist could remove a different one when the playlist had changed on another device. The apps now check first, and load the list again instead of writing over it.
+- "Song [Live]" and "Song [Remix]" counted as the studio version, so they could not be saved, and deleting one could delete the other.
+- One failed request left the whole library empty in the Windows app.
+- When a connection died without an error, for example on a weak mobile network, the music stayed silent. Both apps now load the song again at the same place.
 - Days and hours were wrong for listeners in New Zealand.
 - The first Home of a day took up to 15 seconds, because background lookups used up the catalog's request limit. They now let a waiting page go first, and songs prepared for a day without listening are used at the next visit.
 - Navidrome no longer receives sign-ins and trusted headers that were meant for Cadence.
