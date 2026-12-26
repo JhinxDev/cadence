@@ -31,13 +31,14 @@ export function PlaylistPage({ playlist }: { playlist: PlaylistSummary }) {
     const next = [...songs];
     const [moved] = next.splice(from, 1);
     next.splice(to, 0, moved);
-    void reorderPlaylist(playlist.id, next);
+    void reorderPlaylist(playlist.id, next, songs);
   };
 
   const remove = async (indexes: number[]) => {
+    // The rows these numbers belong to: a menu can stay open while the list behind it changes.
     const before = songs;
     const after = songs.filter((_, i) => !indexes.includes(i));
-    if (!(await removeFromPlaylist(playlist.id, indexes))) return;
+    if (!(await removeFromPlaylist(playlist.id, indexes, before))) return;
     const what = indexes.length === 1 ? before[indexes[0]]?.title ?? "the song" : `${indexes.length} songs`;
     app.ui.showToast(`Removed ${what} from the playlist`, {
       label: "Undo",

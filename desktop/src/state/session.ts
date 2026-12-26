@@ -124,7 +124,7 @@ export class SessionController {
     if (generation !== this.generation) return;
     if (password) {
       this.store.set({ account: { ...(this.account as UserAccount), password } });
-    } else {
+    } else if (password === null || !account.bearerToken) {
       // The library and playlists need it. Cached data stays for the next sign-in.
       this.generation += 1;
       this.store.set({ account: null, authError: "Sign in again to reconnect to your server." });

@@ -603,6 +603,9 @@ export interface SongFile {
   path: string;
   suffix: string | null;
   size: number | null;
+  title: string;
+  artist: string;
+  album: string;
 }
 
 /** The file behind a library song, so a delete can name it. Null when the server has none. */
@@ -611,12 +614,20 @@ export async function fetchSongFile(
   songId: string,
   signal?: AbortSignal
 ): Promise<SongFile | null> {
-  const data = await callSubsonic<{ song?: { path?: string; suffix?: string; size?: number } }>(
+  const data = await callSubsonic<{ song?: RawSong & { path?: string; suffix?: string; size?: number } }>(
     account,
     "getSong.view",
     { id: songId },
     { signal }
   );
   const song = data.song;
-  return song?.path ? { path: song.path, suffix: song.suffix ?? null, size: song.size ?? null } : null;
+  if (!song?.path) return null;
+  return {
+    path: song.path,
+    suffix: song.suffix ?? null,
+    size: song.size ?? null,
+    title: song.title ?? "",
+    artist: song.artist ?? "",
+    album: song.album ?? "",
+  };
 }

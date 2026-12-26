@@ -168,6 +168,17 @@ describe("library", () => {
     expect(server.ids).toEqual(["b", "c"]);
   });
 
+  it("does not remove another song when the list reloaded behind an open menu", async () => {
+    const server = playlistServer("a", "b", "c", "d");
+    const { library } = await openPlaylist();
+    const whenOpened = library.getCachedPlaylistTracks("p1")!;
+    server.ids = ["b", "c", "d"];
+    await library.loadPlaylistTracks("p1");
+
+    expect(await library.removeFromPlaylist("p1", [1], whenOpened)).toBe(false);
+    expect(server.ids).toEqual(["b", "c", "d"]);
+  });
+
   it("brings removed songs back only while the list is still the one after the removal", async () => {
     const server = playlistServer("a");
     const { library } = await openPlaylist();
@@ -516,6 +527,14 @@ describe("downloads", () => {
     // Still waiting when it was asked for, so it starts as the listener's own.
     expect(t.running.get("c")!.options.automatic).toBe(false);
     expect(t.running.get("b")!.options.automatic).toBe(true);
+  });
+
+  it("keeps a failed download the listener's own when it is tried again by itself", async () => {
+    const t = manager();
+    t.downloads.enqueue(tracks("a"));
+    await t.fail("a");
+    t.downloads.enqueue(tracks("a"), { automatic: true });
+    expect(t.running.get("a")!.options.automatic).toBe(false);
   });
 
   it("cancels and retries single songs and whole albums", async () => {

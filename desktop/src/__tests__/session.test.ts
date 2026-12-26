@@ -4,13 +4,15 @@ import { accountKey, STORAGE_KEYS } from "../lib/storage";
 import { SessionController } from "../state/session";
 import { jsonResponse } from "./helpers";
 
-const credentialStore = vi.hoisted(() => ({ refuses: false }));
+const credentialStore = vi.hoisted(() => ({ refuses: false, unreadable: false }));
 vi.mock("../api/credentials", async (importOriginal) => {
   const real = await importOriginal<typeof import("../api/credentials")>();
   return {
     ...real,
     savePassword: async (account: string, password: string) =>
       credentialStore.refuses ? false : real.savePassword(account, password),
+    loadPassword: async (account: string) =>
+      credentialStore.unreadable ? undefined : real.loadPassword(account),
   };
 });
 
@@ -84,6 +86,24 @@ describe("the stored password", () => {
     credentialStore.refuses = false;
     await new SessionController().restore();
     expect(everythingStored()).not.toContain("s3cret");
+  });
+
+  it("asks for a new sign-in when it is gone, but not when it can't be read right now", async () => {
+    fakeServer();
+    localStorage.setItem(
+      STORAGE_KEYS.account,
+      JSON.stringify({ serverUrl: SERVER, username: "nobody", bearerToken: "t" })
+    );
+    credentialStore.unreadable = true;
+    const locked = new SessionController();
+    await locked.restore();
+    expect(locked.account?.username).toBe("nobody");
+
+    credentialStore.unreadable = false;
+    const gone = new SessionController();
+    await gone.restore();
+    expect(gone.account).toBeNull();
+    expect(gone.store.get().authError).toMatch(/sign in again/i);
   });
 
   it("is never written when signing in", async () => {

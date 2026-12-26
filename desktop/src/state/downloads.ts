@@ -131,7 +131,10 @@ export class DownloadManager {
       received: 0,
       total: null,
       error: null,
-      automatic: Boolean(options.automatic),
+      // Trying a failed download again does not take it away from the listener who asked for it.
+      automatic:
+        Boolean(options.automatic) &&
+        !(known.get(track.id)?.status === "error" && known.get(track.id)?.automatic === false),
     }));
     this.publish(
       [...this.store.get().jobs.filter((j) => !ids.has(j.trackId)), ...jobs],

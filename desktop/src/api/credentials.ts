@@ -20,12 +20,13 @@ export async function savePassword(account: string, password: string): Promise<b
   }
 }
 
-export async function loadPassword(account: string): Promise<string | null> {
+/** Null when nothing is stored, undefined when the store could not be read. */
+export async function loadPassword(account: string): Promise<string | null | undefined> {
   if (!isTauriRuntime()) return memory.get(account) ?? null;
   try {
     return await invoke<string | null>("credential_get", { account });
   } catch {
-    return null;
+    return undefined;
   }
 }
 

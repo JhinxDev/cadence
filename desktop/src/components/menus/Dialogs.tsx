@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { fetchSongFile } from "../../api/subsonicClient";
+import { fetchSongFile, type SongFile } from "../../api/subsonicClient";
 import { useApp, useUiActions, useUiState, type DialogRequest } from "../../state/CadenceContext";
 import type { Track } from "../../types/cadence";
 import { plural } from "../../lib/format";
@@ -10,35 +10,47 @@ import { Dialog } from "../ui/Dialog";
 function DeleteTrackDialog({ track }: { track: Track }) {
   const app = useApp();
   const ui = useUiActions();
-  const [file, setFile] = useState<string | null>(null);
+  const [file, setFile] = useState<Pick<SongFile, "path" | "title" | "artist" | "album"> | null>(null);
+  const [failed, setFailed] = useState(false);
+  const libraryId = app.actions.libraryId(track);
+  // A saved catalog song is known by its library copy, so the dialog names that one.
+  const mustLookUp = libraryId !== track.id;
 
   useEffect(() => {
     const account = app.session.account;
     if (!account) return;
     if (account.isDemo) {
-      setFile(`${track.artist}/${track.album}/${track.title}.flac`);
+      setFile({ ...track, path: `${track.artist}/${track.album}/${track.title}.flac` });
       return;
     }
     const request = new AbortController();
-    fetchSongFile(account, app.actions.libraryId(track), request.signal)
-      .then((found) => setFile(found?.path ?? null))
-      // Without the path the dialog still names the song, artist and album.
-      .catch(() => {});
+    fetchSongFile(account, libraryId, request.signal)
+      .then((found) => {
+        setFile(found);
+        setFailed(!found);
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setFailed(true);
+      });
     return () => request.abort();
-  }, [app, track]);
+  }, [app, track, libraryId]);
+  const named = mustLookUp ? file : track;
 
   return (
     <Dialog title="Delete from library?" onClose={ui.cancelDelete}>
       <p>
-        {track.title} by {track.artist}, from {track.album}. The file is removed from the server and
-        cannot be brought back.
+        {named
+          ? `${named.title} by ${named.artist}, from ${named.album}. The file is removed from the server and cannot be brought back.`
+          : failed
+            ? "The server didn't say which file this is, so it can't be deleted now."
+            : "Looking up the file"}
       </p>
-      {file ? <div className="dialog-file">{file}</div> : null}
+      {file ? <div className="dialog-file">{file.path}</div> : null}
       <div className="dialog-actions">
         <Button data-autofocus="" onClick={ui.cancelDelete}>
           Cancel
         </Button>
-        <Button variant="danger" onClick={() => void app.actions.confirmDelete(track)}>
+        <Button variant="danger" disabled={!named} onClick={() => void app.actions.confirmDelete(track)}>
           Delete file
         </Button>
       </div>

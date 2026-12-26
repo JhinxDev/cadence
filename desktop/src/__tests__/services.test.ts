@@ -451,14 +451,20 @@ describe("plain Navidrome playlists and artwork", () => {
             status: "ok",
             ...(String(url).includes("getStarred2")
               ? { starred2: { song: [{ id: "s", title: "T", starred: "2026-12-01T10:00:00Z" }] } }
-              : { song: { id: "s", path: "A/B/T.flac", suffix: "flac", size: 9 } }),
+              : { song: { id: "s", title: "T", artist: "A", album: "B", path: "A/B/T.flac", suffix: "flac", size: 9 } }),
           },
         })
       )
     );
     const [liked] = await subsonicApi.fetchStarredTracks(direct);
     expect(liked.starred_at).toBe("2026-12-01T10:00:00Z");
-    expect(await subsonicApi.fetchSongFile(direct, "s")).toEqual({ path: "A/B/T.flac", suffix: "flac", size: 9 });
+    expect(await subsonicApi.fetchSongFile(direct, "s")).toMatchObject({
+      path: "A/B/T.flac",
+      title: "T",
+      artist: "A",
+      album: "B",
+      size: 9,
+    });
     // The demo's covers are drawn into the address itself.
     expect(cadenceApi.resolveArtworkUrl(direct, "data:image/png;base64,AA==")).toBe("data:image/png;base64,AA==");
   });

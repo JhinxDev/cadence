@@ -7,7 +7,7 @@ import type { CrossfadeAudioEngine } from "../audio/crossfadeEngine";
 import { STORAGE_KEYS } from "../lib/storage";
 import { createCadenceApp, type CadenceApp } from "../state/app";
 import { createSettingsStore } from "../state/settings";
-import { FakeEngine } from "./helpers";
+import { companionAccount, FakeEngine, jsonResponse, makeTrack } from "./helpers";
 
 beforeEach(() => {
   localStorage.clear();
@@ -183,6 +183,24 @@ describe("song menu", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(app.library.store.get().songs.some((t) => t.id === track.id)).toBe(true);
+  });
+
+  it("names the library copy of a saved catalog song before it can be deleted", async () => {
+    const app = demo();
+    const track = { ...makeTrack("ext:deezer:1", { in_library: false }), title: "Kite [Live]" };
+    act(() => app.session.store.set({ account: { ...companionAccount } }));
+    let answer!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+    act(() => {
+      app.actions.store.set({ savedMap: { [track.id]: "nav-1" } });
+      app.ui.requestDelete(track);
+    });
+    const button = () => screen.getByRole<HTMLButtonElement>("button", { name: "Delete file" });
+    expect(button().disabled).toBe(true);
+    const song = { id: "nav-1", title: "Kite", artist: "A", album: "Studio", path: "A/Studio/Kite.flac" };
+    await act(async () => answer(jsonResponse({ "subsonic-response": { status: "ok", song } })));
+    expect(button().disabled).toBe(false);
+    expect(screen.getByText(/^Kite by A, from Studio\./)).toBeTruthy();
   });
 });
 

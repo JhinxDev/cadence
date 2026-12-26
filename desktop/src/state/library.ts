@@ -399,9 +399,12 @@ export class LibraryController {
       subsonicApi.reorderPlaylist(account, playlistId, this.split(tracks).ids)
     );
 
-  /** Removes exactly the rows at `indexes`, so a duplicate keeps its other copy. */
-  removeFromPlaylist = async (playlistId: string, indexes: number[]): Promise<boolean> => {
-    const before = this.getCachedPlaylistTracks(playlistId);
+  /** Removes exactly the rows at `indexes` of `before`, so a duplicate keeps its other copy. */
+  removeFromPlaylist = async (
+    playlistId: string,
+    indexes: number[],
+    before = this.getCachedPlaylistTracks(playlistId)
+  ): Promise<boolean> => {
     if (!before) return false;
     const after = before.filter((_, i) => !indexes.includes(i));
     return this.changeRows(playlistId, before, after, "Could not remove the song from the playlist", (account) =>

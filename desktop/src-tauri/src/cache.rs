@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::future::Future;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -98,6 +98,8 @@ pub struct CacheManager {
     /// Running downloads and their cancel flags, by track id.
     active: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// 0 means no limit.
+    /// The list on disk exists but could not be read.
+    unread_index: AtomicBool,
     limit_bytes: AtomicU64,
     part_counter: AtomicU64,
     http: reqwest::Client,
@@ -247,6 +249,20 @@ async fn watched<F: Future>(
     }
 }
 
+/// Reads a file that a backup or virus scanner may hold for a moment.
+fn read_patiently(path: &Path) -> io::Result<Vec<u8>> {
+    let mut tries = 0;
+    loop {
+        match fs::read(path) {
+            Err(e) if e.kind() != ErrorKind::NotFound && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
 impl CacheManager {
     pub fn new(app_data_dir: PathBuf) -> Result<Self, String> {
         Self::with_read_timeout(app_data_dir, READ_TIMEOUT)
@@ -268,23 +284,21 @@ impl CacheManager {
         }
 
         let mut map = HashMap::new();
-        if let Ok(raw) = fs::read(&index_path) {
-            match serde_json::from_slice::<Vec<CachedTrackRecord>>(&raw) {
-                Ok(list) => {
-                    for rec in list {
-                        if Self::is_safe_file_name(&rec.file_name)
-                            && root_dir.join(&rec.file_name).exists()
-                        {
-                            map.insert(rec.id.clone(), rec);
-                        }
+        let list = read_patiently(&index_path)
+            .and_then(|raw| Ok(serde_json::from_slice::<Vec<CachedTrackRecord>>(&raw)?));
+        let unread = match list {
+            Ok(list) => {
+                for rec in list {
+                    if Self::is_safe_file_name(&rec.file_name)
+                        && root_dir.join(&rec.file_name).exists()
+                    {
+                        map.insert(rec.id.clone(), rec);
                     }
                 }
-                // Kept aside: the next download would write over the only list of what is here.
-                Err(_) => {
-                    let _ = fs::rename(&index_path, root_dir.join("index.broken.json"));
-                }
+                false
             }
-        }
+            Err(e) => e.kind() != ErrorKind::NotFound,
+        };
 
         // No overall timeout: a large file on a slow line is fine while data keeps arriving.
         let http = reqwest::Client::builder()
@@ -297,6 +311,7 @@ impl CacheManager {
             index_path,
             entries: Mutex::new(map),
             active: Mutex::new(HashMap::new()),
+            unread_index: AtomicBool::new(unread),
             limit_bytes: AtomicU64::new(0),
             part_counter: AtomicU64::new(0),
             http,
@@ -321,6 +336,12 @@ impl CacheManager {
         records.sort_by_key(|a| Reverse(a.saved_at));
         let json = serde_json::to_string_pretty(&records)
             .map_err(|e| format!("Failed to serialize cache index: {e}"))?;
+        if self.unread_index.load(Ordering::SeqCst) {
+            // Kept aside instead of written over: it is the only list of the files already here.
+            fs::rename(&self.index_path, self.root_dir.join("index.broken.json"))
+                .map_err(|e| format!("The download list is in use by another program: {e}"))?;
+            self.unread_index.store(false, Ordering::SeqCst);
+        }
         let tmp = self.root_dir.join("index.json.tmp");
         // On disk before it replaces the old list, so a power cut cannot leave an empty one.
         File::create(&tmp)
@@ -911,9 +932,33 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("index.json"), b"[{\"id\": \"a\"").unwrap();
 
-        assert!(manager(&dir).list("me").is_empty());
+        let cache = manager(&dir);
+        assert!(cache.list("me").is_empty());
+        let url = serve(reply("200 OK", "audio/mpeg", &mp3(5000)));
+        fetch(&cache, track("b", "me", false), url).unwrap();
+        assert_eq!(manager(&dir).list("me").len(), 1);
         let kept = fs::read(folder.join("index.broken.json")).unwrap();
         assert_eq!(kept, b"[{\"id\": \"a\"");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_index_is_never_written_over() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new();
+        let url = || serve(reply("200 OK", "audio/mpeg", &mp3(5000)));
+        fetch(&manager(&dir), track("a", "me", false), url()).unwrap();
+        let folder = dir.0.join("offline_cache");
+        let index = folder.join("index.json");
+        let before = fs::read(&index).unwrap();
+
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&index).unwrap();
+        let cache = manager(&dir);
+        assert!(fetch(&cache, track("b", "me", false), url()).is_err());
+        drop(lock);
+        assert_eq!(fs::read(&index).unwrap(), before);
+        fetch(&cache, track("b", "me", false), url()).unwrap();
+        assert_eq!(fs::read(folder.join("index.broken.json")).unwrap(), before);
     }
 
     #[test]
