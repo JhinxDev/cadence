@@ -1,11 +1,13 @@
 """Transparent streaming-safe OpenSubsonic /rest/* proxy to Navidrome."""
 
-from collections.abc import AsyncIterator
 from pathlib import PurePosixPath
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import Response
+
+from cadence.api.streaming import RelayResponse
+from cadence.services import CadenceService, library_offline
 
 router = APIRouter(tags=["subsonic-proxy"])
 
@@ -32,6 +34,13 @@ _HOP_BY_HOP_RESPONSE = {
     "upgrade",
     "content-encoding",
 }
+_CHANGES_LIBRARY = {
+    "star",
+    "unstar",
+    "createPlaylist",
+    "updatePlaylist",
+    "deletePlaylist",
+}
 
 
 def _validate_subpath(subpath: str) -> str:
@@ -47,47 +56,42 @@ def _validate_subpath(subpath: str) -> str:
 @router.api_route("/rest/{subpath:path}", methods=["GET", "POST"])
 async def proxy_subsonic(subpath: str, request: Request) -> Response:
     safe_subpath = _validate_subpath(subpath)
-    navidrome_url = request.app.state.settings.navidrome_url.rstrip("/")
-    target = f"{navidrome_url}/rest/{safe_subpath}"
+    service: CadenceService = request.app.state.service
+    client: httpx.AsyncClient = request.app.state.http_client
+    target = f"{service.settings.navidrome_url.rstrip('/')}/rest/{safe_subpath}"
 
     headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP_REQUEST}
     headers["accept-encoding"] = "identity"
     body = await request.body()
-
-    shared_client: httpx.AsyncClient | None = getattr(request.app.state, "http_client", None)
-    owns_client = shared_client is None
-    client = shared_client or httpx.AsyncClient(timeout=30.0, follow_redirects=True)
-    req = client.build_request(
-        method=request.method,
-        url=target,
-        params=request.query_params.multi_items(),
-        headers=headers,
-        content=body if body else None,
-    )
     try:
-        upstream = await client.send(req, stream=True)
+        upstream = await client.send(
+            client.build_request(
+                method=request.method,
+                url=target,
+                params=request.query_params.multi_items(),
+                headers=headers,
+                content=body if body else None,
+            ),
+            stream=True,
+        )
     except httpx.HTTPError as exc:
-        if owns_client:
-            await client.aclose()
-        raise HTTPException(status_code=502, detail="Navidrome server unreachable") from exc
+        raise library_offline() from exc
 
     excluded = set(_HOP_BY_HOP_RESPONSE)
-    if "content-encoding" in {k.lower() for k in upstream.headers}:
+    if "content-encoding" in upstream.headers:
         excluded.add("content-length")
-    resp_headers = {k: v for k, v in upstream.headers.items() if k.lower() not in excluded}
-
-    async def stream_body() -> AsyncIterator[bytes]:
+    passed = {k: v for k, v in upstream.headers.items() if k.lower() not in excluded}
+    username = request.query_params.get("u")
+    if username and safe_subpath.removesuffix(".view") in _CHANGES_LIBRARY:
+        # These answers are short. Reading them tells whether the mixes need a fresh library
         try:
-            async for chunk in upstream.aiter_bytes(65536):
-                yield chunk
+            content = await upstream.aread()
+        except httpx.HTTPError as exc:
+            raise library_offline() from exc
         finally:
             await upstream.aclose()
-            if owns_client:
-                await client.aclose()
-
-    return StreamingResponse(
-        stream_body(),
-        status_code=upstream.status_code,
-        headers=resp_headers,
-        media_type=upstream.headers.get("content-type"),
-    )
+        if b'"ok"' in content:
+            service.engine.library_changed(username)
+        passed.pop("content-length", None)
+        return Response(content, status_code=upstream.status_code, headers=passed)
+    return RelayResponse(upstream, passed)

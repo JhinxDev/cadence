@@ -7,6 +7,14 @@ from typing import Protocol
 from cadence.models import TrackDTO
 
 
+class TrackUnavailable(RuntimeError):
+    """This one track cannot be delivered. Others may still work."""
+
+
+class ProviderBroken(RuntimeError):
+    """The provider itself is not working, which says nothing about the track."""
+
+
 @dataclass(frozen=True, slots=True)
 class ResolvedAudio:
     """Resolved audio stream or local file ready for HTTP Range streaming or saving."""
@@ -24,6 +32,10 @@ class AudioProvider(Protocol):
     name: str
     supports_full_save: bool
 
+    def is_ready(self, track: TrackDTO) -> bool:
+        """True when playing the track needs no preparation."""
+        ...
+
     async def resolve_stream(self, track: TrackDTO) -> ResolvedAudio:
         """Resolve an audio stream or cached file for playback."""
         ...
@@ -31,3 +43,5 @@ class AudioProvider(Protocol):
     async def acquire_for_library(self, track: TrackDTO, target_dir: Path) -> ResolvedAudio:
         """Acquire full-length audio ready to be tagged and moved into Navidrome."""
         ...
+
+    async def aclose(self) -> None: ...

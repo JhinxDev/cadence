@@ -1,6 +1,7 @@
 """LRU disk cache manager for resolved discovery audio streams."""
 
-import time
+import contextlib
+import os
 from pathlib import Path
 
 
@@ -19,7 +20,7 @@ def enforce_cache_limit(cache_dir: Path, max_mb: int) -> None:
         except OSError:
             continue
         total += stat.st_size
-        files.append((stat.st_atime or stat.st_mtime, stat.st_size, path))
+        files.append((stat.st_mtime, stat.st_size, path))
 
     if total <= max_bytes:
         return
@@ -37,11 +38,5 @@ def enforce_cache_limit(cache_dir: Path, max_mb: int) -> None:
 
 def touch_cache_file(path: Path) -> None:
     """Bump access/modification time so LRU keeps hot tracks."""
-    try:
-        now = time.time()
-        path.touch(exist_ok=True)
-        import os
-
-        os.utime(path, (now, now))
-    except OSError:
-        pass
+    with contextlib.suppress(OSError):
+        os.utime(path)

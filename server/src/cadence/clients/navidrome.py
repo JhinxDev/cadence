@@ -7,11 +7,26 @@ from urllib.parse import urlencode
 
 import httpx
 
+from cadence.levels import gain_from_tags
 from cadence.models import AlbumCardDTO, TrackDTO
 
 
 class NavidromeError(RuntimeError):
     """Raised when Navidrome rejects or fails a Subsonic API call."""
+
+    WRONG_LOGIN = 40
+    NOT_FOUND = 70
+
+    def __init__(self, message: str, code: int = 0) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _form(params: list[tuple[str, str]]) -> dict[str, list[str]]:
+    form: dict[str, list[str]] = {}
+    for key, value in params:
+        form.setdefault(key, []).append(value)
+    return form
 
 
 class NavidromeClient:
@@ -57,26 +72,35 @@ class NavidromeClient:
                 if v is not None:
                     query[k] = str(v)
 
+        return await self._send(endpoint, list(query.items()))
+
+    async def _send(self, endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
         url = f"{self.base_url}/rest/{endpoint}"
+        # A form body keeps long song lists out of the address, where servers cap the length
         if self._client is not None:
-            resp = await self._client.get(url, params=query, timeout=10.0)
+            resp = await self._client.post(url, data=_form(params), timeout=15.0)
         else:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.get(url, params=query)
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(url, data=_form(params))
 
         resp.raise_for_status()
         payload = resp.json().get("subsonic-response", {})
         if payload.get("status") != "ok":
             err = payload.get("error", {})
-            raise NavidromeError(err.get("message", f"Navidrome error on {endpoint}"))
+            raise NavidromeError(
+                err.get("message", f"Navidrome error on {endpoint}"), int(err.get("code") or 0)
+            )
         return payload
 
     async def ping(self, username: str, password: str) -> bool:
+        """True when Navidrome accepts the login. Connection problems are raised as they are."""
         try:
             await self._call("ping.view", username, password)
-            return True
-        except Exception:
-            return False
+        except NavidromeError as exc:
+            if exc.code == NavidromeError.WRONG_LOGIN:
+                return False
+            raise
+        return True
 
     async def server_reachable(self) -> bool:
         url = f"{self.base_url}/ping"
@@ -111,8 +135,13 @@ class NavidromeClient:
             navidrome_id=song_id,
             year=song.get("year"),
             genre=song.get("genre"),
-            bpm=song.get("bpm"),
+            bpm=song.get("bpm") or None,
             play_count=play_count,
+            album_id=song.get("albumId"),
+            artist_id=song.get("artistId"),
+            track_number=song.get("track"),
+            disc_number=song.get("discNumber"),
+            gain_db=gain_from_tags(song.get("replayGain")),
         )
 
     @staticmethod
@@ -205,34 +234,30 @@ class NavidromeClient:
         username: str,
         password: str,
         page_size: int = 1000,
-        max_songs: int = 5000,
+        max_songs: int = 50_000,
     ) -> list[dict[str, Any]]:
-        """Page through search3 with an empty query to index owned library tracks."""
+        """Page through search3 with an empty query to index owned library tracks.
+
+        Raises when a page fails: half a library would make owned songs look new.
+        """
         songs: list[dict[str, Any]] = []
-        offset = 0
-        try:
-            while offset < max_songs:
-                data = await self._call(
-                    "search3.view",
-                    username,
-                    password,
-                    {
-                        "query": "",
-                        "songCount": page_size,
-                        "songOffset": offset,
-                        "albumCount": 0,
-                        "artistCount": 0,
-                    },
-                )
-                batch = data.get("searchResult3", {}).get("song", [])
-                if not batch:
-                    break
-                songs.extend(batch)
-                if len(batch) < page_size:
-                    break
-                offset += page_size
-        except Exception:
-            return songs
+        while len(songs) < max_songs:
+            data = await self._call(
+                "search3.view",
+                username,
+                password,
+                {
+                    "query": "",
+                    "songCount": page_size,
+                    "songOffset": len(songs),
+                    "albumCount": 0,
+                    "artistCount": 0,
+                },
+            )
+            batch = (data.get("searchResult3") or {}).get("song") or []
+            songs.extend(batch)
+            if len(batch) < page_size:
+                break
         return songs
 
     async def star(self, username: str, password: str, item_id: str, starred: bool = True) -> None:
@@ -278,30 +303,32 @@ class NavidromeClient:
         except Exception:
             return None
 
+    async def create_playlist(
+        self, username: str, password: str, name: str, song_ids: list[str]
+    ) -> str:
+        params = [*self._auth_params(username, password).items(), ("name", name)]
+        params += [("songId", song_id) for song_id in song_ids]
+        data = await self._send("createPlaylist.view", params)
+        return str((data.get("playlist") or {}).get("id") or "")
+
+    async def add_to_playlist(
+        self, username: str, password: str, playlist_id: str, song_ids: list[str]
+    ) -> None:
+        if not song_ids:
+            return
+        params = [*self._auth_params(username, password).items(), ("playlistId", playlist_id)]
+        params += [("songIdToAdd", song_id) for song_id in song_ids]
+        await self._send("updatePlaylist.view", params)
+
     async def sync_playlist(
         self, username: str, password: str, name: str, song_ids: list[str]
     ) -> None:
+        """Create the playlist, or replace the songs of the one with this name."""
         if not song_ids:
             return
         playlists = await self.get_playlists(username, password)
         existing = next((p for p in playlists if p.get("name") == name), None)
-        query = self._auth_params(username, password)
-        params: list[tuple[str, str]] = list(query.items())
-        if existing:
-            params.append(("playlistId", str(existing["id"])))
-        else:
-            params.append(("name", name))
-        for sid in song_ids:
-            params.append(("songId", sid))
-
-        url = f"{self.base_url}/rest/createPlaylist.view"
-        if self._client is not None:
-            resp = await self._client.get(url, params=params, timeout=10.0)
-        else:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.get(url, params=params)
-        resp.raise_for_status()
-        payload = resp.json().get("subsonic-response", {})
-        if payload.get("status") != "ok":
-            err = payload.get("error", {})
-            raise NavidromeError(err.get("message", "Navidrome error on createPlaylist.view"))
+        params = [*self._auth_params(username, password).items()]
+        params.append(("playlistId", str(existing["id"])) if existing else ("name", name))
+        params += [("songId", song_id) for song_id in song_ids]
+        await self._send("createPlaylist.view", params)

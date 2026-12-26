@@ -1,4 +1,4 @@
-"""Live listening telemetry, affinity scoring, and time-of-day intelligence."""
+"""What one listener plays, finishes and skips, and what that says about their taste."""
 
 import math
 import time
@@ -7,7 +7,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from cadence.clients.catalog import normalize_key
+from cadence.clients.catalog import artist_key, lead_artist, normalize_key, split_artists
+from cadence.engine.library import LibrarySnapshot
+from cadence.engine.plays import Play, build_plays, track_from_event
 from cadence.models import ArtistCardDTO, ListeningPulseDTO, TrackDTO
 
 TIME_BUCKETS: dict[str, tuple[str, str]] = {
@@ -17,23 +19,9 @@ TIME_BUCKETS: dict[str, tuple[str, str]] = {
     "late_night": ("Late Night", "#8B5CF6"),
 }
 
-_SKIP_SUPPRESS_SEC = 48 * 3600
-_SEVEN_DAYS_SEC = 7 * 86400
-
-
-def resolve_time_bucket(local_hour: int | None = None) -> tuple[str, str, str]:
-    """Return (bucket_key, label, accent_hex) for the listener's local hour."""
-    hour = local_hour % 24 if local_hour is not None else datetime.now().hour
-    if 5 <= hour <= 11:
-        key = "morning"
-    elif 12 <= hour <= 16:
-        key = "afternoon"
-    elif 17 <= hour <= 21:
-        key = "evening"
-    else:
-        key = "late_night"
-    label, accent = TIME_BUCKETS[key]
-    return key, label, accent
+_DAY = 86400
+_WEEK = 7 * _DAY
+_SKIP_REST_SEC = 48 * 3600
 
 
 def hour_to_bucket(hour: int) -> str:
@@ -47,39 +35,37 @@ def hour_to_bucket(hour: int) -> str:
     return "late_night"
 
 
+def resolve_time_bucket(local_hour: int | None = None) -> tuple[str, str, str]:
+    """Return (bucket_key, label, accent_hex) for the listener's local hour."""
+    key = hour_to_bucket(local_hour if local_hour is not None else datetime.now().hour)
+    label, accent = TIME_BUCKETS[key]
+    return key, label, accent
+
+
 @dataclass
 class TrackAffinity:
     key: str
+    track: TrackDTO
     plays_total: int = 0
     plays_7d: int = 0
     completes: int = 0
     skips: int = 0
-    completion_sum: float = 0.0
-    completion_samples: int = 0
     last_played_at: int = 0
     last_skipped_at: int = 0
-    listened_sec_7d: float = 0.0
-    time_bucket_hits: Counter[str] = field(default_factory=Counter)
-    source: str = "library"
-    last_track: TrackDTO | None = None
-
-    @property
-    def avg_completion(self) -> float:
-        if self.completion_samples <= 0:
-            return 1.0 if self.completes > 0 else 0.0
-        return min(1.0, self.completion_sum / self.completion_samples)
+    buckets: Counter[str] = field(default_factory=Counter)
 
 
 @dataclass
 class ArtistAffinity:
     name: str
     score: float = 0.0
+    plays_total: int = 0
     plays_7d: int = 0
     completes: int = 0
     skips: int = 0
     last_played_at: int = 0
     artwork_url: str | None = None
-    time_bucket_hits: Counter[str] = field(default_factory=Counter)
+    buckets: Counter[str] = field(default_factory=Counter)
 
 
 @dataclass
@@ -87,436 +73,250 @@ class UserAnalytics:
     time_bucket: str
     time_label: str
     time_accent: str
+    now: int = 0
     last_event_id: int = 0
+    plays: list[Play] = field(default_factory=list)
     total_plays_7d: int = 0
     minutes_listened_7d: int = 0
     completion_rate: float = 0.0
     track_stats: dict[str, TrackAffinity] = field(default_factory=dict)
     artist_stats: dict[str, ArtistAffinity] = field(default_factory=dict)
-    genre_scores: Counter[str] = field(default_factory=Counter)
     vibe_breakdown: dict[str, int] = field(default_factory=dict)
     recent_tracks: list[TrackDTO] = field(default_factory=list)
     skipped_keys_recent: set[str] = field(default_factory=set)
-    worth_saving_candidates: list[TrackDTO] = field(default_factory=list)
-    top_track_dtos: list[TrackDTO] = field(default_factory=list)
+    liked_keys: set[str] = field(default_factory=set)
+    worth_saving: list[TrackDTO] = field(default_factory=list)
 
-    def artist_affinity(self, artist: str) -> ArtistAffinity | None:
-        return self.artist_stats.get(artist.strip().lower())
+    def artist_affinity(self, credit: str) -> ArtistAffinity | None:
+        return self.artist_stats.get(artist_key(lead_artist(credit)))
 
     def track_affinity(self, artist: str, title: str) -> TrackAffinity | None:
         return self.track_stats.get(normalize_key(artist, title))
+
+    def last_heard(self, key: str) -> int:
+        stat = self.track_stats.get(key)
+        return max(stat.last_played_at, stat.last_skipped_at) if stat else 0
+
+
+def plural(count: int, word: str) -> str:
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
 def build_user_analytics(
     events: list[dict[str, Any]],
     *,
-    library_songs: list[dict[str, Any]] | None = None,
-    library_keys: set[str] | None = None,
+    library: LibrarySnapshot | None = None,
     local_hour: int | None = None,
     now_ts: int | None = None,
 ) -> UserAnalytics:
-    """Aggregate SQLite listening events and Navidrome play counts into live analytics."""
     now = int(now_ts if now_ts is not None else time.time())
-    bucket_key, bucket_label, bucket_accent = resolve_time_bucket(local_hour)
+    bucket, label, accent = resolve_time_bucket(local_hour)
+    library = library or LibrarySnapshot()
+    result = UserAnalytics(time_bucket=bucket, time_label=label, time_accent=accent, now=now)
+    artists = result.artist_stats
+    tracks = result.track_stats
 
-    track_stats: dict[str, TrackAffinity] = {}
-    artist_stats: dict[str, ArtistAffinity] = {}
-    genre_scores: Counter[str] = Counter()
-    vibe_counts: Counter[str] = Counter(
-        {"Morning": 0, "Afternoon": 0, "Evening": 0, "Late Night": 0}
-    )
-
-    last_event_id = 0
-    total_plays_7d = 0
-    listened_sec_7d = 0.0
-    ended_plays_7d = 0
-    completed_plays_7d = 0
-
-    def ensure_artist(name: str, artwork: str | None = None) -> ArtistAffinity | None:
-        clean = name.strip()
-        if not clean:
-            return None
-        low = clean.lower()
-        existing = artist_stats.get(low)
-        if existing is None:
-            existing = ArtistAffinity(name=clean, artwork_url=artwork)
-            artist_stats[low] = existing
-        elif not existing.artwork_url and artwork:
-            existing.artwork_url = artwork
-        return existing
-
-    # Seed baseline play counts from Navidrome songs so day-1 users still have real signals
-    for song in library_songs or []:
-        title = str(song.get("title") or "").strip()
-        artist = str(song.get("artist") or "").strip()
-        if not title or not artist:
-            continue
-        key = normalize_key(artist, title)
-        if not key:
-            continue
-        play_count = int(song.get("playCount") or 0)
-        starred = bool(song.get("starred"))
-        genre = song.get("genre")
-        song_id = str(song.get("id") or "")
-        cover_id = song.get("coverArt") or song_id
-        artwork = f"/api/v1/artwork/{cover_id}" if cover_id else None
-
-        art_entry = ensure_artist(artist, artwork)
-        if play_count > 0 or starred:
-            stat = track_stats.setdefault(key, TrackAffinity(key=key, source="library"))
-            stat.plays_total = max(stat.plays_total, play_count)
-            if play_count > 0:
-                stat.completes = max(stat.completes, play_count)
-                stat.completion_sum += min(play_count, 5)
-                stat.completion_samples += min(play_count, 5)
-            if stat.last_track is None and song_id:
-                stat.last_track = TrackDTO(
-                    id=song_id,
-                    title=title,
-                    artist=artist,
-                    album=str(song.get("album") or ""),
-                    duration_sec=int(song.get("duration") or 0),
-                    artwork_url=artwork,
-                    source="library",
-                    in_library=True,
-                    is_preview=False,
-                    is_starred=starred,
-                    navidrome_id=song_id,
-                    year=song.get("year"),
-                    genre=genre,
-                    bpm=song.get("bpm"),
-                    play_count=play_count if play_count > 0 else None,
-                )
-        if art_entry is not None:
-            if play_count > 0:
-                art_entry.score += min(play_count, 25) * 1.4
-            if starred:
-                art_entry.score += 3.5
-        if genre:
-            genre_scores[str(genre)] += (2 if starred else 0) + min(play_count, 10)
-
-    # Events arrive newest-first from SQLite
-    seen_recent_keys: set[str] = set()
-    recent_tracks: list[TrackDTO] = []
-
-    for row in events:
-        eid = int(row.get("id") or 0)
-        if eid > last_event_id:
-            last_event_id = eid
-
-        title = str(row.get("title") or "").strip()
-        artist = str(row.get("artist") or "").strip()
-        if not title or not artist:
-            continue
-        key = normalize_key(artist, title)
-        if not key:
-            continue
-
-        created_at = int(row.get("created_at") or now)
-        age_sec = max(0, now - created_at)
-        recency_weight = math.exp(-age_sec / (4.0 * 86400.0))
-        event_type = str(row.get("event_type") or "play_start")
-        source = str(row.get("source") or "library")
-        duration_sec = int(row.get("duration_sec") or 0)
-        listened_sec = float(row.get("listened_sec") or 0.0)
-        ratio = float(row.get("completion_ratio") or 0.0)
-        hour = int(row.get("hour_of_day") or 0) % 24
-        ev_bucket = hour_to_bucket(hour)
-        ev_bucket_label = TIME_BUCKETS[ev_bucket][0]
-        genre = row.get("genre")
-        artwork_url = row.get("artwork_url")
-        track_id = str(row.get("track_id") or "")
-        nav_id = row.get("navidrome_id")
-
-        stat = track_stats.setdefault(key, TrackAffinity(key=key, source=source))
-        if source == "library" or nav_id:
-            stat.source = "library"
-        if created_at > stat.last_played_at and event_type != "skip":
-            stat.last_played_at = created_at
-        stat.time_bucket_hits[ev_bucket] += 1
-
-        if stat.last_track is None and track_id:
-            in_lib = bool(nav_id) or source == "library"
-            stat.last_track = TrackDTO(
-                id=track_id,
-                title=title,
-                artist=artist,
-                album=str(row.get("album") or ""),
-                duration_sec=duration_sec,
-                artwork_url=artwork_url,
-                source="library" if in_lib else "discovery",
-                in_library=in_lib,
-                is_preview=not in_lib,
-                navidrome_id=nav_id,
-                genre=genre,
+    def credited(credit: str) -> list[tuple[ArtistAffinity, float]]:
+        """The lead artist gets full credit, guests a smaller share."""
+        lead = lead_artist(credit)
+        rows: list[tuple[ArtistAffinity, float]] = []
+        for name in dict.fromkeys([lead, *split_artists(credit)]):
+            key = artist_key(name)
+            if not key or any(artist_key(row.name) == key for row, _ in rows):
+                continue
+            row = artists.setdefault(
+                key, ArtistAffinity(name=name, artwork_url=library.artwork.get(key))
             )
+            rows.append((row, 1.0 if name == lead else 0.3))
+        return rows
 
-        art_entry = ensure_artist(artist, artwork_url)
+    # Likes and play counts from Navidrome, so a new listener starts from what they already own
+    for song in library.songs:
+        plays = song.play_count or 0
+        if not plays and not song.is_starred:
+            continue
+        key = normalize_key(song.artist, song.title)
+        stat = tracks.setdefault(key, TrackAffinity(key=key, track=song))
+        stat.plays_total = max(stat.plays_total, plays)
+        stat.last_played_at = max(stat.last_played_at, library.last_played.get(song.id, 0))
+        for row, share in credited(song.artist):
+            row.score += share * ((2.0 if song.is_starred else 0.0) + 1.2 * min(plays, 15))
 
-        if event_type in ("play_start", "play_complete", "radio_seed"):
-            if event_type != "play_complete":
-                stat.plays_total += 1
-            elif stat.plays_total == 0:
-                stat.plays_total = 1
+    result.plays = build_plays(events)
+    event_plays: Counter[str] = Counter()
+    ended_7d = finished_7d = 0
+    listened_7d = 0.0
+    buckets_7d: Counter[str] = Counter()
 
-            if age_sec <= _SEVEN_DAYS_SEC:
-                if event_type != "play_complete":
-                    stat.plays_7d += 1
-                    total_plays_7d += 1
-                    vibe_counts[ev_bucket_label] += 1
-                listened_sec_7d += listened_sec
-                stat.listened_sec_7d += listened_sec
+    for play in result.plays:
+        age = max(0, now - play.started_at)
+        # Half of the weight fades within a week, the rest carries long-standing favourites
+        weight = 0.55 * math.exp(-age / (5 * _DAY)) + 0.45 * math.exp(-age / (60 * _DAY))
+        play_bucket = hour_to_bucket(play.hour)
+        this_week = age <= _WEEK
+        stat = tracks.get(play.key)
+        if stat is None:
+            stat = tracks[play.key] = TrackAffinity(
+                key=play.key, track=library.by_key.get(play.key, play.track)
+            )
+        event_plays[play.key] += 1
 
-            if event_type == "play_complete":
-                stat.completes += 1
-                stat.completion_sum += max(ratio, 0.85)
-                stat.completion_samples += 1
-                if age_sec <= _SEVEN_DAYS_SEC:
-                    ended_plays_7d += 1
-                    completed_plays_7d += 1
-            elif event_type == "play_start" and age_sec <= _SEVEN_DAYS_SEC and ratio >= 0.75:
-                ended_plays_7d += 1
-                completed_plays_7d += 1
-
-            if art_entry is not None:
-                boost = 4.2 if event_type == "play_complete" else 2.4
-                if ev_bucket == bucket_key:
-                    boost *= 1.3
-                art_entry.score += boost * recency_weight
-                if age_sec <= _SEVEN_DAYS_SEC and event_type != "play_complete":
-                    art_entry.plays_7d += 1
-                if event_type == "play_complete":
-                    art_entry.completes += 1
-                art_entry.last_played_at = max(art_entry.last_played_at, created_at)
-                art_entry.time_bucket_hits[ev_bucket] += 1
-
-            if genre:
-                genre_scores[str(genre)] += 2 if event_type == "play_complete" else 1
-
-            if key not in seen_recent_keys and stat.last_track is not None:
-                seen_recent_keys.add(key)
-                recent_tracks.append(stat.last_track)
-
-        elif event_type == "skip":
+        if this_week:
+            listened_7d += play.listened_sec
+            if play.finished is not None:
+                ended_7d += 1
+                finished_7d += int(play.finished)
+        if play.skipped:
             stat.skips += 1
-            stat.completion_sum += min(ratio, 0.35)
-            stat.completion_samples += 1
-            stat.last_skipped_at = max(stat.last_skipped_at, created_at)
-            if age_sec <= _SEVEN_DAYS_SEC:
-                ended_plays_7d += 1
-            if art_entry is not None:
-                art_entry.skips += 1
-                art_entry.score -= 1.8 * recency_weight
+            stat.last_skipped_at = max(stat.last_skipped_at, play.started_at)
+            for row, share in credited(play.track.artist):
+                row.skips += 1
+                row.score -= 2.0 * weight * share
+            continue
 
-        elif event_type in ("save", "star"):
-            stat.completes += 1
-            if art_entry is not None:
-                art_entry.score += 5.0 * recency_weight
-            if genre:
-                genre_scores[str(genre)] += 3
+        stat.last_played_at = max(stat.last_played_at, play.started_at)
+        stat.buckets[play_bucket] += 1
+        stat.completes += int(bool(play.finished))
+        if this_week:
+            stat.plays_7d += 1
+            result.total_plays_7d += 1
+            buckets_7d[TIME_BUCKETS[play_bucket][0]] += 1
+        gain = 5.0 if play.finished else 1.0
+        if play_bucket == bucket:
+            gain *= 1.25
+        for row, share in credited(play.track.artist):
+            row.score += gain * weight * share
+            row.plays_total += 1
+            row.plays_7d += int(this_week)
+            row.completes += int(bool(play.finished))
+            row.last_played_at = max(row.last_played_at, play.started_at)
+            row.buckets[play_bucket] += 1
+            row.artwork_url = row.artwork_url or play.track.artwork_url
 
-        elif event_type == "unstar" and art_entry is not None:
-            art_entry.score -= 2.5 * recency_weight
+    for key, count in event_plays.items():
+        tracks[key].plays_total = max(tracks[key].plays_total, count)
 
-    skipped_keys_recent: set[str] = set()
-    for key, stat in track_stats.items():
-        if (
-            stat.last_skipped_at > 0
-            and (now - stat.last_skipped_at) <= _SKIP_SUPPRESS_SEC
-            and stat.last_skipped_at >= stat.last_played_at
-        ):
-            skipped_keys_recent.add(key)
+    for row in sorted(events, key=lambda r: (int(r["created_at"]), int(r.get("id") or 0))):
+        result.last_event_id = max(result.last_event_id, int(row.get("id") or 0))
+        kind = row.get("event_type")
+        if kind not in ("save", "star", "unstar"):
+            continue
+        key = normalize_key(str(row.get("artist") or ""), str(row.get("title") or ""))
+        if not key:
+            continue
+        if kind == "star":
+            result.liked_keys.add(key)
+        elif kind == "unstar":
+            result.liked_keys.discard(key)
+        track = track_from_event(row)
+        tracks.setdefault(key, TrackAffinity(key=key, track=library.by_key.get(key, track)))
+        age = max(0, now - int(row["created_at"]))
+        weight = math.exp(-age / (45 * _DAY))
+        for artist, share in credited(track.artist):
+            artist.score += (-3.0 if kind == "unstar" else 6.0) * weight * share
 
-    recent_tracks = [
-        t for t in recent_tracks if normalize_key(t.artist, t.title) not in skipped_keys_recent
+    result.skipped_keys_recent = {
+        key
+        for key, stat in tracks.items()
+        if stat.last_skipped_at > stat.last_played_at
+        and now - stat.last_skipped_at <= _SKIP_REST_SEC
+    }
+
+    seen: set[str] = set()
+    for play in reversed(result.plays):
+        if play.key in seen or play.skipped or play.key in result.skipped_keys_recent:
+            continue
+        seen.add(play.key)
+        result.recent_tracks.append(tracks[play.key].track)
+        if len(result.recent_tracks) >= 20:
+            break
+
+    keepers = [
+        stat
+        for key, stat in tracks.items()
+        if (key in result.liked_keys or (stat.completes >= 2 and stat.completes > stat.skips))
+        and key not in library.by_key
+        and not stat.track.in_library
+        and key not in result.skipped_keys_recent
     ]
-
-    # Worth saving: unowned discovery tracks that the listener completed or replayed
-    owned_keys = library_keys or set()
-    worth_saving_pairs: list[tuple[float, TrackDTO]] = []
-    for key, stat in track_stats.items():
-        dto = stat.last_track
-        if dto is None:
-            continue
-        if dto.in_library or dto.source != "discovery" or key in owned_keys:
-            continue
-        if key in skipped_keys_recent:
-            continue
-        if stat.completes == 0 and stat.plays_total < 2:
-            continue
-        score = stat.completes * 6.0 + stat.plays_total * 2.5 + stat.avg_completion * 4.0
-        reason = (
-            f"Finished {stat.completes}x · Worth saving"
-            if stat.completes >= 2
-            else f"Replayed {stat.plays_total}x · Ready to save"
-        )
-        annotated = dto.model_copy(
-            update={
-                "play_count": stat.plays_total or None,
-                "match_score": min(99, max(88, int(88 + min(11, score / 2)))),
-                "affinity_label": (
-                    f"Finished {stat.completes}x"
-                    if stat.completes >= 1
-                    else f"Replayed {stat.plays_total}x"
-                ),
-                "reason": reason,
-            }
-        )
-        worth_saving_pairs.append((score, annotated))
-
-    worth_saving_pairs.sort(key=lambda item: item[0], reverse=True)
-    worth_saving_candidates = [item[1] for item in worth_saving_pairs]
-
-    # Top tracks by combined plays + completions
-    top_pairs: list[tuple[float, TrackDTO]] = []
-    for stat in track_stats.values():
-        dto = stat.last_track
-        if dto is None or stat.plays_total <= 0:
-            continue
-        score = (
-            stat.plays_total * 2.0 + stat.completes * 2.5 + stat.plays_7d * 3.0 - stat.skips * 2.0
-        )
-        label = (
-            f"{stat.plays_total} plays"
-            if stat.plays_total >= 2
-            else ("Completed" if stat.completes > 0 else "Recent")
-        )
-        top_pairs.append(
-            (
-                score,
-                dto.model_copy(
-                    update={
-                        "play_count": stat.plays_total,
-                        "affinity_label": label,
-                        "reason": dto.reason or f"Played {stat.plays_total}x",
-                    }
-                ),
+    keepers.sort(
+        key=lambda s: (s.key in result.liked_keys, s.completes - s.skips, s.last_played_at),
+        reverse=True,
+    )
+    for stat in keepers:
+        times = f"{plural(stat.completes, 'time')}"
+        liked = stat.key in result.liked_keys
+        result.worth_saving.append(
+            stat.track.model_copy(
+                update={
+                    "play_count": stat.plays_total or None,
+                    "affinity_label": "Liked" if liked else f"Finished {times}",
+                    "reason": "You liked it" if liked else f"You finished it {times}",
+                }
             )
         )
-    top_pairs.sort(key=lambda item: item[0], reverse=True)
 
-    completion_rate = (
-        round(completed_plays_7d / ended_plays_7d, 2)
-        if ended_plays_7d > 0
-        else (0.88 if total_plays_7d > 0 else 0.0)
-    )
-    minutes_7d = int(round(listened_sec_7d / 60.0))
-    if minutes_7d == 0 and total_plays_7d > 0:
-        minutes_7d = total_plays_7d * 3
-
-    return UserAnalytics(
-        time_bucket=bucket_key,
-        time_label=bucket_label,
-        time_accent=bucket_accent,
-        last_event_id=last_event_id,
-        total_plays_7d=total_plays_7d,
-        minutes_listened_7d=minutes_7d,
-        completion_rate=completion_rate,
-        track_stats=track_stats,
-        artist_stats=artist_stats,
-        genre_scores=genre_scores,
-        vibe_breakdown={k: v for k, v in vibe_counts.items() if v > 0},
-        recent_tracks=recent_tracks[:16],
-        skipped_keys_recent=skipped_keys_recent,
-        worth_saving_candidates=worth_saving_candidates,
-        top_track_dtos=[item[1] for item in top_pairs[:10]],
-    )
+    result.completion_rate = round(finished_7d / ended_7d, 2) if ended_7d else 0.0
+    result.minutes_listened_7d = round(listened_7d / 60)
+    result.vibe_breakdown = dict(buckets_7d)
+    return result
 
 
-def score_track(
-    track: TrackDTO,
-    analytics: UserAnalytics | None,
-    *,
-    top_artists: list[str] | None = None,
-    top_genres: list[str] | None = None,
-) -> float:
-    """Compute live affinity score for ranking Quick Picks and adaptive shelves."""
-    base = 50.0
-    if track.is_starred:
-        base += 14.0
-    if track.play_count:
-        base += min(track.play_count, 20) * 1.5
+def track_affinity_score(track: TrackDTO, analytics: UserAnalytics) -> float:
+    """How much this listener likes a song, before thinking about when it was last heard."""
+    score = 6.0 if track.is_starred else 0.0
+    artist = analytics.artist_affinity(track.artist)
+    if artist is not None:
+        score += 5.0 * math.log1p(max(0.0, artist.score))
+        if artist.buckets.get(analytics.time_bucket):
+            score += 2.0
+    stat = analytics.track_affinity(track.artist, track.title)
+    plays = max(track.play_count or 0, stat.plays_total if stat else 0)
+    score += 4.0 * math.log1p(plays)
+    if stat is not None:
+        score += 2.0 * min(stat.completes, 4) - 6.0 * stat.skips
+        if stat.buckets.get(analytics.time_bucket):
+            score += 2.0
+    return score
 
-    top_artist_ranks = {a.strip().lower(): idx for idx, a in enumerate(top_artists or [])}
-    art_low = track.artist.strip().lower()
-    if art_low in top_artist_ranks:
-        base += max(4.0, 18.0 - top_artist_ranks[art_low] * 1.6)
 
-    if track.genre and top_genres:
-        top_g = {g.lower() for g in top_genres[:4]}
-        if track.genre.lower() in top_g:
-            base += 6.0
-
-    if analytics is None:
-        return base
-
+def freshness_penalty(track: TrackDTO, analytics: UserAnalytics) -> float:
+    """Rest songs that were just played, so favourites come back without repeating all day."""
     key = normalize_key(track.artist, track.title)
     if key in analytics.skipped_keys_recent:
-        base -= 45.0
-
-    art_aff = analytics.artist_affinity(track.artist)
-    if art_aff is not None:
-        base += min(28.0, art_aff.score * 0.9)
-        if art_aff.time_bucket_hits.get(analytics.time_bucket, 0) > 0:
-            base += 7.0
-
-    t_aff = analytics.track_stats.get(key)
-    if t_aff is not None:
-        base += min(24.0, t_aff.plays_7d * 4.5 + t_aff.completes * 2.5)
-        base -= t_aff.skips * 8.0
-        if t_aff.time_bucket_hits.get(analytics.time_bucket, 0) > 0:
-            base += 6.0
-
-    return base
+        return 60.0
+    heard = analytics.last_heard(key)
+    if not heard:
+        return 0.0
+    days = max(0.0, (analytics.now - heard) / _DAY)
+    return 18.0 * math.exp(-days / 2.0)
 
 
-def annotate_track(
-    track: TrackDTO,
-    analytics: UserAnalytics | None,
-    *,
-    top_artists: list[str] | None = None,
-    fallback_reason: str | None = None,
-) -> TrackDTO:
-    """Attach clean match_score, affinity_label, and contextual reason to a TrackDTO."""
-    score = score_track(track, analytics, top_artists=top_artists)
-    match_pct = min(99, max(78, int(round(68 + min(31, score * 0.28)))))
-
-    t_aff = analytics.track_affinity(track.artist, track.title) if analytics else None
-    art_aff = analytics.artist_affinity(track.artist) if analytics else None
-    plays = max(track.play_count or 0, t_aff.plays_total if t_aff else 0)
-
-    affinity_label = track.affinity_label
-    reason = track.reason or fallback_reason
-
-    if plays >= 3:
-        affinity_label = affinity_label or f"Replayed {plays}x"
-        if not reason or reason == "Heavy rotation":
-            reason = f"Played {plays}x in your rotation"
-    elif t_aff and t_aff.completes >= 1 and not track.in_library:
-        affinity_label = affinity_label or f"Finished {t_aff.completes}x"
-        reason = reason or "Kept listening in discovery"
-    elif (
-        art_aff and art_aff.time_bucket_hits.get(analytics.time_bucket if analytics else "", 0) >= 2
-    ):
-        time_label = analytics.time_label if analytics else "Now"
-        affinity_label = affinity_label or f"{match_pct}% match"
-        reason = reason or f"{time_label} staple from {track.artist}"
-    elif not track.in_library:
-        affinity_label = affinity_label or f"{match_pct}% match"
-        if not reason and top_artists:
-            reason = f"Matched to {top_artists[0]}"
+def explain(track: TrackDTO, analytics: UserAnalytics) -> TrackDTO:
+    """Add a true, short note about why a song is here."""
+    stat = analytics.track_affinity(track.artist, track.title)
+    plays = max(track.play_count or 0, stat.plays_total if stat else 0)
+    label = track.affinity_label
+    reason = track.reason
+    if plays >= 2:
+        label = label or f"Played {plural(plays, 'time')}"
     elif track.is_starred:
-        affinity_label = affinity_label or "Liked"
-        reason = reason or "From your liked songs"
-    else:
-        affinity_label = affinity_label or f"{match_pct}% match"
-
+        label = label or "Liked"
+    elif not track.in_library and not plays:
+        label = label or "New to you"
+    if not reason:
+        if track.is_starred:
+            reason = "From your liked songs"
+        elif plays >= 2:
+            reason = f"You played it {plural(plays, 'time')}"
+        elif track.in_library:
+            reason = "From your library"
     return track.model_copy(
         update={
-            "play_count": plays if plays > 0 else track.play_count,
-            "match_score": track.match_score or match_pct,
-            "affinity_label": affinity_label,
+            "play_count": plays or None,
+            "affinity_label": label,
             "reason": reason,
+            "match_score": None,
         }
     )
 
@@ -526,86 +326,43 @@ def build_listening_pulse(
     *,
     top_artists: list[str],
     top_genres: list[str],
-    artist_artwork_map: dict[str, str],
-    fallback_tracks: list[TrackDTO],
+    top_tracks: list[TrackDTO],
+    owns_artist: Any = None,
 ) -> ListeningPulseDTO:
-    """Build compact live Listening Pulse card payload for Home and Insights."""
-    ranked_artists: list[ArtistCardDTO] = []
-    seen_art: set[str] = set()
-
-    sorted_aff = sorted(
-        analytics.artist_stats.values(),
-        key=lambda a: (a.score, a.plays_7d, a.completes),
+    """The last seven days in a few lines."""
+    week = sorted(
+        (a for a in analytics.artist_stats.values() if a.plays_7d),
+        key=lambda a: (a.plays_7d, a.score),
         reverse=True,
     )
-    for aff in sorted_aff:
-        low = aff.name.lower()
-        if low in seen_art:
-            continue
-        seen_art.add(low)
-        art_url = aff.artwork_url or artist_artwork_map.get(low)
-        reason = (
-            f"{aff.plays_7d} plays this week"
-            if aff.plays_7d > 0
-            else (f"{aff.completes} finished" if aff.completes > 0 else "Core rotation")
-        )
-        ranked_artists.append(
-            ArtistCardDTO(
-                id=f"pulse-art-{len(ranked_artists)}",
-                name=aff.name,
-                reason=reason,
-                artwork_url=art_url,
-                in_library=True,
-                seed_artist=aff.name,
-            )
-        )
-        if len(ranked_artists) >= 5:
-            break
-
+    known = {artist_key(a.name) for a in week}
+    rows = week[:5]
     for name in top_artists:
-        low = name.strip().lower()
-        if not low or low in seen_art:
-            continue
-        seen_art.add(low)
-        ranked_artists.append(
-            ArtistCardDTO(
-                id=f"pulse-art-{len(ranked_artists)}",
-                name=name,
-                reason="In heavy rotation",
-                artwork_url=artist_artwork_map.get(low),
-                in_library=True,
-                seed_artist=name,
-            )
-        )
-        if len(ranked_artists) >= 5:
+        if len(rows) >= 5:
             break
+        stat = analytics.artist_stats.get(artist_key(name))
+        if stat is not None and artist_key(name) not in known:
+            rows.append(stat)
 
-    genres = [g for g, _ in analytics.genre_scores.most_common(5)]
-    for g in top_genres:
-        if g not in genres:
-            genres.append(g)
-        if len(genres) >= 5:
-            break
-
-    lead_genres = " & ".join(genres[:2]) if genres else "Library"
-    if analytics.total_plays_7d > 0:
-        headline = f"{analytics.time_label} {lead_genres} pulse"
-        lead_artist = ranked_artists[0].name if ranked_artists else "your library"
-        subheadline = (
-            f"{analytics.total_plays_7d} plays · {analytics.minutes_listened_7d} min · "
-            f"Led by {lead_artist}"
+    artists = [
+        ArtistCardDTO(
+            id=f"pulse-art-{index}",
+            name=row.name,
+            reason=f"{plural(row.plays_7d, 'play')} this week" if row.plays_7d else "A favourite",
+            artwork_url=row.artwork_url,
+            in_library=bool(owns_artist(row.name)) if owns_artist else True,
+            seed_artist=row.name,
         )
+        for index, row in enumerate(rows)
+    ]
+    if analytics.total_plays_7d:
+        headline = f"{plural(analytics.minutes_listened_7d, 'minute')} this week"
+        subheadline = plural(analytics.total_plays_7d, "play")
+        if artists:
+            subheadline += f", mostly {artists[0].name}"
     else:
-        headline = f"{analytics.time_label} rotation ready"
-        lead_artist = ranked_artists[0].name if ranked_artists else "your favorites"
-        subheadline = f"Tuned around {lead_artist} and {lead_genres}"
-
-    top_tracks = analytics.top_track_dtos[:5]
-    if not top_tracks:
-        top_tracks = [
-            annotate_track(t, analytics, top_artists=top_artists) for t in fallback_tracks[:5]
-        ]
-
+        headline = "Nothing played this week"
+        subheadline = "Play something and your week shows up here"
     return ListeningPulseDTO(
         headline=headline,
         subheadline=subheadline,
@@ -614,8 +371,8 @@ def build_listening_pulse(
         total_plays_7d=analytics.total_plays_7d,
         minutes_listened_7d=analytics.minutes_listened_7d,
         completion_rate=analytics.completion_rate,
-        top_artists=ranked_artists,
-        top_genres=genres[:5],
-        top_tracks=top_tracks,
+        top_artists=artists,
+        top_genres=top_genres[:5],
+        top_tracks=top_tracks[:5],
         vibe_breakdown=analytics.vibe_breakdown,
     )
