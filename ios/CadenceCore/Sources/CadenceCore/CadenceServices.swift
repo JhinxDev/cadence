@@ -12,6 +12,8 @@ public final class CadenceServices {
 
     public let api: CadenceAPIClient
     public let subsonic: OpenSubsonicClient
+    /// Everything that is not audio goes through this, covers included.
+    public let transport: HTTPTransport
     public let network: NetworkStatusCenter
     public let player: AudioPlaybackController
     public let radio: RadioCoordinator
@@ -66,6 +68,7 @@ public final class CadenceServices {
         )
         self.api = api
         self.subsonic = subsonic
+        self.transport = transport
         self.network = network
         self.player = player
         self.radio = RadioCoordinator(player: player)
@@ -94,15 +97,16 @@ public final class CadenceServices {
     /// The services of the running app.
     public static func live(deviceName: String) -> CadenceServices {
         let network = NetworkStatusCenter()
+        let demo = DemoServer(fallback: URLSessionTransport())
         #if os(iOS)
-        let system: PlaybackSystem? = AppleAudioSystem()
+        let system: PlaybackSystem? = AppleAudioSystem(loader: demo)
         #else
         let system: PlaybackSystem? = nil
         #endif
         let services = CadenceServices(
-            transport: URLSessionTransport(),
+            transport: demo,
             accounts: KeychainStore(),
-            downloadTransport: BackgroundDownloadTransport.shared,
+            downloadTransport: DemoDownloadTransport(demo: demo, live: BackgroundDownloadTransport.shared),
             network: network,
             system: system,
             legacyDownloadsDirectory: AccountStorage.legacyDownloadsDirectory(),
@@ -223,9 +227,13 @@ public final class CadenceServices {
         activate(account, capabilities: capabilities, legacyDownloads: nil)
     }
 
-    /// The bundled demo. Nothing is stored or sent.
-    public func startDemo(capabilities: ServerCapabilities = ServerCapabilities()) {
-        signIn(account: DemoCatalog.demoAccount, capabilities: capabilities)
+    /// The bundled demo, answered by `DemoServer`. Nothing is stored or sent. `direct` shows it as
+    /// a plain Navidrome server.
+    public func startDemo(direct: Bool = false) {
+        signIn(
+            account: direct ? DemoCatalog.directAccount : DemoCatalog.demoAccount,
+            capabilities: direct ? .standaloneSubsonic : DemoCatalog.capabilities
+        )
     }
 
     public func updateCapabilities(_ capabilities: ServerCapabilities) {
@@ -306,7 +314,7 @@ public final class CadenceServices {
     private func connect(_ account: UserAccount) {
         player.setAccount(account, capabilities: capabilities)
         stateSync.setAccount(account, capabilities: capabilities)
-        if account.isDemo {
+        if account.isDemo && account.bearerToken != nil {
             radio.setSource(DemoRadioSource())
         } else if account.bearerToken != nil && capabilities.discoveryEnabled {
             radio.setSource(CompanionRadioSource(api: api, account: account))
@@ -437,7 +445,7 @@ public final class CadenceServices {
     // MARK: - Downloads
 
     private func downloadSource(for track: Track) -> DownloadSource? {
-        guard let account, !account.isDemo,
+        guard let account,
               let audio = api.streamURL(account: account, track: track, subsonic: subsonic) else { return nil }
         return DownloadSource(
             audioURL: audio,

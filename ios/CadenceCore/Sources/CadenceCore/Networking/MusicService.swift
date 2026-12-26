@@ -21,7 +21,7 @@ public struct MusicService: Sendable {
     }
 
     public func has(_ feature: ServerFeature) -> Bool {
-        !account.isDemo && account.bearerToken != nil && capabilities.has(feature)
+        account.bearerToken != nil && capabilities.has(feature)
     }
 
     // MARK: - Discovery

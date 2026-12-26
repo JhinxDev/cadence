@@ -53,7 +53,7 @@ public final class PlaybackStateSync {
     }
 
     public var isAvailable: Bool {
-        guard let account, !account.isDemo, account.bearerToken != nil else { return false }
+        guard let account, account.bearerToken != nil else { return false }
         return capabilities.has(.playbackState)
     }
 
