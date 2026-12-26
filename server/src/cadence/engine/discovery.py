@@ -694,7 +694,7 @@ class DiscoveryEngine:
             "seed_artist": seed_artist,
             "mood": mood,
         }
-        session_id = secrets.token_urlsafe(16)
+        session_id = secrets.token_hex(16)  # Never starts with "-", see create_user_session
         pool = await self._new_radio_pool(session_id, profile, password, seed)
         after = [seed_track.artist] if seed_track else []
         return await self._serve_all_modes(session_id, pool, profile, mode, count, set(), after)

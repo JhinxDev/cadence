@@ -20,6 +20,7 @@ from conftest import (
     ServiceFactory,
     as_json,
     catalog_track,
+    login,
     make_settings,
     song_id,
 )
@@ -549,6 +550,17 @@ def test_a_token_can_be_given_instead_of_saved(server, capsys, monkeypatch) -> N
     assert _run(capsys, "--token", token, "capabilities")[0] == 0
     monkeypatch.setenv("CADENCE_TOKEN", token)
     assert _run(capsys, "capabilities")[0] == 0
+
+
+async def test_tokens_and_radio_names_can_be_typed_into_a_command(client) -> None:
+    """One in 64 used to start with "-", which the command took for an option."""
+    for _ in range(5):
+        bearer = (await login(client))["Authorization"].removeprefix("Bearer ")
+        assert bearer.replace(".", "").isalnum()
+    response = await client.post(
+        "/api/v1/radio/start", json={"mood": "Chill"}, headers={"Authorization": f"Bearer {bearer}"}
+    )
+    assert response.json()["session_id"].isalnum()
 
 
 def test_a_token_is_checked_before_it_is_saved(server, capsys, monkeypatch) -> None:

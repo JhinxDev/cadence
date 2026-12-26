@@ -103,7 +103,8 @@ async def create_user_session(
     password: str,
 ) -> tuple[str, int]:
     """Persist an authenticated session and return (bearer_token, expires_at)."""
-    session_id = secrets.token_urlsafe(24)
+    # Letters and digits only: a command would take a token with a leading "-" for an option
+    session_id = secrets.token_hex(24)
     expires_at = int(time.time()) + settings.session_ttl_seconds
     blob = seal_password(settings.cadence_secret_key, password)
     await db.store_auth_session(session_id, username, blob, expires_at)
