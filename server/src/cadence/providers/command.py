@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import signal
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -26,6 +27,7 @@ _MIME_TYPES = {
 }
 _TIMEOUT_SEC = 90.0
 _UNFINISHED = ".unfinished"  # Folder inside the cache where a script works on its file
+_ABANDONED_SEC = 3600  # Far longer than a script may run
 
 
 def _kill(proc: asyncio.subprocess.Process) -> None:
@@ -49,8 +51,11 @@ class CommandAudioProvider:
         self.max_cache_mb = max_cache_mb
         self._running = SingleFlight()
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        # What a stopped server left behind
-        shutil.rmtree(self.cache_dir / _UNFINISHED, ignore_errors=True)
+        # What a stopped server left behind. Another Cadence may be working on the newer ones.
+        for folder in (self.cache_dir / _UNFINISHED).glob("*"):
+            with contextlib.suppress(OSError):
+                if time.time() - folder.stat().st_mtime > _ABANDONED_SEC:
+                    shutil.rmtree(folder, ignore_errors=True)
 
     @staticmethod
     def _safe_stem(ext_id: str) -> str:

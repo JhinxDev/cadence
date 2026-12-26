@@ -12,6 +12,7 @@ from typing import Any
 
 from cadence.clients.catalog import (
     ExternalCatalogClient,
+    Pace,
     artist_key,
     count_lookups,
     lead_artist,
@@ -90,6 +91,7 @@ class DiscoveryEngine:
         self._radio_pools: dict[str, RadioPool] = {}
         self._makeshift_pools: dict[tuple[str, str], tuple[float, DiscoveryPool]] = {}
         self._prepared: set[tuple[str, date]] = set()
+        self._release_paces: dict[str, Pace] = {}
         self._radio = RadioBuilder(catalog, navidrome, self.discovery_pool)
 
     # Background work
@@ -480,7 +482,7 @@ class DiscoveryEngine:
                 rng=rng,
                 now=int(time.time()),
             )
-            if detail.tracks and seed is None and (complete or refresh):
+            if detail.tracks and seed is None and complete:
                 await self.db.set_mix_snapshot(
                     username, key, day, detail.model_dump(mode="json", exclude_none=True)
                 )
@@ -625,11 +627,15 @@ class DiscoveryEngine:
         """
         username = profile.username
         day = self.listener_day(username).isoformat()
+        key = (username, "releases", day)
 
         async def _find() -> list[ReleaseDTO]:
             today = self.local_now(username).date()
-            with count_lookups() as lookups:
-                found = await releases.find_releases(self.catalog, profile, today)
+            try:
+                with count_lookups() as lookups:
+                    found = await releases.find_releases(self.catalog, profile, today)
+            finally:
+                self._release_paces.pop(username, None)
             if not lookups.reliable:
                 last = await self.db.get_mix_snapshot(username, "releases") or []
                 return [ReleaseDTO.model_validate(r) for r in last] or found
@@ -640,9 +646,12 @@ class DiscoveryEngine:
         stored = await self.db.get_mix_snapshot(username, "releases", day)
         if stored is None:
             if wait:
-                return await self._shared.run((username, "releases", day), _find)
-            with without_hurry():
-                self._shared.start((username, "releases", day), _find)
+                if pace := self._release_paces.get(username):
+                    pace.can_wait = False  # Home started it, and now a page waits for it
+                return await self._shared.run(key, _find)
+            with without_hurry() as pace:
+                self._shared.start(key, _find)
+            self._release_paces.setdefault(username, pace)
             stored = await self.db.get_mix_snapshot(username, "releases") or []
         return [ReleaseDTO.model_validate(r) for r in stored]
 

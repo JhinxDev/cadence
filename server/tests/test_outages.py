@@ -127,6 +127,64 @@ async def test_background_lookups_let_a_waiting_page_go_first(service, monkeypat
     assert len(asked) == 60
 
 
+async def test_a_page_can_hurry_up_a_background_lookup_it_waits_for(service, monkeypatch) -> None:
+    monkeypatch.setattr(catalog_module, "asyncio", asyncio)
+    monkeypatch.setattr(catalog_module, "_DEEZER_WINDOW_SEC", 2.0)
+    asked: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.params["q"])
+        return httpx.Response(200, json={"data": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+        client = ExternalCatalogClient(service.db, http)
+        with without_hurry() as pace:
+            lookups = [asyncio.create_task(client.find_artist(f"artist {n}")) for n in range(40)]
+        await asyncio.sleep(0.1)
+        assert len(asked) == 22
+        pace.can_wait = False
+        await asyncio.wait_for(asyncio.gather(*lookups), 1.5)
+    assert client._in_a_hurry == 0
+
+
+async def test_a_server_that_hangs_is_left_alone_for_a_minute(service, monkeypatch) -> None:
+    now = 1000.0
+    monkeypatch.setattr(catalog_module.time, "monotonic", lambda: now)
+    asked: list[str] = []
+    is_down = True
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.host)
+        if is_down and "deezer" in request.url.host:
+            return _timeout(request)
+        return httpx.Response(200, json={"data": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+        client = ExternalCatalogClient(service.db, http)
+        with count_lookups() as lookups:
+            await asyncio.gather(*(client.find_artist(f"artist {n}") for n in range(40)))
+        assert len(asked) <= 12, "the waiting lookups give up together with the first ones"
+        assert lookups.failed == 40, "a lookup that was not made is not an answer"
+
+        await client._get_json(client.LRCLIB_GET, {"track_name": "Lantern"})
+        assert asked[-1] == "lrclib.net", "the other server is still asked"
+
+        asked.clear()
+        now += 59
+        await client.find_artist("too early")
+        assert not asked
+        now += 2
+        await client.find_artist("still down")
+        await client.find_artist("so wait again")
+        assert len(asked) == 1
+
+        now += 61
+        is_down = False
+        for n in range(3):
+            await client.find_artist(f"back {n}")
+        assert len(asked) == 4
+
+
 async def test_a_band_named_with_a_number_is_searched_by_name(service) -> None:
     asked: list[str] = []
 
@@ -167,7 +225,8 @@ async def test_an_artist_the_catalog_does_not_know_is_not_asked_for_again(servic
 async def test_discover_mix_recovers_the_same_day(service, catalog, clock) -> None:
     await history(service)
     catalog.down = lambda name: name in NEW_ARTISTS[6:] or name in LIBRARY_ARTISTS[4:]
-    thin = await service.mix(TESTER, "discover-mix")
+    await service.mix(TESTER, "discover-mix")
+    thin = await service.mix(TESTER, "discover-mix", refresh=True)
 
     catalog.down = lambda name: False
     clock.advance(seconds=700)
@@ -217,8 +276,17 @@ async def test_home_does_not_wait_for_releases(service, catalog) -> None:
     home = await asyncio.wait_for(service.home(TESTER), 10)
     assert home.made_for_you and home.quick_picks
 
+    pace = service.engine._release_paces[TESTER.username]
+    assert pace.can_wait
+    page = asyncio.create_task(service.releases(TESTER))
+    async with asyncio.timeout(5):
+        while pace.can_wait:
+            await asyncio.sleep(0.01)
+
     gate.set()
+    assert (await page).releases
     await settle(service)
+    assert not service.engine._release_paces
     mix = await service.mix(TESTER, "new-releases")
     assert mix.tracks, "the empty mix from before the lookup was not kept"
 

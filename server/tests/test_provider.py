@@ -238,6 +238,21 @@ async def test_half_a_song_is_never_served_as_a_whole_one(
     assert _files(full.cache_dir) == []
 
 
+async def test_only_old_leftovers_are_cleared(script: Path, tmp_path: Path) -> None:
+    unfinished = tmp_path / "cache" / ".unfinished"
+    left, running = unfinished / "left", unfinished / "running"
+    for folder in (left, running):
+        folder.mkdir(parents=True)
+        (folder / "song.m4a").write_bytes(b"half")
+    for folder, age in ((left, 7200), (running, 60)):
+        os.utime(folder, (time.time() - age, time.time() - age))
+
+    provider = CommandAudioProvider(str(script), tmp_path / "cache")
+    assert not left.exists()
+    assert running.exists(), "another Cadence may still be writing it"
+    await provider.aclose()
+
+
 async def test_a_missing_program_is_the_providers_fault(tmp_path: Path) -> None:
     provider = CommandAudioProvider(str(tmp_path / "gone.py"), tmp_path / "cache")
     with pytest.raises(ProviderBroken, match="not found"):

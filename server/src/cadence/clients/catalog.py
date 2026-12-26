@@ -6,7 +6,7 @@ import logging
 import re
 import time
 import unicodedata
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -36,6 +36,8 @@ _DEEZER_WINDOW_SEC = 5.0
 _DEEZER_BUSY = {4, 700}  # Too many calls, service busy. Every other error is about the question
 
 _NO_ANSWER = object()
+_GIVE_UP_AFTER = 5  # unanswered lookups in a row
+_GIVE_UP_SEC = 60
 
 
 @dataclass
@@ -65,17 +67,45 @@ def count_lookups() -> Iterator[Lookups]:
         _lookups.reset(token)
 
 
-_can_wait: ContextVar[bool] = ContextVar("catalog_can_wait", default=False)
+@dataclass
+class Pace:
+    """Whether lookups let everyone else go first. Clear it when someone starts to wait for them."""
+
+    can_wait: bool = False
+
+
+_pace: ContextVar[Pace] = ContextVar("catalog_pace")
 
 
 @contextmanager
-def without_hurry() -> Iterator[None]:
+def without_hurry() -> Iterator[Pace]:
     """Lookups made inside, also by tasks started there, let everyone else go first."""
-    token = _can_wait.set(True)
+    pace = Pace(can_wait=True)
+    token = _pace.set(pace)
     try:
-        yield
+        yield pace
     finally:
-        _can_wait.reset(token)
+        _pace.reset(token)
+
+
+@dataclass
+class _Server:
+    """How one catalog server has been answering lately."""
+
+    unanswered: int = 0
+    paused_until: float = 0.0
+
+    @property
+    def is_paused(self) -> bool:
+        return time.monotonic() < self.paused_until
+
+    def answered(self) -> None:
+        self.unanswered = 0
+
+    def failed(self) -> None:
+        self.unanswered += 1
+        if self.unanswered >= _GIVE_UP_AFTER:
+            self.paused_until = time.monotonic() + _GIVE_UP_SEC
 
 
 # Deezer's own genre ids, named the way listeners would say them.
@@ -210,6 +240,7 @@ class ExternalCatalogClient:
         self._slots = asyncio.Semaphore(8)
         self._recent_calls: deque[float] = deque(maxlen=_DEEZER_BURST)
         self._in_a_hurry = 0
+        self._servers: defaultdict[str, _Server] = defaultdict(_Server)
         self._inflight: dict[str, asyncio.Task[Any]] = {}
 
     async def aclose(self) -> None:
@@ -244,49 +275,62 @@ class ExternalCatalogClient:
             return None
         return answer
 
-    async def _wait_for_quota(self, url: str) -> None:
+    async def _wait_for_quota(self, url: str, server: _Server) -> None:
         """Deezer allows 50 calls in 5 seconds, so space out bursts instead of being refused.
 
         Background work gets half of that, and nothing while a listener's page is waiting.
         """
         if not url.startswith(self.DEEZER_BASE):
             return
-        can_wait = _can_wait.get()
-        self._in_a_hurry += not can_wait
+        pace = _pace.get(None)
+        hurries = False
         try:
-            while True:
+            while not server.is_paused:
+                can_wait = pace is not None and pace.can_wait
+                if not can_wait and not hurries:
+                    hurries = True
+                    self._in_a_hurry += 1
                 now = time.monotonic()
                 recent = [t for t in self._recent_calls if now - t < _DEEZER_WINDOW_SEC]
                 allowed = _DEEZER_BURST // 2 if can_wait else _DEEZER_BURST
                 if len(recent) >= allowed:
-                    await asyncio.sleep(_DEEZER_WINDOW_SEC - (now - recent[-allowed]))
+                    pause = _DEEZER_WINDOW_SEC - (now - recent[-allowed])
+                    # Background work looks again soon, in case someone now waits for it
+                    await asyncio.sleep(min(pause, 0.5) if can_wait else pause)
                 elif can_wait and self._in_a_hurry:
                     await asyncio.sleep(0.05)
                 else:
-                    break
-            self._recent_calls.append(now)
+                    self._recent_calls.append(now)
+                    return
         finally:
-            self._in_a_hurry -= not can_wait
+            self._in_a_hurry -= hurries
 
     async def _fetch(
         self, cache_key: str, url: str, params: dict[str, Any] | None, ttl_seconds: int
     ) -> Any:
+        # A server that hangs would cost every page the full timeout, lookup after lookup.
+        # After a few of those, nobody asks it for a minute.
+        server = self._servers[urlsplit(url).netloc]
         for attempt in range(3):
             try:
-                await self._wait_for_quota(url)
+                await self._wait_for_quota(url, server)
                 async with self._slots:
+                    if server.is_paused:
+                        return _NO_ANSWER
                     if self._client is not None:
                         resp = await self._client.get(url, params=params, timeout=6.0)
                     else:
                         async with httpx.AsyncClient(timeout=6.0) as client:
                             resp = await client.get(url, params=params)
                 if resp.status_code == 404:
+                    server.answered()
                     return None
-                if resp.status_code != 200:
-                    return _NO_ANSWER
+                resp.raise_for_status()
                 data = resp.json()
             except (httpx.HTTPError, ValueError):
+                server.failed()
                 return _NO_ANSWER
+            server.answered()
             error = data.get("error") if isinstance(data, dict) else None
             if not error:
                 await self.db.set_cache(cache_key, data, ttl_seconds=ttl_seconds)
