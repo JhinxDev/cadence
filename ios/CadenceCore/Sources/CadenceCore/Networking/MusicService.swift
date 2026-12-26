@@ -1,5 +1,14 @@
 import Foundation
 
+/// Thrown instead of writing over a playlist that is not what the listener saw.
+public struct PlaylistOutOfDate: LocalizedError, Equatable, Sendable {
+    public init() {}
+
+    public var errorDescription: String? {
+        "This playlist changed on another device. Check it and try again."
+    }
+}
+
 /// The library actions screens need, routed to the Cadence server when it has the feature and to
 /// Navidrome otherwise. Optional features answer nil when the server does not have them.
 public struct MusicService: Sendable {
@@ -105,12 +114,22 @@ public struct MusicService: Sendable {
         try await subsonic.renamePlaylist(account: account, playlistId: id, name: name)
     }
 
-    public func reorderPlaylist(id: String, tracks: [Track]) async throws {
+    /// Replaces the order with `tracks`. `basedOn` is the list the change was made from; when the
+    /// server's list is different by now, nothing is written and `PlaylistOutOfDate` is thrown.
+    public func reorderPlaylist(id: String, tracks: [Track], basedOn: [Track]) async throws {
+        try await expect(basedOn, in: id)
         try await subsonic.reorderPlaylist(account: account, playlistId: id, songIds: libraryIds(tracks))
     }
 
-    public func removeFromPlaylist(id: String, songIndexes: [Int]) async throws {
+    /// `songIndexes` are positions in `basedOn`, checked the same way.
+    public func removeFromPlaylist(id: String, songIndexes: [Int], basedOn: [Track]) async throws {
+        try await expect(basedOn, in: id)
         try await subsonic.removeFromPlaylist(account: account, playlistId: id, songIndexes: songIndexes)
+    }
+
+    private func expect(_ tracks: [Track], in playlistId: String) async throws {
+        let current = try await playlistTracks(id: playlistId)
+        guard libraryIds(current) == libraryIds(tracks) else { throw PlaylistOutOfDate() }
     }
 
     public func deletePlaylist(id: String) async throws {

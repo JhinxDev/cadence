@@ -94,6 +94,31 @@ final class CadenceServicesTests: XCTestCase {
         XCTAssertFalse(setup.services.player.isPlaying)
     }
 
+    func testAListeningEventIsStoredWhileAnUploadIsStillRunning() async throws {
+        let setup = setUpServices()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        setup.transport.hold.withValue {
+            $0 = { request in
+                if request.url!.path == "/api/v1/events/batch" { for await _ in gate {} }
+            }
+        }
+        setup.services.signIn(account: Samples.account, capabilities: Self.features)
+        setup.services.record(.save, track: Samples.track("a"))
+        await waitUntil("the first upload") { setup.transport.paths.contains("/api/v1/events/batch") }
+        setup.services.record(.star, track: Samples.track("b"))
+
+        let outbox = try XCTUnwrap(setup.services.currentOutbox)
+        let deadline = Date().addingTimeInterval(5)
+        var waiting = await outbox.pendingEvents
+        while waiting.count < 2, Date() < deadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+            waiting = await outbox.pendingEvents
+        }
+        XCTAssertEqual(waiting.map(\.track.id), ["a", "b"])
+        release.finish()
+        await setup.services.settle()
+    }
+
     func testEachAccountHasItsOwnFolder() {
         let other = UserAccount(serverURL: "https://cadence.example.com", username: "other", password: "pw")
         let root = Samples.directory()

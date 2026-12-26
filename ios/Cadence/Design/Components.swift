@@ -190,8 +190,10 @@ struct DownloadButton: View {
                         message: "\(title) stays in your library.",
                         button: "Remove"
                     ) {
-                        wanted.forEach { downloads.remove(trackId: $0.id) }
-                        downloads.removeGroup(id: groupId)
+                        downloads.removeGroup(id: groupId, trackIds: wanted.map(\.id))
+                        if wanted.contains(where: { downloads.isDownloaded($0.id) }) {
+                            app.messages.show("Songs that are part of another download stay")
+                        }
                     }
                 } else if running {
                     downloads.cancelGroup(id: groupId)

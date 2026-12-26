@@ -256,9 +256,11 @@ final class LibraryActions {
     // MARK: - Playlists
 
     func add(_ tracks: [Track], to playlist: PlaylistSummary) async {
-        guard let music = services.musicService else { return }
+        let wanted = tracks.map(current)
         do {
-            let change = try await music.addToPlaylist(id: playlist.id, tracks: tracks.map(current))
+            let change = try await services.editPlaylist(playlist.id) {
+                try await $0.addToPlaylist(id: playlist.id, tracks: wanted)
+            }
             if !change.failed.isEmpty {
                 messages.show(
                     "\(Format.songs(change.failed.count)) not in your library yet, so not added", isError: true
@@ -269,6 +271,8 @@ final class LibraryActions {
                 messages.show("Added to \(playlist.name)")
             }
             await library.loadPlaylists()
+        } catch is CancellationError {
+            // Signed out in the meantime.
         } catch {
             messages.failure("Couldn't add to \(playlist.name)", error)
         }

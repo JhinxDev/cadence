@@ -209,7 +209,7 @@ private struct FailedRow: View {
         }
         .plainRow()
         .swipeActions {
-            Button("Remove", systemImage: "trash") { app.services.downloads.cancel(trackId: item.id) }
+            Button("Remove", systemImage: "trash") { app.services.downloads.remove(trackId: item.id) }
                 .tint(Theme.danger)
         }
         .accessibilityElement(children: .contain)

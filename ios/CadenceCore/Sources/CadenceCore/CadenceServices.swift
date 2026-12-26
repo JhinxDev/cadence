@@ -38,6 +38,8 @@ public final class CadenceServices {
     @ObservationIgnored private var outbox: ListeningOutbox?
     @ObservationIgnored private var outboxes: [String: ListeningOutbox] = [:]
     @ObservationIgnored private var outboxWork: Task<Void, Never>?
+    @ObservationIgnored private var outboxStore: Task<Void, Never>?
+    @ObservationIgnored private var playlistEdits: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var networkWatcher: AnyObject?
 
     public init(
@@ -224,7 +226,8 @@ public final class CadenceServices {
 
     public func signIn(account: UserAccount, capabilities: ServerCapabilities) {
         if !account.isDemo { accounts.saveAccount(account) }
-        activate(account, capabilities: capabilities, legacyDownloads: nil)
+        // Someone who was signed out when the app was updated gets old downloads back here.
+        activate(account, capabilities: capabilities, legacyDownloads: account.isDemo ? nil : legacyDownloadsDirectory)
     }
 
     /// The bundled demo, answered by `DemoServer`. Nothing is stored or sent. `direct` shows it as
@@ -343,6 +346,24 @@ public final class CadenceServices {
         return token != nil
     }
 
+    // MARK: - Playlists
+
+    /// Changes to one playlist run one after another, so each is checked against what the one
+    /// before it left. Throws `CancellationError` when nobody is signed in.
+    public func editPlaylist<T: Sendable>(
+        _ id: String,
+        _ edit: @escaping @MainActor @Sendable (MusicService) async throws -> T
+    ) async throws -> T {
+        guard let music = musicService else { throw CancellationError() }
+        let previous = playlistEdits[id]
+        let task = Task<T, Error> { @MainActor in
+            await previous?.value
+            return try await edit(music)
+        }
+        playlistEdits[id] = Task { _ = await task.result }
+        return try await task.value
+    }
+
     // MARK: - App events
 
     /// Call when a scene becomes active.
@@ -396,10 +417,7 @@ public final class CadenceServices {
         case .counted(let play):
             guard let songId = play.track.navidromeId, let outbox else { return }
             let scrobble = PendingScrobble(id: play.playId, songId: songId, time: play.startedAt)
-            queueOutboxWork {
-                await outbox.add(scrobble)
-                await outbox.flush()
-            }
+            storeAndSend(in: outbox) { await $0.add(scrobble) }
         case .ended(let play, let kind):
             guard sendsEvents else { return }
             add(ListeningEvent(
@@ -411,8 +429,23 @@ public final class CadenceServices {
 
     private func add(_ event: ListeningEvent) {
         guard let outbox else { return }
+        storeAndSend(in: outbox) { await $0.add(event) }
+    }
+
+    /// Writes to disk at once, also while an upload is still running (the app may be suspended
+    /// before that one ends), then sends.
+    private func storeAndSend(
+        in outbox: ListeningOutbox,
+        _ add: @escaping @Sendable (ListeningOutbox) async -> Void
+    ) {
+        let previous = outboxStore
+        let stored = Task {
+            await previous?.value
+            await add(outbox)
+        }
+        outboxStore = stored
         queueOutboxWork {
-            await outbox.add(event)
+            await stored.value
             await outbox.flush()
         }
     }

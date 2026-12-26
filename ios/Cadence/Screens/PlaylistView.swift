@@ -125,28 +125,37 @@ struct PlaylistView: View {
         }
     }
 
-    /// Changes the list here first and puts it back when the server says no.
-    private func change(to updated: [Track], failure: String, send: @escaping (MusicService) async throws -> Void) {
-        guard let music = app.services.musicService else { return }
+    /// Changes the list here first. Writes run one after another, and when one fails the list is
+    /// loaded from the server again.
+    private func change(
+        to updated: [Track],
+        failure: String,
+        send: @escaping @MainActor @Sendable (MusicService) async throws -> Void
+    ) {
         let before = tracks
         tracks = updated
+        let id = playlist.id
         Task {
             do {
-                try await send(music)
+                try await app.services.editPlaylist(id, send)
                 await app.library.loadPlaylists()
+            } catch is CancellationError {
+                // Signed out in the meantime.
             } catch {
-                tracks = before
                 app.messages.failure(failure, error)
+                tracks = (try? await app.services.musicService?.playlistTracks(id: id)) ?? before
             }
         }
     }
 
     private func move(from source: IndexSet, to destination: Int) {
-        var updated = tracks
-        updated.move(fromOffsets: source, toOffset: destination)
+        let before = tracks
+        var reordered = tracks
+        reordered.move(fromOffsets: source, toOffset: destination)
+        let updated = reordered
         let id = playlist.id
         change(to: updated, failure: "Couldn't reorder the playlist") {
-            try await $0.reorderPlaylist(id: id, tracks: updated)
+            try await $0.reorderPlaylist(id: id, tracks: updated, basedOn: before)
         }
     }
 
@@ -155,11 +164,11 @@ struct PlaylistView: View {
         let updated = tracks.enumerated().filter { !positions.contains($0.offset) }.map(\.element)
         let id = playlist.id
         change(to: updated, failure: "Couldn't remove the song") {
-            try await $0.removeFromPlaylist(id: id, songIndexes: positions)
+            try await $0.removeFromPlaylist(id: id, songIndexes: positions, basedOn: before)
         }
         app.messages.show("Removed from \(name)") {
             change(to: before, failure: "Couldn't bring the song back") {
-                try await $0.reorderPlaylist(id: id, tracks: before)
+                try await $0.reorderPlaylist(id: id, tracks: before, basedOn: updated)
             }
         }
     }

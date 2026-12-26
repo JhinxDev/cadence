@@ -97,10 +97,10 @@ final class DemoServerTests: XCTestCase {
         let created = try await music.createPlaylist(name: "Road", tracks: Array(DemoCatalog.libraryTracks.prefix(3)))
         var songs = try await music.playlistTracks(id: created.playlistId)
         XCTAssertEqual(songs.map(\.id), ["demo-lib-1", "demo-lib-2", "demo-lib-3"])
-        try await music.removeFromPlaylist(id: created.playlistId, songIndexes: [1])
+        try await music.removeFromPlaylist(id: created.playlistId, songIndexes: [1], basedOn: songs)
         songs = try await music.playlistTracks(id: created.playlistId)
         XCTAssertEqual(songs.map(\.id), ["demo-lib-1", "demo-lib-3"])
-        try await music.reorderPlaylist(id: created.playlistId, tracks: songs.reversed())
+        try await music.reorderPlaylist(id: created.playlistId, tracks: songs.reversed(), basedOn: songs)
         songs = try await music.playlistTracks(id: created.playlistId)
         XCTAssertEqual(songs.map(\.id), ["demo-lib-3", "demo-lib-1"])
         try await music.renamePlaylist(id: created.playlistId, name: "Road Two")
@@ -109,6 +109,99 @@ final class DemoServerTests: XCTestCase {
         try await music.deletePlaylist(id: created.playlistId)
         all = try await music.playlists()
         XCTAssertFalse(all.contains { $0.id == created.playlistId })
+    }
+
+    func testAChangeMadeFromAnOldPlaylistWritesNothing() async throws {
+        let services = makeServices(DemoServer())
+        services.startDemo()
+        let music = try XCTUnwrap(services.musicService)
+        let id = try await music.createPlaylist(name: "Road", tracks: Array(DemoCatalog.libraryTracks.prefix(3))).playlistId
+        let shown = try await music.playlistTracks(id: id)
+        // Added on another device after this list was loaded.
+        _ = try await music.addToPlaylist(id: id, tracks: [DemoCatalog.libraryTracks[3]])
+        let everything = ["demo-lib-1", "demo-lib-2", "demo-lib-3", "demo-lib-4"]
+
+        for change in 0..<2 {
+            do {
+                if change == 0 {
+                    try await music.reorderPlaylist(id: id, tracks: shown.reversed(), basedOn: shown)
+                } else {
+                    try await music.removeFromPlaylist(id: id, songIndexes: [0], basedOn: shown)
+                }
+                XCTFail("An old list was written")
+            } catch {
+                XCTAssertTrue(error is PlaylistOutOfDate, "\(error)")
+            }
+            let kept = try await music.playlistTracks(id: id)
+            XCTAssertEqual(kept.map(\.id), everything)
+        }
+    }
+
+    func testSeveralRowsCanBeRemovedAndBroughtBack() async throws {
+        let services = makeServices(DemoServer())
+        services.startDemo()
+        let music = try XCTUnwrap(services.musicService)
+        let id = try await music.createPlaylist(name: "Road", tracks: Array(DemoCatalog.libraryTracks.prefix(3))).playlistId
+        let full = try await music.playlistTracks(id: id)
+
+        try await music.removeFromPlaylist(id: id, songIndexes: [0, 2], basedOn: full)
+        let left = try await music.playlistTracks(id: id)
+        XCTAssertEqual(left.map(\.id), ["demo-lib-2"])
+        try await music.reorderPlaylist(id: id, tracks: full, basedOn: left)
+        var now = try await music.playlistTracks(id: id)
+        XCTAssertEqual(now.map(\.id), full.map(\.id))
+
+        try await music.removeFromPlaylist(id: id, songIndexes: [0, 1, 2], basedOn: now)
+        now = try await music.playlistTracks(id: id)
+        XCTAssertTrue(now.isEmpty)
+        try await music.reorderPlaylist(id: id, tracks: full, basedOn: [])
+        now = try await music.playlistTracks(id: id)
+        XCTAssertEqual(now.map(\.id), full.map(\.id))
+    }
+
+    func testQuickPlaylistChangesRunOneAfterAnother() async throws {
+        let services = makeServices(DemoServer())
+        services.startDemo()
+        let music = try XCTUnwrap(services.musicService)
+        let id = try await music.createPlaylist(name: "Road", tracks: Array(DemoCatalog.libraryTracks.prefix(3))).playlistId
+        let first = try await music.playlistTracks(id: id)
+        let second = [first[1], first[0], first[2]]
+        let third = [first[2], first[1], first[0]]
+
+        // Two quick moves: the second is made from what the first will leave.
+        let one = Task {
+            try await services.editPlaylist(id) {
+                try await $0.reorderPlaylist(id: id, tracks: second, basedOn: first)
+            }
+        }
+        let two = Task {
+            try await services.editPlaylist(id) {
+                try await $0.reorderPlaylist(id: id, tracks: third, basedOn: second)
+            }
+        }
+        try await one.value
+        try await two.value
+        var now = try await music.playlistTracks(id: id)
+        XCTAssertEqual(now.map(\.id), third.map(\.id))
+
+        // A refused change does not hold back the ones after it.
+        let refused = Task {
+            try await services.editPlaylist(id) {
+                try await $0.reorderPlaylist(id: id, tracks: first, basedOn: second)
+            }
+        }
+        let later = Task {
+            try await services.editPlaylist(id) { try await $0.renamePlaylist(id: id, name: "Road Two") }
+        }
+        let outcome = await refused.result
+        guard case .failure(let error) = outcome, error is PlaylistOutOfDate else {
+            return XCTFail("The old list was written: \(outcome)")
+        }
+        try await later.value
+        now = try await music.playlistTracks(id: id)
+        XCTAssertEqual(now.map(\.id), third.map(\.id))
+        let names = try await music.playlists().map(\.name)
+        XCTAssertTrue(names.contains("Road Two"))
     }
 
     func testAlbumsGoBeyondOnePage() async throws {
