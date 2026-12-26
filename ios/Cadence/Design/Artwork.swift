@@ -32,10 +32,12 @@ final class ArtworkLoader {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.path.contains("/rest/getCoverArt") || components.path.contains("/api/v1/artwork/")
         else { return url }
-        var items = components.queryItems ?? []
+        // Edited still encoded: decoding and encoding again would turn a "+" in a user name
+        // into a space.
+        var items = components.percentEncodedQueryItems ?? []
         items.removeAll { $0.name == "size" }
         items.append(URLQueryItem(name: "size", value: "\(pixels)"))
-        components.queryItems = items
+        components.percentEncodedQueryItems = items
         return components.url
     }
 

@@ -15,6 +15,8 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
     }
 
     private static let radioMoods = ["Chill", "Energize", "Focus", "Late Night", "Workout"]
+    /// CarPlay takes five screens on top of each other and no more.
+    private static let maxDepth = 5
 
     private let interface: CPInterfaceController
     private let app = AppModel.shared
@@ -105,7 +107,8 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
                 root = CPTabBarTemplate(templates: [library, home])
             }
         }
-        interface.setRootTemplate(root, animated: false, completion: nil)
+        // Every navigation call gets a completion: without one, CarPlay throws when a step fails.
+        interface.setRootTemplate(root, animated: false) { _, _ in }
     }
 
     private func tab(_ title: String, _ symbol: String) -> CPListTemplate {
@@ -285,7 +288,7 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
     private func push(_ title: String, empty: String, load: @escaping () async throws -> [Block]) {
         let template = CPListTemplate(title: title, sections: [])
         template.emptyViewTitleVariants = ["Loading"]
-        interface.pushTemplate(template, animated: true, completion: nil)
+        show(template)
         Task {
             do {
                 let blocks = try await load()
@@ -409,6 +412,8 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
     private func startRadio(_ mood: String) {
         Task {
             let started = await app.services.radio.startMoodRadio(mood, mode: app.radioMode, title: "\(mood) radio")
+            // The car may have been left while the radio was fetched.
+            guard isActive else { return }
             if started {
                 showNowPlaying()
             } else if let problem = app.services.radio.lastError {
@@ -418,19 +423,28 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
     }
 
     private func alert(_ text: String) {
+        guard interface.presentedTemplate == nil else { return }
         let ok = CPAlertAction(title: "OK", style: .default) { [weak self] _ in
-            self?.interface.dismissTemplate(animated: true, completion: nil)
+            self?.interface.dismissTemplate(animated: true) { _, _ in }
         }
-        interface.presentTemplate(CPAlertTemplate(titleVariants: [text], actions: [ok]), animated: true, completion: nil)
+        interface.presentTemplate(CPAlertTemplate(titleVariants: [text], actions: [ok]), animated: true) { _, _ in }
+    }
+
+    /// Pushes, replacing the top screen when the car is already as deep as it goes.
+    private func show(_ template: CPTemplate) {
+        if interface.templates.count >= Self.maxDepth {
+            interface.popTemplate(animated: false) { _, _ in }
+        }
+        interface.pushTemplate(template, animated: true) { _, _ in }
     }
 
     private func showNowPlaying() {
         let nowPlaying = CPNowPlayingTemplate.shared
         guard interface.topTemplate !== nowPlaying else { return }
         if interface.templates.contains(where: { $0 === nowPlaying }) {
-            interface.pop(to: nowPlaying, animated: true, completion: nil)
+            interface.pop(to: nowPlaying, animated: true) { _, _ in }
         } else {
-            interface.pushTemplate(nowPlaying, animated: true, completion: nil)
+            show(nowPlaying)
         }
     }
 
@@ -478,7 +492,7 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
             // By entry, so the tapped one plays even when a song is in the queue twice.
             let item = row(entry.track.title, entry.track.artist) { [weak self] in
                 player.jump(toEntryId: entry.id)
-                self?.interface.popTemplate(animated: true, completion: nil)
+                self?.interface.popTemplate(animated: true) { _, _ in }
             }
             setCover(item, entry.track.artworkURL, trackId: entry.track.id)
             return item
@@ -491,7 +505,7 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
         list.emptyViewTitleVariants = ["Nothing is queued"]
         upNextList = list
         fill(list, upNextBlocks())
-        interface.pushTemplate(list, animated: true, completion: nil)
+        show(list)
     }
 
     func nowPlayingTemplateAlbumArtistButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {

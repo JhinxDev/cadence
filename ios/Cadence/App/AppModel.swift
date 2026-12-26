@@ -28,6 +28,8 @@ final class AppModel {
 
     @ObservationIgnored private var started = false
     private static let radioModeKey = "cadence.radioMode"
+    /// Where 0.5 kept the same choice.
+    private static let oldRadioModeKey = "cadence.preferredRadioMode"
 
     private init() {
         let services = CadenceServices.live(deviceName: UIDevice.current.name)
@@ -38,8 +40,12 @@ final class AppModel {
         library = LibraryModel(services: services)
         search = SearchModel(services: services)
         actions = LibraryActions(services: services, messages: messages, router: router, library: library)
-        radioMode = UserDefaults.standard.string(forKey: Self.radioModeKey)
-            .flatMap(RadioMode.init(rawValue:)) ?? .balanced
+        let defaults = UserDefaults.standard
+        if let old = defaults.string(forKey: Self.oldRadioModeKey) {
+            if defaults.string(forKey: Self.radioModeKey) == nil { defaults.set(old, forKey: Self.radioModeKey) }
+            defaults.removeObject(forKey: Self.oldRadioModeKey)
+        }
+        radioMode = defaults.string(forKey: Self.radioModeKey).flatMap(RadioMode.init(rawValue:)) ?? .balanced
     }
 
     /// Restores the signed-in account and fills the screens from the cache. Safe to call again.
