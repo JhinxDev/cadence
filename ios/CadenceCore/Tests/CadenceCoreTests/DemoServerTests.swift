@@ -33,6 +33,31 @@ final class DemoServerTests: XCTestCase {
         )
     }
 
+    func testACoverIsTheSamePictureAtEverySize() async throws {
+        let server = DemoServer()
+        func cover(_ size: Int) async throws -> (Int, Int) -> [Int] {
+            let url = try XCTUnwrap(URL(string: "https://\(DemoCatalog.host)/rest/getCoverArt?id=mix&size=\(size)"))
+            let data = try await server.send(URLRequest(url: url)).0
+            XCTAssertEqual(data.count, 54 + (size * 3 + 3) / 4 * 4 * size)
+            // The colour at a place given in hundredths of the side.
+            return { x, y in
+                let offset = 54 + (y * size / 100) * ((size * 3 + 3) / 4 * 4) + (x * size / 100) * 3
+                return (0..<3).map { Int(data[data.startIndex + offset + $0]) }
+            }
+        }
+        let small = try await cover(100)
+        let large = try await cover(640)
+        var different = 0
+        for x in stride(from: 1, to: 100, by: 2) {
+            for y in stride(from: 1, to: 100, by: 2)
+            where zip(small(x, y), large(x, y)).contains(where: { abs($0 - $1) > 8 }) {
+                different += 1
+            }
+        }
+        // Only places right on the edge of the round shape may differ.
+        XCTAssertLessThan(different, 60)
+    }
+
     func testEveryCadenceScreenGetsAnAnswer() async throws {
         let services = makeServices(DemoServer())
         services.startDemo()

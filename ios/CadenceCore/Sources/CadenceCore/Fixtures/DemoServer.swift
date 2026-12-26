@@ -720,7 +720,7 @@ public final class DemoServer: HTTPTransport {
     }
 
     private func cover(_ id: String, size: Int) -> Reply {
-        let side = max(64, min(size, 320))
+        let side = max(64, min(size, 640))
         let key = "\(id)-\(side)"
         if let known = state.current.covers[key] {
             return Reply(type: "image/bmp", data: known)
@@ -731,6 +731,7 @@ public final class DemoServer: HTTPTransport {
     }
 
     /// A made-up cover: two colors running into each other and one round shape, chosen by the id.
+    /// The shape is placed in shares of the side, so that every size shows the same picture.
     private static func picture(_ id: String, side: Int) -> Data {
         var seed: UInt64 = 1_469_598_103_934_665_603
         for byte in id.utf8 { seed = (seed ^ UInt64(byte)) &* 1_099_511_628_211 }
@@ -745,9 +746,10 @@ public final class DemoServer: HTTPTransport {
         var spot = pick(16)
         if spot == from || spot == to { spot = 8 }
         let (a, b, c) = (palette[from], palette[to], palette[spot])
-        let centerX = side / 4 + Int((seed >> 24) % UInt64(side / 2))
-        let centerY = side / 4 + Int((seed >> 40) % UInt64(side / 2))
-        let radius = side / 5 + Int((seed >> 52) % UInt64(side / 5))
+        func share(_ shift: UInt64) -> Double { Double((seed >> shift) % 1000) / 1000 }
+        let centerX = Double(side) * (0.25 + share(24) / 2)
+        let centerY = Double(side) * (0.25 + share(40) / 2)
+        let radius = Double(side) * (0.2 + share(52) / 5)
 
         let rowBytes = (side * 3 + 3) / 4 * 4
         var pixels = [UInt8](repeating: 0, count: rowBytes * side)
@@ -757,12 +759,14 @@ public final class DemoServer: HTTPTransport {
                 var red = a.0 + (b.0 - a.0) * step / (2 * side)
                 var green = a.1 + (b.1 - a.1) * step / (2 * side)
                 var blue = a.2 + (b.2 - a.2) * step / (2 * side)
-                let dx = x - centerX
-                let dy = y - centerY
-                if dx * dx + dy * dy < radius * radius {
-                    red = (red + c.0 * 3) / 4
-                    green = (green + c.1 * 3) / 4
-                    blue = (blue + c.2 * 3) / 4
+                let dx = Double(x) + 0.5 - centerX
+                let dy = Double(y) + 0.5 - centerY
+                // How much of this pixel the shape covers, so that its edge is smooth.
+                let covered = min(1, max(0, radius - (dx * dx + dy * dy).squareRoot() + 0.5))
+                if covered > 0 {
+                    red += Int(Double((red + c.0 * 3) / 4 - red) * covered)
+                    green += Int(Double((green + c.1 * 3) / 4 - green) * covered)
+                    blue += Int(Double((blue + c.2 * 3) / 4 - blue) * covered)
                 }
                 let offset = y * rowBytes + x * 3
                 pixels[offset] = UInt8(blue)
