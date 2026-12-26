@@ -19,7 +19,8 @@ final class CadenceServicesTests: XCTestCase {
 
     private func setUpServices(
         root: URL = Samples.directory(),
-        store: MemoryAccountStore = MemoryAccountStore()
+        store: MemoryAccountStore = MemoryAccountStore(),
+        legacy: URL? = nil
     ) -> Setup {
         let transport = FakeTransport { _ in .json(#"{"recorded":1,"state":null}"#) }
         let decks = Rig.Decks()
@@ -32,6 +33,7 @@ final class CadenceServicesTests: XCTestCase {
             scheduler: scheduler,
             makeDeck: { decks.make() },
             storageRoot: root,
+            legacyDownloadsDirectory: legacy,
             deviceName: "Test iPhone",
             defaults: UserDefaults(suiteName: "cadence-tests-\(UUID().uuidString)")!
         )
@@ -117,6 +119,27 @@ final class CadenceServicesTests: XCTestCase {
         XCTAssertEqual(waiting.map(\.track.id), ["a", "b"])
         release.finish()
         await setup.services.settle()
+    }
+
+    func testOldDownloadsComeBackAfterASignInButNotInTheDemo() throws {
+        let legacy = Samples.directory()
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        try Audio.mp3().write(to: legacy.appendingPathComponent("a.m4a"))
+        struct Old: Encodable {
+            let track: Track
+            let filename: String
+            let bytes: Int64
+            let savedAt: Date
+        }
+        let old = ["a": Old(track: Samples.track("a", seconds: 10), filename: "a.m4a", bytes: 8_000, savedAt: Date())]
+        try JSONEncoder().encode(old).write(to: legacy.appendingPathComponent("manifest.json"))
+
+        let setup = setUpServices(legacy: legacy)
+        setup.services.startDemo()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacy.appendingPathComponent("a.m4a").path))
+
+        setup.services.signIn(account: Samples.account, capabilities: Self.features)
+        XCTAssertTrue(setup.services.downloads.isDownloaded("a"))
     }
 
     func testEachAccountHasItsOwnFolder() {
