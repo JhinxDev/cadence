@@ -1,58 +1,68 @@
 import type {
+  AlbumDetail,
+  ArtistProfile,
   DeleteTrackResult,
+  FeedbackItem,
+  FeedbackKind,
   HomeFeed,
-  ListeningPulse,
+  ListeningEvent,
+  ListeningStats,
   LoginResponse,
   LyricsResponse,
   MixDetail,
   MixStyle,
-  PlaybackEventKind,
+  PlaylistChange,
   RadioBatch,
   RadioMode,
+  Release,
+  RemotePlaybackState,
   SaveTrackResult,
   SearchHomeResponse,
   SearchResponse,
   SearchSuggestResponse,
   ServerCapabilities,
+  ServerFeature,
   StarTrackResult,
+  StatsRange,
   Track,
   UserAccount,
 } from "../types/cadence";
-import { probeSubsonicPing, subsonicStreamUrl, type SubsonicProbeInfo } from "./subsonicClient";
+import { CadenceHttpError } from "./errors";
+import { normalizeBaseUrl } from "./url";
+import {
+  parseCoverRef,
+  probeSubsonicPing,
+  subsonicCoverUrl,
+  subsonicStreamUrl,
+  type SubsonicProbeInfo,
+} from "./subsonicClient";
+
+export { CadenceHttpError, normalizeBaseUrl };
 
 export type ServerProbeResult =
   | { kind: "companion"; capabilities: ServerCapabilities }
   | { kind: "navidrome"; info: SubsonicProbeInfo }
   | { kind: "unreachable" };
 
-export class CadenceHttpError extends Error {
-  readonly status: number;
+export type CompanionProbe =
+  | { kind: "companion"; capabilities: ServerCapabilities }
+  /** The server answered and it is not Cadence Companion. */
+  | { kind: "not_companion" }
+  /** No usable answer (timeout, network, 5xx): it may be a Companion that is down. */
+  | { kind: "unknown" };
 
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = "CadenceHttpError";
-    this.status = status;
-  }
-}
-
-const LOCAL_HOST_RE =
-  /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|[^/:]+\.local)(:\d+)?(\/|$)/i;
-
-export function normalizeBaseUrl(raw: string): string {
-  let trimmed = raw.trim();
-  if (!trimmed) return "";
-  if (!/^https?:\/\//i.test(trimmed)) {
-    const scheme = LOCAL_HOST_RE.test(trimmed) ? "http://" : "https://";
-    trimmed = `${scheme}${trimmed}`;
-  }
-  return trimmed.replace(/\/+$/, "");
+export function hasFeature(
+  capabilities: ServerCapabilities | null | undefined,
+  feature: ServerFeature
+): boolean {
+  return Boolean(capabilities?.features?.includes(feature));
 }
 
 async function requestJson<T>(
   baseUrl: string,
   path: string,
   options: {
-    method?: "GET" | "POST" | "DELETE";
+    method?: "GET" | "POST" | "PUT" | "DELETE";
     bearerToken?: string | null;
     body?: unknown;
     signal?: AbortSignal;
@@ -75,42 +85,59 @@ async function requestJson<T>(
 
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
+    let code: string | null = null;
     try {
-      const payload = (await res.json()) as { detail?: string };
-      if (payload?.detail) detail = payload.detail;
+      const payload = (await res.json()) as { detail?: unknown; code?: string };
+      if (typeof payload?.detail === "string" && payload.detail) detail = payload.detail;
+      if (typeof payload?.code === "string") code = payload.code;
     } catch {
-      // Ignore JSON parse fallback errors
+      // The body was not JSON
     }
-    throw new CadenceHttpError(res.status, detail);
+    throw new CadenceHttpError(res.status, detail, code);
   }
   return (await res.json()) as T;
+}
+
+function authed<T>(
+  account: UserAccount,
+  path: string,
+  options: { method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; signal?: AbortSignal } = {}
+): Promise<T> {
+  return requestJson<T>(account.serverUrl, path, { ...options, bearerToken: account.bearerToken });
+}
+
+export async function probeCompanion(serverUrl: string, signal?: AbortSignal): Promise<CompanionProbe> {
+  const normalized = normalizeBaseUrl(serverUrl);
+  if (!normalized) return { kind: "unknown" };
+  try {
+    const timeoutSignal =
+      !signal && typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
+        ? AbortSignal.timeout(6000)
+        : signal;
+    const res = await fetch(`${normalized}/api/v1/capabilities`, { signal: timeoutSignal });
+    if (res.status >= 500 || res.status === 408 || res.status === 429) return { kind: "unknown" };
+    if (!res.ok) return { kind: "not_companion" };
+    let data: ServerCapabilities;
+    try {
+      data = (await res.json()) as ServerCapabilities;
+    } catch {
+      return { kind: "not_companion" };
+    }
+    if (!data || data.service !== "cadence" || typeof data.discovery_enabled !== "boolean") {
+      return { kind: "not_companion" };
+    }
+    return { kind: "companion", capabilities: data };
+  } catch {
+    return { kind: "unknown" };
+  }
 }
 
 export async function probeCapabilities(
   serverUrl: string,
   signal?: AbortSignal
 ): Promise<ServerCapabilities | null> {
-  const normalized = normalizeBaseUrl(serverUrl);
-  if (!normalized) return null;
-  try {
-    const timeoutSignal =
-      !signal && typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
-        ? AbortSignal.timeout(6000)
-        : signal;
-    const data = await requestJson<ServerCapabilities>(normalized, "/api/v1/capabilities", {
-      signal: timeoutSignal,
-    });
-    if (
-      !data ||
-      data.service !== "cadence" ||
-      typeof data.discovery_enabled !== "boolean"
-    ) {
-      return null;
-    }
-    return data;
-  } catch {
-    return null;
-  }
+  const probe = await probeCompanion(serverUrl, signal);
+  return probe.kind === "companion" ? probe.capabilities : null;
 }
 
 export async function probeServerMode(
@@ -150,9 +177,7 @@ export async function fetchHome(
 ): Promise<HomeFeed> {
   const params = new URLSearchParams({ mood, local_hour: String(localHour) });
   if (refresh) params.set("refresh", "true");
-  return requestJson<HomeFeed>(account.serverUrl, `/api/v1/home?${params.toString()}`, {
-    bearerToken: account.bearerToken,
-  });
+  return authed<HomeFeed>(account, `/api/v1/home?${params.toString()}`);
 }
 
 export async function fetchMix(
@@ -170,51 +195,23 @@ export async function fetchMix(
   });
   if (options?.mode) params.set("mode", options.mode);
   if (refresh) params.set("refresh", "true");
-  return requestJson<MixDetail>(
-    account.serverUrl,
-    `/api/v1/mixes/${encodeURIComponent(mixId)}?${params.toString()}`,
-    { bearerToken: account.bearerToken }
-  );
+  return authed<MixDetail>(account, `/api/v1/mixes/${encodeURIComponent(mixId)}?${params.toString()}`);
 }
 
-export async function recordPlaybackEvent(
+/** One event. Older servers get neither `event_id`, `occurred_at` nor `device`. */
+export async function sendPlayEvent(
   account: UserAccount,
-  options: {
-    track: Track;
-    eventType: PlaybackEventKind;
-    listenedSec?: number;
-    durationSec?: number;
-    localHour?: number;
-    mood?: string | null;
-  }
+  event: ListeningEvent | Omit<ListeningEvent, "event_id" | "occurred_at" | "device">
 ): Promise<void> {
-  if (account.isDemo || !account.bearerToken) return;
-  try {
-    await requestJson(account.serverUrl, "/api/v1/events/play", {
-      method: "POST",
-      bearerToken: account.bearerToken,
-      body: {
-        track: options.track,
-        event_type: options.eventType,
-        listened_sec: Math.max(0, options.listenedSec ?? 0),
-        duration_sec: Math.max(0, options.durationSec ?? options.track.duration_sec ?? 0),
-        local_hour: options.localHour ?? new Date().getHours(),
-        mood: options.mood ?? null,
-      },
-    });
-  } catch {
-    // Best-effort live telemetry
-  }
+  await authed(account, "/api/v1/events/play", { method: "POST", body: event });
 }
 
-export async function fetchInsights(
+/** Requires the `events_batch` feature. At most 200 events, oldest first. */
+export async function sendEventBatch(
   account: UserAccount,
-  localHour: number = new Date().getHours()
-): Promise<ListeningPulse> {
-  const params = new URLSearchParams({ local_hour: String(localHour) });
-  return requestJson<ListeningPulse>(account.serverUrl, `/api/v1/insights?${params.toString()}`, {
-    bearerToken: account.bearerToken,
-  });
+  events: ListeningEvent[]
+): Promise<{ recorded: number }> {
+  return authed(account, "/api/v1/events/batch", { method: "POST", body: { events } });
 }
 
 export async function fetchSearchHome(
@@ -222,11 +219,7 @@ export async function fetchSearchHome(
   localHour: number = new Date().getHours()
 ): Promise<SearchHomeResponse> {
   const params = new URLSearchParams({ local_hour: String(localHour) });
-  return requestJson<SearchHomeResponse>(
-    account.serverUrl,
-    `/api/v1/search/home?${params.toString()}`,
-    { bearerToken: account.bearerToken }
-  );
+  return authed<SearchHomeResponse>(account, `/api/v1/search/home?${params.toString()}`);
 }
 
 export async function recordSearchHistory(
@@ -235,11 +228,10 @@ export async function recordSearchHistory(
 ): Promise<void> {
   if (account.isDemo || !account.bearerToken) return;
   try {
-    await requestJson(account.serverUrl, "/api/v1/search/history", {
+    await authed(account, "/api/v1/search/history", {
       method: "POST",
-      bearerToken: account.bearerToken,
       body: {
-        query: options.query,
+        query: options.query.slice(0, 120),
         kind: options.kind ?? "recent",
         artwork_url: options.artworkUrl ?? null,
         subtitle: options.subtitle ?? null,
@@ -254,10 +246,7 @@ export async function clearSearchHistory(account: UserAccount, query?: string): 
   if (account.isDemo || !account.bearerToken) return;
   try {
     const suffix = query ? `?q=${encodeURIComponent(query)}` : "";
-    await requestJson(account.serverUrl, `/api/v1/search/history${suffix}`, {
-      method: "DELETE",
-      bearerToken: account.bearerToken,
-    });
+    await authed(account, `/api/v1/search/history${suffix}`, { method: "DELETE" });
   } catch {
     // Best-effort history delete
   }
@@ -273,9 +262,8 @@ export async function startRadio(
     count?: number;
   }
 ): Promise<RadioBatch> {
-  return requestJson<RadioBatch>(account.serverUrl, "/api/v1/radio/start", {
+  return authed<RadioBatch>(account, "/api/v1/radio/start", {
     method: "POST",
-    bearerToken: account.bearerToken,
     body: {
       seed_track: options.seedTrack ?? null,
       seed_artist: options.seedArtist ?? null,
@@ -293,24 +281,17 @@ export async function nextRadio(
   replace: boolean = false,
   count: number = 15
 ): Promise<RadioBatch> {
-  return requestJson<RadioBatch>(account.serverUrl, "/api/v1/radio/next", {
+  return authed<RadioBatch>(account, "/api/v1/radio/next", {
     method: "POST",
-    bearerToken: account.bearerToken,
-    body: {
-      session_id: sessionId,
-      mode: mode ?? null,
-      count,
-      replace,
-    },
+    body: { session_id: sessionId, mode: mode ?? null, count, replace },
   });
 }
 
 export async function prefetchStreams(account: UserAccount, trackIds: string[]): Promise<void> {
   if (!trackIds.length || !account.bearerToken) return;
   try {
-    await requestJson(account.serverUrl, "/api/v1/stream/prefetch", {
+    await authed(account, "/api/v1/stream/prefetch", {
       method: "POST",
-      bearerToken: account.bearerToken,
       body: { track_ids: trackIds.slice(0, 10) },
     });
   } catch {
@@ -320,40 +301,39 @@ export async function prefetchStreams(account: UserAccount, trackIds: string[]):
 
 export async function searchSuggest(
   account: UserAccount,
-  query: string
+  query: string,
+  signal?: AbortSignal
 ): Promise<SearchSuggestResponse> {
   const params = new URLSearchParams({ q: query });
-  return requestJson<SearchSuggestResponse>(
-    account.serverUrl,
-    `/api/v1/search/suggest?${params.toString()}`,
-    { bearerToken: account.bearerToken }
-  );
+  return authed<SearchSuggestResponse>(account, `/api/v1/search/suggest?${params.toString()}`, { signal });
 }
 
+/** Full search. The server records the query in search history, so only call it on purpose. */
 export async function searchCatalog(
   account: UserAccount,
-  query: string
+  query: string,
+  signal?: AbortSignal
 ): Promise<SearchResponse> {
   const params = new URLSearchParams({ q: query });
-  return requestJson<SearchResponse>(account.serverUrl, `/api/v1/search?${params.toString()}`, {
-    bearerToken: account.bearerToken,
-  });
+  return authed<SearchResponse>(account, `/api/v1/search?${params.toString()}`, { signal });
 }
 
-export async function fetchLyrics(account: UserAccount, track: Track): Promise<LyricsResponse> {
+export async function fetchLyrics(
+  account: UserAccount,
+  track: Track,
+  signal?: AbortSignal
+): Promise<LyricsResponse> {
   const params = new URLSearchParams({
     title: track.title,
     artist: track.artist,
-    duration_sec: String(track.duration_sec),
+    duration_sec: String(Math.round(track.duration_sec)),
   });
   if (track.navidrome_id) {
     params.set("track_id", track.navidrome_id);
   } else if (track.in_library) {
     params.set("track_id", track.id);
   }
-  return requestJson<LyricsResponse>(account.serverUrl, `/api/v1/lyrics?${params.toString()}`, {
-    bearerToken: account.bearerToken,
-  });
+  return authed<LyricsResponse>(account, `/api/v1/lyrics?${params.toString()}`, { signal });
 }
 
 export async function saveTrack(
@@ -361,9 +341,8 @@ export async function saveTrack(
   trackId: string,
   star: boolean = false
 ): Promise<SaveTrackResult> {
-  return requestJson<SaveTrackResult>(account.serverUrl, "/api/v1/library/save", {
+  return authed<SaveTrackResult>(account, "/api/v1/library/save", {
     method: "POST",
-    bearerToken: account.bearerToken,
     body: { track_id: trackId, star },
   });
 }
@@ -374,37 +353,142 @@ export async function starTrack(
   starred: boolean,
   autoSave: boolean
 ): Promise<StarTrackResult> {
-  return requestJson<StarTrackResult>(account.serverUrl, "/api/v1/library/star", {
+  return authed<StarTrackResult>(account, "/api/v1/library/star", {
     method: "POST",
-    bearerToken: account.bearerToken,
     body: { track_id: trackId, starred, auto_save: autoSave },
   });
 }
 
-export async function deleteTrack(
-  account: UserAccount,
-  trackId: string
-): Promise<DeleteTrackResult> {
-  return requestJson<DeleteTrackResult>(
-    account.serverUrl,
-    `/api/v1/library/tracks/${encodeURIComponent(trackId)}`,
-    {
-      method: "DELETE",
-      bearerToken: account.bearerToken,
-    }
-  );
+export async function deleteTrack(account: UserAccount, trackId: string): Promise<DeleteTrackResult> {
+  return authed<DeleteTrackResult>(account, `/api/v1/library/tracks/${encodeURIComponent(trackId)}`, {
+    method: "DELETE",
+  });
 }
 
-export function resolveArtworkUrl(
-  account: UserAccount | null,
-  raw?: string | null
-): string | null {
+/* Feature `releases` */
+
+export async function fetchReleases(account: UserAccount, days = 120): Promise<Release[]> {
+  const data = await authed<{ releases: Release[] }>(account, `/api/v1/releases?days=${days}`);
+  return data.releases ?? [];
+}
+
+/** Takes a library album id or `ext:deezer-album:<id>`. */
+export async function fetchAlbumDetail(account: UserAccount, albumId: string): Promise<AlbumDetail> {
+  return authed<AlbumDetail>(account, `/api/v1/albums/${encodeURIComponent(albumId)}`);
+}
+
+/* Feature `artist_pages` */
+
+export async function fetchArtistProfile(
+  account: UserAccount,
+  name: string,
+  signal?: AbortSignal
+): Promise<ArtistProfile> {
+  return authed<ArtistProfile>(account, `/api/v1/artists/profile?name=${encodeURIComponent(name)}`, {
+    signal,
+  });
+}
+
+/* Feature `feedback` */
+
+type FeedbackList = { items: FeedbackItem[] };
+
+export async function fetchFeedback(account: UserAccount): Promise<FeedbackItem[]> {
+  return (await authed<FeedbackList>(account, "/api/v1/feedback")).items ?? [];
+}
+
+export async function addFeedback(
+  account: UserAccount,
+  target: { kind: "track"; track: Track } | { kind: "artist"; artist: string }
+): Promise<FeedbackItem[]> {
+  return (await authed<FeedbackList>(account, "/api/v1/feedback", { method: "POST", body: target })).items ?? [];
+}
+
+/** Undo a "don't play this again". */
+export async function removeFeedback(
+  account: UserAccount,
+  kind: FeedbackKind,
+  key: string
+): Promise<FeedbackItem[]> {
+  const path = `/api/v1/feedback/${encodeURIComponent(kind)}?key=${encodeURIComponent(key)}`;
+  return (await authed<FeedbackList>(account, path, { method: "DELETE" })).items ?? [];
+}
+
+/* Feature `playlists` */
+
+/** The server takes this many songs in one request. */
+const PLAYLIST_BATCH = 500;
+
+export async function createServerPlaylist(
+  account: UserAccount,
+  name: string,
+  trackIds: string[]
+): Promise<PlaylistChange> {
+  const created = await authed<PlaylistChange>(account, "/api/v1/playlists", {
+    method: "POST",
+    body: { name, track_ids: trackIds.slice(0, PLAYLIST_BATCH) },
+  });
+  const rest = trackIds.slice(PLAYLIST_BATCH);
+  if (!rest.length) return created;
+  return addChanges(created, await addToServerPlaylist(account, created.playlist_id, rest));
+}
+
+export async function addToServerPlaylist(
+  account: UserAccount,
+  playlistId: string,
+  trackIds: string[]
+): Promise<PlaylistChange> {
+  const path = `/api/v1/playlists/${encodeURIComponent(playlistId)}/tracks`;
+  let change: PlaylistChange | null = null;
+  for (let start = 0; start < trackIds.length; start += PLAYLIST_BATCH) {
+    const next = await authed<PlaylistChange>(account, path, {
+      method: "POST",
+      body: { track_ids: trackIds.slice(start, start + PLAYLIST_BATCH) },
+    });
+    change = change ? addChanges(change, next) : next;
+  }
+  return change ?? { playlist_id: playlistId, added: 0, already_there: 0, failed: [] };
+}
+
+function addChanges(a: PlaylistChange, b: PlaylistChange): PlaylistChange {
+  return {
+    playlist_id: a.playlist_id,
+    added: a.added + b.added,
+    already_there: a.already_there + b.already_there,
+    failed: [...a.failed, ...b.failed],
+  };
+}
+
+/* Feature `stats` */
+
+export async function fetchStats(account: UserAccount, range: StatsRange = "week"): Promise<ListeningStats> {
+  return authed<ListeningStats>(account, `/api/v1/stats?range=${range}`);
+}
+
+/* Feature `playback_state` */
+
+export async function fetchPlaybackState(account: UserAccount): Promise<RemotePlaybackState | null> {
+  const data = await authed<{ state: RemotePlaybackState | null }>(account, "/api/v1/playback/state");
+  return data.state ?? null;
+}
+
+export async function savePlaybackState(account: UserAccount, state: RemotePlaybackState): Promise<void> {
+  await authed(account, "/api/v1/playback/state", { method: "PUT", body: state });
+}
+
+/** Turns a stored artwork reference into a URL that carries the current sign-in. */
+export function resolveArtworkUrl(account: UserAccount | null, raw?: string | null): string | null {
   if (!raw || !account) return null;
-  if (raw.startsWith("http://") || raw.startsWith("https://")) {
-    return raw;
+  const cover = parseCoverRef(raw);
+  if (cover && !account.bearerToken) {
+    return account.password ? subsonicCoverUrl(account, cover.id, cover.size) : null;
+  }
+  const value = cover ? `/api/v1/artwork/${encodeURIComponent(cover.id)}?size=${cover.size}` : raw;
+  if (value.startsWith("http://") || value.startsWith("https://")) {
+    return value;
   }
   const base = normalizeBaseUrl(account.serverUrl);
-  const path = raw.startsWith("/") ? raw : `/${raw}`;
+  const path = value.startsWith("/") ? value : `/${value}`;
   const full = `${base}${path}`;
   if (account.bearerToken && path.startsWith("/api/v1/artwork/") && !full.includes("token=")) {
     const sep = full.includes("?") ? "&" : "?";

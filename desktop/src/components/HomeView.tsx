@@ -11,7 +11,16 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useCadence } from "../state/CadenceContext";
+import {
+  useDownloads,
+  useHome,
+  usePageState,
+  usePlaybackActions,
+  useRouter,
+  useSession,
+  useSettings,
+  useTrackActions,
+} from "../state/CadenceContext";
 import { Artwork, MixCollage } from "./Artwork";
 import { TrackRow } from "./TrackRow";
 
@@ -80,28 +89,15 @@ function ScrollShelf({
 }
 
 export function HomeView() {
-  const {
-    account,
-    capabilities,
-    visibleMoods,
-    selectedMood,
-    selectMood,
-    homeFeed,
-    isLoadingHome,
-    refreshAll,
-    setRoute,
-    playTracks,
-    playSpeedDial,
-    playTrackAndStartRadio,
-    playArtistRadio,
-    playMoodMix,
-    saveToLibrary,
-    savingTrackIds,
-    isTrackInLibrary,
-    cachedTracks,
-  } = useCadence();
+  const { account, capabilities } = useSession();
+  const { visibleMoods } = useSettings();
+  const { selectedMood, selectMood, homeFeed, isLoadingHome, refreshAll, playSpeedDial } = useHome();
+  const { navigate } = useRouter();
+  const { playTracks, playTrackAndStartRadio, playArtistRadio, playMoodMix } = usePlaybackActions();
+  const { saveToLibrary, savingTrackIds, isTrackInLibrary } = useTrackActions();
+  const { cachedTracks } = useDownloads();
 
-  const [speedDialPage, setSpeedDialPage] = useState(0);
+  const [speedDialPage, setSpeedDialPage] = usePageState("speedDialPage", 0);
   const [pulseOpen, setPulseOpen] = useState(false);
   const pulseDialogRef = useRef<HTMLDialogElement>(null);
 
@@ -206,7 +202,7 @@ export function HomeView() {
                 <button
                   type="button"
                   className="btn-glass"
-                  onClick={() => setRoute({ view: "library" })}
+                  onClick={() => navigate({ view: "library" })}
                   title="View offline downloads in Library"
                 >
                   <HardDriveDownload size={15} />
@@ -252,7 +248,7 @@ export function HomeView() {
                         className="icon-btn"
                         aria-label="Previous Speed dial page"
                         disabled={safeDialPage === 0}
-                        onClick={() => setSpeedDialPage((p) => Math.max(0, p - 1))}
+                        onClick={() => setSpeedDialPage(Math.max(0, safeDialPage - 1))}
                       >
                         <ChevronLeft size={17} />
                       </button>
@@ -261,7 +257,7 @@ export function HomeView() {
                         className="icon-btn"
                         aria-label="Next Speed dial page"
                         disabled={safeDialPage >= dialPageCount - 1}
-                        onClick={() => setSpeedDialPage((p) => Math.min(dialPageCount - 1, p + 1))}
+                        onClick={() => setSpeedDialPage(Math.min(dialPageCount - 1, safeDialPage + 1))}
                       >
                         <ChevronRight size={17} />
                       </button>
@@ -406,7 +402,7 @@ export function HomeView() {
                     key={mix.id}
                     type="button"
                     className="media-card"
-                    onClick={() => setRoute({ view: "mix", mix })}
+                    onClick={() => navigate({ view: "mix", mix })}
                   >
                     <div className="media-card-art">
                       <MixCollage mix={mix} size={168} editorial />
@@ -447,7 +443,7 @@ export function HomeView() {
                     key={album.id}
                     type="button"
                     className="media-card"
-                    onClick={() => setRoute({ view: "album", album })}
+                    onClick={() => navigate({ view: "album", album })}
                   >
                     <div className="media-card-art">
                       <Artwork src={album.artwork_url} alt={album.title} size={162} radius={12} />
@@ -469,7 +465,7 @@ export function HomeView() {
                     key={album.id}
                     type="button"
                     className="media-card"
-                    onClick={() => setRoute({ view: "album", album })}
+                    onClick={() => navigate({ view: "album", album })}
                   >
                     <div className="media-card-art">
                       <Artwork src={album.artwork_url} alt={album.title} size={162} radius={12} />

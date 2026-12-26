@@ -208,8 +208,6 @@ describe("CrossfadeAudioEngine regression suite", () => {
       peekNextTrack: () => null,
       onAdvanceFromAuto: () => null,
       onStatusChange: (s) => statuses.push({ isPlaying: s.isPlaying, currentTime: s.currentTime }),
-      onScrobble: () => {},
-      onRequestMoreRadio: () => {},
       onEndedNoNext: () => {},
       onPlaybackError: (msg) => errors.push(msg),
       onControlNext: () => {},
@@ -244,8 +242,6 @@ describe("CrossfadeAudioEngine regression suite", () => {
       peekNextTrack: () => null,
       onAdvanceFromAuto: () => null,
       onStatusChange: () => {},
-      onScrobble: () => {},
-      onRequestMoreRadio: () => {},
       onEndedNoNext: () => {},
       onControlNext: () => {},
       onControlPrev: () => {},
@@ -274,8 +270,6 @@ describe("CrossfadeAudioEngine regression suite", () => {
       peekNextTrack: () => null,
       onAdvanceFromAuto: () => null,
       onStatusChange: () => {},
-      onScrobble: () => {},
-      onRequestMoreRadio: () => {},
       onEndedNoNext: () => {},
       onPlaybackError: (msg) => errors.push(msg),
       onControlNext: () => {},
@@ -324,8 +318,6 @@ describe("CrossfadeAudioEngine regression suite", () => {
       peekNextTrack: () => null,
       onAdvanceFromAuto: () => null,
       onStatusChange: () => {},
-      onScrobble: () => {},
-      onRequestMoreRadio: () => {},
       onEndedNoNext: () => {},
       onControlNext: () => {},
       onControlPrev: () => {},
@@ -395,7 +387,7 @@ describe("Mini-player state helpers", () => {
     expect(empty.currentTime).toBe(0);
   });
 
-  it("emits play_start and play_complete telemetry events from CrossfadeAudioEngine", async () => {
+  it("reports the start of a track once, then its position, so the controller can count the play", async () => {
     const originalAudio = globalThis.Audio;
     const originalMediaMetadata = globalThis.MediaMetadata;
     const originalMediaSession = Object.getOwnPropertyDescriptor(navigator, "mediaSession");
@@ -420,9 +412,8 @@ describe("Mini-player state helpers", () => {
         peekNextTrack: () => null,
         onAdvanceFromAuto: () => null,
         onStatusChange: () => {},
-        onScrobble: () => {},
-        onPlaybackEvent: (track, kind) => events.push({ id: track.id, kind }),
-        onRequestMoreRadio: () => {},
+        onTrackStarted: (track) => events.push({ id: track.id, kind: "started" }),
+        onProgress: (track, position) => events.push({ id: track.id, kind: `at ${position}` }),
         onEndedNoNext: () => {},
         onControlNext: () => {},
         onControlPrev: () => {},
@@ -430,14 +421,14 @@ describe("Mini-player state helpers", () => {
       });
 
       await engine.playTrack(makeTrack("ev-1"));
-      expect(events).toEqual([{ id: "ev-1", kind: "play_start" }]);
+      expect(events).toEqual([{ id: "ev-1", kind: "started" }]);
 
       created[0].duration = 180;
       created[0].currentTime = 140;
       created[0].dispatch("timeupdate");
       expect(events).toEqual([
-        { id: "ev-1", kind: "play_start" },
-        { id: "ev-1", kind: "play_complete" },
+        { id: "ev-1", kind: "started" },
+        { id: "ev-1", kind: "at 140" },
       ]);
     } finally {
       globalThis.Audio = originalAudio;

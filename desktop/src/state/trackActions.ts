@@ -1,0 +1,190 @@
+import * as cadenceApi from "../api/cadenceClient";
+import { errorMessage } from "../api/errors";
+import * as subsonicApi from "../api/subsonicClient";
+import { createStore } from "../lib/store";
+import type { Track } from "../types/cadence";
+import type { PlaybackController } from "../playback/playbackController";
+import type { DownloadManager } from "./downloads";
+import type { HomeController } from "./home";
+import type { LibraryController } from "./library";
+import type { SessionController } from "./session";
+import type { Settings } from "./settings";
+import type { UiController } from "./ui";
+import type { Store } from "../lib/store";
+
+export interface FlagsState {
+  starredOverrides: Record<string, boolean>;
+  /** Discovery track id to the Navidrome id it was saved under. */
+  savedMap: Record<string, string>;
+  deletedTrackIds: Set<string>;
+  savingTrackIds: Set<string>;
+}
+
+const emptyFlags = (): FlagsState => ({
+  starredOverrides: {},
+  savedMap: {},
+  deletedTrackIds: new Set(),
+  savingTrackIds: new Set(),
+});
+
+export interface TrackActionDeps {
+  session: SessionController;
+  settings: Store<Settings>;
+  ui: UiController;
+  playback: () => PlaybackController;
+  library: LibraryController;
+  home: HomeController;
+  downloads: () => DownloadManager;
+}
+
+/** Like, save and delete, with optimistic updates that are rolled back on failure. */
+export class TrackActions {
+  readonly store = createStore<FlagsState>(emptyFlags());
+  private generation = 0;
+  private likeSequence: Record<string, number> = {};
+
+  constructor(private readonly deps: TrackActionDeps) {}
+
+  reset(): void {
+    this.generation += 1;
+    this.likeSequence = {};
+    this.store.set(emptyFlags());
+  }
+
+  isDeleted = (trackId: string): boolean => this.store.get().deletedTrackIds.has(trackId);
+
+  isStarred = (track: Track): boolean => this.store.get().starredOverrides[track.id] ?? track.is_starred;
+
+  isInLibrary = (track: Track): boolean =>
+    track.in_library || Boolean(this.store.get().savedMap[track.id]);
+
+  private setStarredFlag(track: Track, starred: boolean): void {
+    this.store.set((s) => ({ starredOverrides: { ...s.starredOverrides, [track.id]: starred } }));
+    this.deps.playback().setStarred(track.id, starred);
+    this.deps.library.setStarred(track, starred);
+  }
+
+  private markSaved(trackId: string, navidromeId: string): void {
+    this.store.set((s) => ({ savedMap: { ...s.savedMap, [trackId]: navidromeId } }));
+    this.deps.playback().markSaved(trackId, navidromeId);
+  }
+
+  private setSaving(trackId: string, saving: boolean): void {
+    this.store.set((s) => {
+      const savingTrackIds = new Set(s.savingTrackIds);
+      if (saving) savingTrackIds.add(trackId);
+      else savingTrackIds.delete(trackId);
+      return { savingTrackIds };
+    });
+  }
+
+  saveToLibrary = async (track: Track, star = false): Promise<void> => {
+    const { session, ui, home, library } = this.deps;
+    const account = session.account;
+    if (!account || this.store.get().savingTrackIds.has(track.id)) return;
+    if (!account.isDemo && (!session.capabilities.save_to_library_enabled || !account.bearerToken)) {
+      ui.showToast("Saving discovery tracks requires Cadence Companion in command mode");
+      return;
+    }
+    const generation = this.generation;
+    this.setSaving(track.id, true);
+    try {
+      let navidromeId: string | null | undefined = `demo-saved-${track.id}`;
+      if (!account.isDemo) {
+        navidromeId = (await session.withAuthRetry((acct) => cadenceApi.saveTrack(acct, track.id, star)))
+          .navidrome_id;
+      }
+      if (generation !== this.generation) return;
+      if (navidromeId) {
+        this.markSaved(track.id, navidromeId);
+        if (star) this.setStarredFlag(track, true);
+      }
+      ui.showToast(`Saved ${track.title} to Navidrome`);
+      home.removeWorthSaving(track.id);
+      if (!account.isDemo) void library.load();
+    } catch (err) {
+      if (generation === this.generation) ui.showToast(errorMessage(err, "Failed to save track"));
+    } finally {
+      if (generation === this.generation) this.setSaving(track.id, false);
+    }
+  };
+
+  toggleStar = async (track: Track): Promise<void> => {
+    const { session, settings, ui } = this.deps;
+    const account = session.account;
+    if (!account) return;
+    const previous = this.isStarred(track);
+    const next = !previous;
+    const generation = this.generation;
+    const sequence = (this.likeSequence[track.id] ?? 0) + 1;
+    this.likeSequence[track.id] = sequence;
+    this.setStarredFlag(track, next);
+    const autoSave = settings.get().autoSaveOnLike;
+
+    if (account.isDemo) {
+      if (next && !track.in_library && autoSave) {
+        this.markSaved(track.id, `demo-saved-${track.id}`);
+        ui.showToast("Liked & saved to Navidrome");
+      }
+      return;
+    }
+    try {
+      if (session.capabilities.discovery_enabled && account.bearerToken) {
+        const result = await session.withAuthRetry((acct) =>
+          cadenceApi.starTrack(acct, track.id, next, autoSave)
+        );
+        if (generation !== this.generation) return;
+        if (result.saved_navidrome_id) {
+          this.markSaved(track.id, result.saved_navidrome_id);
+          if (next && !track.in_library) ui.showToast("Saved & liked in Navidrome");
+        }
+      } else {
+        const songId =
+          track.navidrome_id ??
+          this.store.get().savedMap[track.id] ??
+          (track.in_library ? track.id : null);
+        if (songId) await subsonicApi.starTrackSubsonic(account, songId, next);
+      }
+    } catch (err) {
+      // Only the newest click may undo; an older failure must not overwrite a later choice.
+      if (generation !== this.generation || sequence !== this.likeSequence[track.id]) return;
+      this.setStarredFlag(track, previous);
+      ui.showToast(errorMessage(err, "Failed updating like status"));
+    }
+  };
+
+  confirmDelete = async (track: Track): Promise<void> => {
+    const { session, ui, home, library } = this.deps;
+    ui.cancelDelete();
+    const account = session.account;
+    if (!account) return;
+    const caps = session.capabilities;
+    const allowed =
+      account.isDemo ||
+      Boolean(account.bearerToken && (caps.library_delete_enabled ?? caps.save_to_library_enabled));
+    if (!allowed) {
+      ui.showToast("Deleting files from Navidrome requires Cadence Companion");
+      return;
+    }
+    const generation = this.generation;
+    const ids = new Set([track.id]);
+    if (!account.isDemo) {
+      try {
+        ids.add((await session.withAuthRetry((acct) => cadenceApi.deleteTrack(acct, track.id))).track_id);
+      } catch (err) {
+        ui.showToast(errorMessage(err, "Delete failed"));
+        return;
+      }
+    }
+    if (generation !== this.generation) return;
+    this.store.set((s) => ({ deletedTrackIds: new Set([...s.deletedTrackIds, ...ids]) }));
+    for (const id of ids) {
+      this.deps.playback().removeTrackEverywhere(id);
+      library.removeTrack(id);
+      home.removeTrack(id);
+    }
+    await this.deps.downloads().remove(track.id, { quiet: true });
+    ui.showToast(`Deleted ${track.title} from Navidrome`);
+    if (!account.isDemo) void library.load();
+  };
+}

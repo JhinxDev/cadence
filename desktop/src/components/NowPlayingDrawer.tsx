@@ -1,10 +1,15 @@
 import { PlusCircle, Radio, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import * as cadenceApi from "../api/cadenceClient";
-import * as subsonicApi from "../api/subsonicClient";
-import { DEMO_DISCOVERY_TRACKS } from "../api/demoCatalog";
-import { useCadence } from "../state/CadenceContext";
-import type { LyricsResponse, RadioMode, Track } from "../types/cadence";
+import {
+  useLyrics,
+  usePlayback,
+  usePlaybackProgress,
+  useRelated,
+  useSession,
+  useTrackActions,
+  useUi,
+} from "../state/CadenceContext";
+import type { RadioMode, Track } from "../types/cadence";
 import { Artwork } from "./Artwork";
 import { TrackRow } from "./TrackRow";
 
@@ -16,93 +21,15 @@ const RADIO_MODES: Array<{ id: RadioMode; label: string }> = [
   { id: "discover", label: "Discover" },
 ];
 
-export function NowPlayingDrawer() {
-  const {
-    account,
-    capabilities,
-    queueSnapshot,
-    playerStatus,
-    isDrawerOpen,
-    setIsDrawerOpen,
-    isSwitchingRadioMode,
-    switchRadioMode,
-    jumpToQueueIndex,
-    saveToLibrary,
-    isTrackInLibrary,
-    playTrackAndStartRadio,
-    fetchLyricsForTrack,
-    getCachedRadioTracks,
-    seekTo,
-  } = useCadence();
-
-  const [tab, setTab] = useState<DrawerTab>("up_next");
-  const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
-  const [related, setRelated] = useState<Track[]>([]);
+/** Follows the clock to highlight the current line, so only this part re-renders with it. */
+function LyricsPanel({ track }: { track: Track | null }) {
+  const { status, lyrics, error, retry } = useLyrics(track);
+  const { currentTime } = usePlaybackProgress();
+  const { seekTo } = usePlayback();
+  const { account, capabilities } = useSession();
   const activeLyricRef = useRef<HTMLButtonElement>(null);
 
-  const currentTrack = queueSnapshot.tracks[queueSnapshot.currentIndex] ?? null;
-  const upcoming = queueSnapshot.tracks.slice(queueSnapshot.currentIndex + 1);
-  const currentInLibrary = currentTrack ? isTrackInLibrary(currentTrack) : true;
-  const hasCompanionDiscovery = Boolean(capabilities.discovery_enabled || account?.isDemo);
-  const canSaveCurrent = Boolean(
-    currentTrack && !currentInLibrary && (capabilities.save_to_library_enabled || account?.isDemo)
-  );
-
-  useEffect(() => {
-    if (!currentTrack || !isDrawerOpen) return;
-    let active = true;
-    setLyrics(null);
-    void fetchLyricsForTrack(currentTrack).then((res) => {
-      if (active) setLyrics(res);
-    });
-    return () => {
-      active = false;
-    };
-  }, [currentTrack?.id, isDrawerOpen, fetchLyricsForTrack]);
-
-  useEffect(() => {
-    if (!currentTrack || !isDrawerOpen) return;
-    let active = true;
-    const cachedDiscover = getCachedRadioTracks("discover");
-    setRelated(cachedDiscover ? cachedDiscover.slice(0, 10) : []);
-
-    if (account?.isDemo) {
-      setRelated(DEMO_DISCOVERY_TRACKS);
-    } else if (
-      tab === "related" &&
-      !cachedDiscover?.length &&
-      account &&
-      capabilities.discovery_enabled &&
-      account.bearerToken
-    ) {
-      void cadenceApi
-        .startRadio(account, { seedTrack: currentTrack, mode: "discover", count: 10 })
-        .then((batch) => {
-          if (active) setRelated(batch.tracks.slice(0, 10));
-        })
-        .catch(() => {});
-    } else if (tab === "related" && account && !capabilities.discovery_enabled) {
-      void subsonicApi
-        .fetchSimilarSongs(account, currentTrack.navidrome_id ?? currentTrack.id, 10)
-        .then((list) => {
-          if (active) setRelated(list);
-        })
-        .catch(() => {});
-    }
-
-    return () => {
-      active = false;
-    };
-  }, [
-    currentTrack?.id,
-    isDrawerOpen,
-    tab,
-    account,
-    capabilities.discovery_enabled,
-    getCachedRadioTracks,
-  ]);
-
-  const currentTimeMs = playerStatus.currentTime * 1000;
+  const currentTimeMs = currentTime * 1000;
   let activeLineIdx = -1;
   if (lyrics?.synced && lyrics.lines.length) {
     for (let i = 0; i < lyrics.lines.length; i++) {
@@ -114,7 +41,7 @@ export function NowPlayingDrawer() {
   }
 
   useEffect(() => {
-    if (tab === "lyrics" && activeLineIdx >= 0) {
+    if (activeLineIdx >= 0) {
       const reduced =
         typeof window !== "undefined" &&
         window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
@@ -123,7 +50,104 @@ export function NowPlayingDrawer() {
         block: "center",
       });
     }
-  }, [tab, activeLineIdx]);
+  }, [activeLineIdx]);
+
+  if (track && status === "loading") {
+    return (
+      <p style={{ color: "var(--ink-secondary)", fontSize: 13, padding: 8, margin: 0 }} role="status">
+        Loading lyrics...
+      </p>
+    );
+  }
+
+  if (status === "error") {
+    return (
+      <div style={{ padding: 8, display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-start" }}>
+        <p style={{ color: "var(--ink-secondary)", fontSize: 13, margin: 0, lineHeight: 1.5 }}>{error}</p>
+        <button type="button" className="btn-glass" onClick={retry}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (!lyrics) {
+    return (
+      <div style={{ padding: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+        <p style={{ color: "var(--ink-secondary)", fontSize: 13, margin: 0, lineHeight: 1.5 }}>
+          No lyrics available for {track?.title ?? "this track"}.
+        </p>
+        {!capabilities.lyrics_enabled && !account?.isDemo && (
+          <p style={{ color: "var(--ink-muted)", fontSize: 12, margin: 0, lineHeight: 1.45 }}>
+            Direct Navidrome displays embedded or server-provided lyrics. Connect the optional Cadence Companion server for LRCLIB synced lyrics.
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  if (!lyrics.lines.length) {
+    return (
+      <pre
+        style={{
+          whiteSpace: "pre-wrap",
+          fontFamily: "inherit",
+          fontSize: 14,
+          lineHeight: 1.55,
+          color: "var(--ink-secondary)",
+          margin: 0,
+          padding: 8,
+        }}
+      >
+        {lyrics.plain_text}
+      </pre>
+    );
+  }
+
+  return (
+    <>
+      {lyrics.lines.map((line, i) => (
+        <button
+          key={`${i}-${line.text.slice(0, 12)}`}
+          ref={i === activeLineIdx ? activeLyricRef : undefined}
+          type="button"
+          className={`lyric-line${i === activeLineIdx ? " active" : ""}`}
+          style={{ textAlign: "left" }}
+          onClick={() => {
+            if (line.time_ms !== null && line.time_ms !== undefined) {
+              seekTo(line.time_ms / 1000);
+            }
+          }}
+        >
+          {line.text || "·"}
+        </button>
+      ))}
+    </>
+  );
+}
+
+export function NowPlayingDrawer() {
+  const { account, capabilities } = useSession();
+  const {
+    queue,
+    currentTrack,
+    isSwitchingRadioMode,
+    switchRadioMode,
+    jumpToQueueIndex,
+    playTrackAndStartRadio,
+  } = usePlayback();
+  const { isDrawerOpen, setIsDrawerOpen } = useUi();
+  const { saveToLibrary, isTrackInLibrary } = useTrackActions();
+
+  const [tab, setTab] = useState<DrawerTab>("up_next");
+  const related = useRelated(currentTrack, isDrawerOpen && tab === "related");
+
+  const upcoming = queue.tracks.slice(queue.currentIndex + 1);
+  const currentInLibrary = currentTrack ? isTrackInLibrary(currentTrack) : true;
+  const hasCompanionDiscovery = Boolean(capabilities.discovery_enabled || account?.isDemo);
+  const canSaveCurrent = Boolean(
+    currentTrack && !currentInLibrary && (capabilities.save_to_library_enabled || account?.isDemo)
+  );
 
   return (
     <>
@@ -143,7 +167,7 @@ export function NowPlayingDrawer() {
       >
         <div className="drawer-header">
           <span className="kicker">
-            {queueSnapshot.contextTitle ?? (queueSnapshot.isRadioActive ? "Cadence Mix" : "Queue")}
+            {queue.contextTitle ?? (queue.isRadioActive ? "Cadence Mix" : "Queue")}
           </span>
           <button
             type="button"
@@ -227,7 +251,7 @@ export function NowPlayingDrawer() {
                       key={m.id}
                       type="button"
                       disabled={isSwitchingRadioMode}
-                      className={`chip discovery${queueSnapshot.radioMode === m.id ? " active" : ""}`}
+                      className={`chip discovery${queue.radioMode === m.id ? " active" : ""}`}
                       onClick={() => void switchRadioMode(m.id)}
                     >
                       {m.label}
@@ -259,10 +283,10 @@ export function NowPlayingDrawer() {
               ) : (
                 upcoming.map((t, offset) => (
                   <TrackRow
-                    key={`${t.id}-${offset}`}
+                    key={queue.keys[queue.currentIndex + 1 + offset]}
                     track={t}
                     showReason={false}
-                    onPlay={() => jumpToQueueIndex(queueSnapshot.currentIndex + 1 + offset)}
+                    onPlay={() => jumpToQueueIndex(queue.currentIndex + 1 + offset)}
                     onStartRadio={() => void playTrackAndStartRadio(t)}
                   />
                 ))
@@ -270,53 +294,7 @@ export function NowPlayingDrawer() {
             </>
           )}
 
-          {tab === "lyrics" && (
-            <>
-              {!lyrics || (!lyrics.lines.length && !lyrics.plain_text) ? (
-                <div style={{ padding: 8, display: "flex", flexDirection: "column", gap: 6 }}>
-                  <p style={{ color: "var(--ink-secondary)", fontSize: 13, margin: 0, lineHeight: 1.5 }}>
-                    No lyrics available for {currentTrack?.title ?? "this track"}.
-                  </p>
-                  {!capabilities.lyrics_enabled && !account?.isDemo && (
-                    <p style={{ color: "var(--ink-muted)", fontSize: 12, margin: 0, lineHeight: 1.45 }}>
-                      Direct Navidrome displays embedded or server-provided lyrics. Connect the optional Cadence Companion server for LRCLIB synced lyrics.
-                    </p>
-                  )}
-                </div>
-              ) : lyrics.lines.length ? (
-                lyrics.lines.map((line, i) => (
-                  <button
-                    key={`${i}-${line.text.slice(0, 12)}`}
-                    ref={i === activeLineIdx ? activeLyricRef : undefined}
-                    type="button"
-                    className={`lyric-line${i === activeLineIdx ? " active" : ""}`}
-                    style={{ textAlign: "left" }}
-                    onClick={() => {
-                      if (line.time_ms !== null && line.time_ms !== undefined) {
-                        seekTo(line.time_ms / 1000);
-                      }
-                    }}
-                  >
-                    {line.text || "·"}
-                  </button>
-                ))
-              ) : (
-                <pre
-                  style={{
-                    whiteSpace: "pre-wrap",
-                    fontFamily: "inherit",
-                    fontSize: 14,
-                    lineHeight: 1.55,
-                    color: "var(--ink-secondary)",
-                    margin: 0,
-                    padding: 8,
-                  }}
-                >
-                  {lyrics.plain_text}
-                </pre>
-              )}
-            </>
-          )}
+          {tab === "lyrics" && isDrawerOpen && <LyricsPanel track={currentTrack} />}
 
           {tab === "related" && (
             <>
@@ -338,14 +316,23 @@ export function NowPlayingDrawer() {
                     : `Start Library Mix from ${currentTrack.title}`}
                 </button>
               )}
-              {related.length === 0 ? (
+              {related.status === "error" ? (
+                <div style={{ padding: 8, display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-start" }}>
+                  <p style={{ color: "var(--ink-secondary)", fontSize: 13, margin: 0 }}>{related.error}</p>
+                  <button type="button" className="btn-glass" onClick={related.retry}>
+                    Retry
+                  </button>
+                </div>
+              ) : related.tracks.length === 0 ? (
                 <p style={{ color: "var(--ink-secondary)", fontSize: 13, padding: 8, lineHeight: 1.5 }}>
-                  {currentTrack
-                    ? "No related tracks found for this song yet."
-                    : "Start playing a track to see related songs."}
+                  {!currentTrack
+                    ? "Start playing a track to see related songs."
+                    : related.status === "loading"
+                      ? "Loading related songs..."
+                      : "No related tracks found for this song yet."}
                 </p>
               ) : (
-                related.map((rel) => (
+                related.tracks.map((rel) => (
                   <TrackRow
                     key={rel.id}
                     track={rel}

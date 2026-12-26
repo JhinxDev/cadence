@@ -9,10 +9,36 @@ import { PlayerDock } from "./components/PlayerDock";
 import { SearchView } from "./components/SearchView";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Sidebar } from "./components/Sidebar";
-import { CadenceProvider, useCadence } from "./state/CadenceContext";
+import { useRef } from "react";
+import {
+  CadenceProvider,
+  useRouter,
+  useScrollRestoration,
+  useSession,
+  useUi,
+} from "./state/CadenceContext";
+
+function MainStage() {
+  const { route, pageKey } = useRouter();
+  const ref = useRef<HTMLElement>(null);
+  useScrollRestoration(ref);
+
+  return (
+    <main className="main-stage cadence-scroll" ref={ref}>
+      {route.view === "home" && <HomeView key={pageKey} />}
+      {route.view === "mixes" && <MixesView key={pageKey} />}
+      {route.view === "library" && <LibraryView key={pageKey} />}
+      {route.view === "search" && <SearchView key={pageKey} />}
+      {route.view === "mix" && <MixDetailView key={pageKey} mix={route.mix} />}
+      {route.view === "album" && <AlbumDetailView key={pageKey} album={route.album} />}
+      {route.view === "playlist" && <PlaylistDetailView key={pageKey} playlist={route.playlist} />}
+    </main>
+  );
+}
 
 function CadenceShell() {
-  const { account, route, activeToast } = useCadence();
+  const { account } = useSession();
+  const { activeToast } = useUi();
 
   if (!account) {
     return (
@@ -31,15 +57,7 @@ function CadenceShell() {
     <div className="app-shell">
       <Sidebar />
 
-      <main className="main-stage cadence-scroll">
-        {route.view === "home" && <HomeView />}
-        {route.view === "mixes" && <MixesView />}
-        {route.view === "library" && <LibraryView />}
-        {route.view === "search" && <SearchView />}
-        {route.view === "mix" && <MixDetailView mix={route.mix} />}
-        {route.view === "album" && <AlbumDetailView album={route.album} />}
-        {route.view === "playlist" && <PlaylistDetailView playlist={route.playlist} />}
-      </main>
+      <MainStage />
 
       <PlayerDock />
       <NowPlayingDrawer />

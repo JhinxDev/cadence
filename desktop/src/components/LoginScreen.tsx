@@ -1,7 +1,7 @@
 import { CheckCircle2, Eye, EyeOff, Loader2, Radio, Server, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { normalizeBaseUrl, probeServerMode, type ServerProbeResult } from "../api/cadenceClient";
-import { useCadence } from "../state/CadenceContext";
+import { useSession } from "../state/CadenceContext";
 
 function looksProbeableUrl(raw: string): boolean {
   const trimmed = raw.trim();
@@ -10,7 +10,7 @@ function looksProbeableUrl(raw: string): boolean {
 }
 
 export function LoginScreen() {
-  const { signIn, loadDemoSession, isCheckingAuth, authError } = useCadence();
+  const { signIn, loadDemoSession, isCheckingAuth, authError } = useSession();
   const [serverUrl, setServerUrl] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");

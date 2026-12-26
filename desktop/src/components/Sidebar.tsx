@@ -1,21 +1,14 @@
 import { Home, Library, Radio, RefreshCw, Search, Settings } from "lucide-react";
 import pkg from "../../package.json";
-import { useCadence } from "../state/CadenceContext";
+import { useHome, useLibrary, useRouter, useSession, useUi } from "../state/CadenceContext";
 import { Artwork } from "./Artwork";
 
 export function Sidebar() {
-  const {
-    account,
-    capabilities,
-    route,
-    setRoute,
-    playlists,
-    isLoadingHome,
-    isLoadingLibrary,
-    setIsSettingsOpen,
-    triggerSearchFocus,
-    refreshAll,
-  } = useCadence();
+  const { account, capabilities } = useSession();
+  const { route, navigate } = useRouter();
+  const { playlists, isLoading: isLoadingLibrary } = useLibrary();
+  const { isLoadingHome, refreshAll } = useHome();
+  const { setIsSettingsOpen, triggerSearchFocus } = useUi();
 
   const isRefreshing = isLoadingHome || isLoadingLibrary;
   const modeLabel = account?.isDemo
@@ -47,7 +40,7 @@ export function Sidebar() {
         type="button"
         className="search-trigger-btn"
         onClick={() => {
-          setRoute({ view: "search" });
+          navigate({ view: "search" });
           triggerSearchFocus();
         }}
       >
@@ -62,7 +55,7 @@ export function Sidebar() {
         <button
           type="button"
           className={`nav-item${route.view === "home" ? " active" : ""}`}
-          onClick={() => setRoute({ view: "home" })}
+          onClick={() => navigate({ view: "home" })}
         >
           <Home size={18} />
           Home
@@ -70,7 +63,7 @@ export function Sidebar() {
         <button
           type="button"
           className={`nav-item${route.view === "mixes" ? " active" : ""}`}
-          onClick={() => setRoute({ view: "mixes" })}
+          onClick={() => navigate({ view: "mixes" })}
         >
           <Radio size={18} />
           Mixes &amp; Radio
@@ -78,7 +71,7 @@ export function Sidebar() {
         <button
           type="button"
           className={`nav-item${route.view === "library" ? " active" : ""}`}
-          onClick={() => setRoute({ view: "library" })}
+          onClick={() => navigate({ view: "library" })}
         >
           <Library size={18} />
           Library
@@ -111,7 +104,7 @@ export function Sidebar() {
                 key={pl.id}
                 type="button"
                 className={`playlist-nav-item${active ? " active" : ""}`}
-                onClick={() => setRoute({ view: "playlist", playlist: pl })}
+                onClick={() => navigate({ view: "playlist", playlist: pl })}
               >
                 <Artwork src={pl.artworkUrl} alt={pl.name} size={34} radius={6} />
                 <div className="playlist-nav-meta">

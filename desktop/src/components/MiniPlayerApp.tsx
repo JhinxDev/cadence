@@ -24,6 +24,7 @@ import {
 import { isTauriRuntime } from "../api/offlineCache";
 import type { MiniPlayerActionPayload, MiniPlayerStatePayload } from "../types/miniPlayer";
 import { formatDuration } from "./TrackRow";
+import { spaceTogglesPlayback } from "../state/keyboard";
 
 const DEMO_MINI_STATE: MiniPlayerStatePayload = {
   track: {
@@ -155,11 +156,9 @@ export function MiniPlayerApp() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const isControl = target?.tagName === "INPUT" || target?.tagName === "BUTTON";
-      if (e.code === "Space" && !isControl) {
+      if (e.code === "Space" && spaceTogglesPlayback(e.target)) {
         e.preventDefault();
-        dispatchActionRef.current({ action: "toggle" });
+        if (!e.repeat) dispatchActionRef.current({ action: "toggle" });
       } else if (e.key === "Escape") {
         void closeMiniPlayerWindow();
       }

@@ -17,46 +17,98 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useRef, useState } from "react";
-import { useCadence } from "../state/CadenceContext";
+import {
+  useDownloadStatus,
+  useMiniPlayer,
+  usePlayback,
+  usePlaybackProgress,
+  useSession,
+  useSettings,
+  useTrackActions,
+  useUi,
+} from "../state/CadenceContext";
 import { Artwork } from "./Artwork";
 import { formatDuration } from "./TrackRow";
 
+/** The only part of the dock that follows the clock. */
+function Scrubber() {
+  const { currentTime, duration } = usePlaybackProgress();
+  const { seekTo } = usePlayback();
+  const [scrubDraft, setScrubDraft] = useState<number | null>(null);
+  const pointerScrubbingRef = useRef(false);
+
+  const displayedTime = scrubDraft !== null ? scrubDraft : currentTime;
+  const maxScrub = Math.max(1, Math.floor(duration));
+  const clampedScrub = Math.min(displayedTime, maxScrub);
+  const seekPct = `${Math.max(0, Math.min(100, (clampedScrub / maxScrub) * 100)).toFixed(1)}%`;
+
+  const commitScrub = () => {
+    pointerScrubbingRef.current = false;
+    if (scrubDraft !== null) {
+      const target = scrubDraft;
+      setScrubDraft(null);
+      seekTo(target);
+    }
+  };
+
+  return (
+    <div className="scrubber-row">
+      <span className="timecode timecode-start">{formatDuration(displayedTime)}</span>
+      <input
+        type="range"
+        className="range-slider"
+        aria-label="Seek position"
+        min={0}
+        max={maxScrub}
+        value={clampedScrub}
+        style={{ "--range-pct": seekPct } as React.CSSProperties}
+        onPointerDown={() => {
+          pointerScrubbingRef.current = true;
+        }}
+        onChange={(e) => {
+          const nextVal = Number(e.target.value);
+          if (pointerScrubbingRef.current) {
+            setScrubDraft(nextVal);
+          } else {
+            setScrubDraft(null);
+            seekTo(nextVal);
+          }
+        }}
+        onPointerUp={commitScrub}
+        onPointerCancel={commitScrub}
+        onBlur={commitScrub}
+      />
+      <span className="timecode timecode-end">{formatDuration(duration)}</span>
+    </div>
+  );
+}
+
 export function PlayerDock() {
   const {
-    queueSnapshot,
-    playerStatus,
-    settings,
-    capabilities,
-    account,
-    isDrawerOpen,
-    setIsDrawerOpen,
-    setIsSettingsOpen,
+    queue,
+    currentTrack,
+    isPlaying,
+    isBuffering,
+    isCrossfading,
     togglePlayPause,
     nextTrack,
     prevTrack,
-    seekTo,
     toggleShuffle,
     cycleRepeat,
-    saveToLibrary,
-    toggleStar,
-    isTrackStarred,
-    isTrackInLibrary,
     playTrackAndStartRadio,
-    requestDeleteFromNavidrome,
-    updateSettings,
-    isDownloaded,
-    openMiniPlayer,
-  } = useCadence();
+  } = usePlayback();
+  const { settings, updateSettings } = useSettings();
+  const { capabilities, account } = useSession();
+  const { isDrawerOpen, setIsDrawerOpen, setIsSettingsOpen, requestDeleteFromNavidrome } = useUi();
+  const { saveToLibrary, toggleStar, isTrackStarred, isTrackInLibrary } = useTrackActions();
+  const { isDownloaded: cachedOffline } = useDownloadStatus(currentTrack?.id);
+  const { openMiniPlayer } = useMiniPlayer();
 
-  const currentTrack = queueSnapshot.tracks[queueSnapshot.currentIndex] ?? null;
   const lastNonZeroVolumeRef = useRef(0.9);
   if (settings.volume > 0.02) {
     lastNonZeroVolumeRef.current = settings.volume;
   }
-  const [scrubDraft, setScrubDraft] = useState<number | null>(null);
-  const pointerScrubbingRef = useRef(false);
 
-  const cachedOffline = currentTrack ? isDownloaded(currentTrack.id) : false;
   const currentInLibrary = currentTrack ? isTrackInLibrary(currentTrack) : false;
   const currentStarred = currentTrack ? isTrackStarred(currentTrack) : false;
   const canSaveCurrent =
@@ -67,20 +119,7 @@ export function PlayerDock() {
     Boolean(currentInLibrary) &&
     (account?.isDemo === true ||
       (capabilities.library_delete_enabled ?? capabilities.save_to_library_enabled));
-  const displayedTime = scrubDraft !== null ? scrubDraft : playerStatus.currentTime;
-  const maxScrub = Math.max(1, Math.floor(playerStatus.duration));
-  const clampedScrub = Math.min(displayedTime, maxScrub);
-  const seekPct = `${Math.max(0, Math.min(100, (clampedScrub / maxScrub) * 100)).toFixed(1)}%`;
   const volumePct = `${Math.max(0, Math.min(100, settings.volume * 100)).toFixed(1)}%`;
-
-  const commitScrub = () => {
-    pointerScrubbingRef.current = false;
-    if (scrubDraft !== null) {
-      const target = scrubDraft;
-      setScrubDraft(null);
-      seekTo(target);
-    }
-  };
 
   return (
     <footer className="player-dock" aria-label="Playback controls">
@@ -103,7 +142,7 @@ export function PlayerDock() {
                 </div>
                 <div className="track-row-sub">
                   {currentTrack.artist}
-                  {queueSnapshot.contextTitle ? ` · ${queueSnapshot.contextTitle}` : ""}
+                  {queue.contextTitle ? ` · ${queue.contextTitle}` : ""}
                 </div>
               </div>
             </button>
@@ -164,9 +203,9 @@ export function PlayerDock() {
         <div className="dock-transport">
           <button
             type="button"
-            className={`icon-btn${queueSnapshot.isShuffled ? " active" : ""}`}
+            className={`icon-btn${queue.isShuffled ? " active" : ""}`}
             aria-label="Toggle shuffle"
-            aria-pressed={queueSnapshot.isShuffled}
+            aria-pressed={queue.isShuffled}
             onClick={toggleShuffle}
           >
             <Shuffle size={15} />
@@ -184,13 +223,13 @@ export function PlayerDock() {
           <button
             type="button"
             className="play-pill-btn"
-            aria-label={playerStatus.isPlaying ? "Pause" : "Play"}
+            aria-label={isPlaying ? "Pause" : "Play"}
             disabled={!currentTrack && !account}
             onClick={togglePlayPause}
           >
-            {playerStatus.isPlaying ? (
+            {isPlaying ? (
               <Pause size={18} fill="currentColor" />
-            ) : playerStatus.isBuffering ? (
+            ) : isBuffering ? (
               <Loader2 size={18} className="spin" />
             ) : (
               <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />
@@ -208,57 +247,28 @@ export function PlayerDock() {
 
           <button
             type="button"
-            className={`icon-btn${queueSnapshot.repeatMode !== "off" ? " active" : ""}`}
-            aria-label={`Repeat mode: ${queueSnapshot.repeatMode}`}
+            className={`icon-btn${queue.repeatMode !== "off" ? " active" : ""}`}
+            aria-label={`Repeat mode: ${queue.repeatMode}`}
             onClick={cycleRepeat}
           >
-            {queueSnapshot.repeatMode === "one" ? <Repeat1 size={15} /> : <Repeat size={15} />}
+            {queue.repeatMode === "one" ? <Repeat1 size={15} /> : <Repeat size={15} />}
           </button>
         </div>
 
-        <div className="scrubber-row">
-          <span className="timecode timecode-start">{formatDuration(displayedTime)}</span>
-          <input
-            type="range"
-            className="range-slider"
-            aria-label="Seek position"
-            min={0}
-            max={maxScrub}
-            value={clampedScrub}
-            style={{ "--range-pct": seekPct } as React.CSSProperties}
-            onPointerDown={() => {
-              pointerScrubbingRef.current = true;
-            }}
-            onChange={(e) => {
-              const nextVal = Number(e.target.value);
-              if (pointerScrubbingRef.current) {
-                setScrubDraft(nextVal);
-              } else {
-                setScrubDraft(null);
-                seekTo(nextVal);
-              }
-            }}
-            onPointerUp={commitScrub}
-            onPointerCancel={commitScrub}
-            onBlur={commitScrub}
-          />
-          <span className="timecode timecode-end">
-            {formatDuration(playerStatus.duration)}
-          </span>
-        </div>
+        <Scrubber />
       </div>
 
       <div className="dock-right">
         <button
           type="button"
-          className={`crossfade-pill${playerStatus.isCrossfading ? " active" : ""}`}
+          className={`crossfade-pill${isCrossfading ? " active" : ""}`}
           title="Equal-power crossfade settings"
           aria-label="Open crossfade settings"
           onClick={() => setIsSettingsOpen(true)}
         >
           {settings.crossfadeDuration === 0
             ? "Gapless"
-            : playerStatus.isCrossfading
+            : isCrossfading
               ? "Crossfading"
               : `${settings.crossfadeDuration}s Fade`}
         </button>

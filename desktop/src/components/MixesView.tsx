@@ -1,6 +1,13 @@
 import { Play, Radio } from "lucide-react";
-import { useCadence } from "../state/CadenceContext";
-import type { MixCard, RadioMode } from "../types/cadence";
+import {
+  useHome,
+  useMixes,
+  usePlaybackActions,
+  useRouter,
+  useSession,
+  useSettings,
+} from "../state/CadenceContext";
+import type { RadioMode } from "../types/cadence";
 import { MixCollage } from "./Artwork";
 
 const RADIO_MODES: Array<{ id: RadioMode; label: string }> = [
@@ -10,32 +17,17 @@ const RADIO_MODES: Array<{ id: RadioMode; label: string }> = [
 ];
 
 export function MixesView() {
-  const {
-    account,
-    capabilities,
-    homeFeed,
-    selectedMood,
-    visibleMoods,
-    selectMood,
-    settings,
-    updateSettings,
-    playMoodMix,
-    loadMixTracks,
-    playTracks,
-    setRoute,
-  } = useCadence();
+  const { account, capabilities } = useSession();
+  const { homeFeed, selectedMood, selectMood } = useHome();
+  const { settings, visibleMoods, updateSettings } = useSettings();
+  const { playMix } = useMixes();
+  const { playMoodMix } = usePlaybackActions();
+  const { navigate } = useRouter();
 
   const isDirectMode = !capabilities.discovery_enabled && !account?.isDemo;
   const mixes = homeFeed?.made_for_you ?? [];
   const editorialMixes = mixes.filter((m) => (m.kind ?? "editorial") === "editorial");
   const adaptiveMixes = mixes.filter((m) => m.kind === "time" || m.kind === "artist");
-
-  const playMixNow = async (mix: MixCard) => {
-    const tracks = await loadMixTracks(mix.id, selectedMood);
-    if (tracks.length > 0) {
-      playTracks(tracks, 0, { contextTitle: mix.title });
-    }
-  };
 
   return (
     <div style={{ "--ambient-tint": "#7C5CFF" } as React.CSSProperties}>
@@ -145,7 +137,7 @@ export function MixesView() {
                       type="button"
                       className="media-card"
                       style={{ flex: "unset", width: "100%" }}
-                      onClick={() => setRoute({ view: "mix", mix })}
+                      onClick={() => navigate({ view: "mix", mix })}
                     >
                       <div className="media-card-art">
                         <MixCollage mix={mix} size={172} editorial />
@@ -160,7 +152,7 @@ export function MixesView() {
                       type="button"
                       className="mix-quick-play"
                       aria-label={`Play ${mix.title}`}
-                      onClick={() => void playMixNow(mix)}
+                      onClick={() => void playMix(mix)}
                     >
                       <Play size={14} fill="currentColor" />
                     </button>
@@ -187,7 +179,7 @@ export function MixesView() {
                       <button
                         type="button"
                         className="adaptive-mix-main"
-                        onClick={() => setRoute({ view: "mix", mix })}
+                        onClick={() => navigate({ view: "mix", mix })}
                       >
                         <MixCollage mix={mix} size={74} />
                         <div className="adaptive-mix-meta">
@@ -203,7 +195,7 @@ export function MixesView() {
                         className="play-pill-btn"
                         style={{ background: mix.accent_hex, color: "#fff" }}
                         aria-label={`Play ${mix.title}`}
-                        onClick={() => void playMixNow(mix)}
+                        onClick={() => void playMix(mix)}
                       >
                         <Play size={15} fill="currentColor" />
                       </button>

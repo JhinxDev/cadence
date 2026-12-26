@@ -1,6 +1,6 @@
 import { Disc3 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useCadence } from "../state/CadenceContext";
+import { useArtworkUrl } from "../state/CadenceContext";
 import type { MixCard } from "../types/cadence";
 
 export function Artwork({
@@ -16,7 +16,7 @@ export function Artwork({
   radius?: number;
   circle?: boolean;
 }) {
-  const { artworkUrlFor } = useCadence();
+  const artworkUrlFor = useArtworkUrl();
   const [failed, setFailed] = useState(false);
   const resolved = artworkUrlFor(src);
   const br = circle ? "9999px" : `${radius}px`;
@@ -73,7 +73,7 @@ export function MixCollage({
   size?: number;
   editorial?: boolean;
 }) {
-  const { artworkUrlFor } = useCadence();
+  const artworkUrlFor = useArtworkUrl();
   const [failedTiles, setFailedTiles] = useState<Record<number, boolean>>({});
   const urls = mix.artwork_urls
     .map((u) => artworkUrlFor(u))

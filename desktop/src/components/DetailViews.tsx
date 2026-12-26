@@ -1,7 +1,15 @@
 import { ArrowLeft, Download, Play, RefreshCw, Shuffle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { shuffleTracks } from "../audio/queueEngine";
-import { useCadence } from "../state/CadenceContext";
+import {
+  useDownloadActions,
+  useHome,
+  useLibrary,
+  useMixes,
+  usePlaybackActions,
+  useRouter,
+  useSession,
+  useTrackActions,
+} from "../state/CadenceContext";
 import type {
   AlbumCard,
   MixCard,
@@ -33,6 +41,14 @@ function defaultBlendForMix(mixId: string): RadioMode {
   return "balanced";
 }
 
+/** Back through history, or to `fallback` when this is the first page. */
+function useBack(fallback: "home" | "library"): () => void {
+  const { back, navigate } = useRouter();
+  return () => {
+    if (!back()) navigate({ view: fallback });
+  };
+}
+
 function formatMixDuration(tracks: Track[]): string {
   const totalSec = tracks.reduce((sum, t) => sum + Math.max(0, t.duration_sec || 0), 0);
   const mins = Math.max(1, Math.round(totalSec / 60));
@@ -45,18 +61,13 @@ function formatMixDuration(tracks: Track[]): string {
 }
 
 export function MixDetailView({ mix }: { mix: MixCard }) {
-  const {
-    account,
-    capabilities,
-    selectedMood,
-    deletedTrackIds,
-    getCachedMixDetail,
-    loadMixDetail,
-    playTracks,
-    playTrackAndStartRadio,
-    downloadOffline,
-    setRoute,
-  } = useCadence();
+  const { account, capabilities } = useSession();
+  const { selectedMood } = useHome();
+  const { deletedTrackIds } = useTrackActions();
+  const { getCachedMixDetail, loadMixDetail } = useMixes();
+  const { playTracks, playTrackAndStartRadio } = usePlaybackActions();
+  const { downloadOffline } = useDownloadActions();
+  const goBack = useBack("home");
 
   const isCompanionAvailable = Boolean(capabilities.discovery_enabled || account?.isDemo);
   const [selectedMode, setSelectedMode] = useState<RadioMode | undefined>(undefined);
@@ -138,7 +149,7 @@ export function MixDetailView({ mix }: { mix: MixCard }) {
           type="button"
           className="btn-glass"
           style={{ alignSelf: "flex-start" }}
-          onClick={() => setRoute({ view: "home" })}
+          onClick={goBack}
         >
           <ArrowLeft size={16} />
           Back
@@ -177,6 +188,7 @@ export function MixDetailView({ mix }: { mix: MixCard }) {
                 onClick={() =>
                   playTracks(displayed, 0, {
                     contextTitle: mix.title,
+                    contextKind: "mix",
                     radioMode: activeMode,
                   })
                 }
@@ -198,9 +210,11 @@ export function MixDetailView({ mix }: { mix: MixCard }) {
                 className="btn-glass"
                 disabled={!displayed.length}
                 onClick={() =>
-                  playTracks(shuffleTracks(displayed), 0, {
+                  playTracks(displayed, undefined, {
                     contextTitle: mix.title,
+                    contextKind: "mix",
                     radioMode: activeMode,
+                    shuffle: true,
                   })
                 }
               >
@@ -211,7 +225,7 @@ export function MixDetailView({ mix }: { mix: MixCard }) {
                 type="button"
                 className="btn-glass"
                 disabled={!displayed.length}
-                onClick={() => void downloadOffline(displayed)}
+                onClick={() => downloadOffline(displayed, { label: mix.title })}
               >
                 <Download size={16} />
                 Cache All
@@ -280,7 +294,7 @@ export function MixDetailView({ mix }: { mix: MixCard }) {
               <TrackRow
                 key={track.id}
                 track={track}
-                onPlay={() => playTracks(displayed, idx, { contextTitle: mix.title })}
+                onPlay={() => playTracks(displayed, idx, { contextTitle: mix.title, contextKind: "mix" })}
                 onStartRadio={() => void playTrackAndStartRadio(track)}
               />
             ))}
@@ -292,48 +306,36 @@ export function MixDetailView({ mix }: { mix: MixCard }) {
 }
 
 export function AlbumDetailView({ album }: { album: AlbumCard }) {
-  const {
-    deletedTrackIds,
-    getCachedAlbumTracks,
-    loadAlbumTracks,
-    playTracks,
-    playTrackAndStartRadio,
-    downloadOffline,
-    setRoute,
-  } = useCadence();
+  const { albumTracks, loadAlbumTracks } = useLibrary();
+  const { deletedTrackIds } = useTrackActions();
+  const { playTracks, playTrackAndStartRadio } = usePlaybackActions();
+  const { downloadOffline } = useDownloadActions();
+  const goBack = useBack("library");
 
-  const [tracks, setTracks] = useState<Track[]>(() => getCachedAlbumTracks(album.id) ?? []);
-  const [loading, setLoading] = useState(tracks.length === 0);
+  const cached = albumTracks[album.id];
+  const tracks = cached ?? [];
+  const [pending, setPending] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const loading = pending && !cached?.length;
 
   const retry = useCallback(() => setReloadTick((n) => n + 1), []);
 
   useEffect(() => {
     let active = true;
     setError(null);
-    const cached = getCachedAlbumTracks(album.id);
-    if (cached && cached.length) {
-      setTracks(cached);
-      setLoading(false);
-    } else {
-      setTracks([]);
-      setLoading(true);
-    }
+    setPending(true);
     void loadAlbumTracks(album.id)
-      .then((list) => {
-        if (active) setTracks(list);
-      })
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : "Failed loading album tracks");
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) setPending(false);
       });
     return () => {
       active = false;
     };
-  }, [album.id, loadAlbumTracks, getCachedAlbumTracks, reloadTick]);
+  }, [album.id, loadAlbumTracks, reloadTick]);
 
   const displayed = tracks.filter((t) => !deletedTrackIds.has(t.id));
 
@@ -345,10 +347,10 @@ export function AlbumDetailView({ album }: { album: AlbumCard }) {
           type="button"
           className="btn-glass"
           style={{ alignSelf: "flex-start" }}
-          onClick={() => setRoute({ view: "library" })}
+          onClick={goBack}
         >
           <ArrowLeft size={16} />
-          Library
+          Back
         </button>
 
         <section className="hero-banner">
@@ -368,7 +370,7 @@ export function AlbumDetailView({ album }: { album: AlbumCard }) {
               type="button"
               className="btn-primary"
               disabled={!displayed.length}
-              onClick={() => playTracks(displayed, 0, { contextTitle: album.title })}
+              onClick={() => playTracks(displayed, 0, { contextTitle: album.title, contextKind: "album" })}
             >
               <Play size={16} fill="currentColor" />
               Play Album
@@ -377,7 +379,7 @@ export function AlbumDetailView({ album }: { album: AlbumCard }) {
               type="button"
               className="btn-glass"
               disabled={!displayed.length}
-              onClick={() => void downloadOffline(displayed)}
+              onClick={() => downloadOffline(displayed, { label: album.title })}
             >
               <Download size={16} />
               Cache Offline
@@ -400,7 +402,7 @@ export function AlbumDetailView({ album }: { album: AlbumCard }) {
               <TrackRow
                 key={track.id}
                 track={track}
-                onPlay={() => playTracks(displayed, idx, { contextTitle: album.title })}
+                onPlay={() => playTracks(displayed, idx, { contextTitle: album.title, contextKind: "album" })}
                 onStartRadio={() => void playTrackAndStartRadio(track)}
               />
             ))}
@@ -412,51 +414,43 @@ export function AlbumDetailView({ album }: { album: AlbumCard }) {
 }
 
 export function PlaylistDetailView({ playlist }: { playlist: PlaylistSummary }) {
-  const {
-    deletedTrackIds,
-    getCachedPlaylistTracks,
-    loadPlaylistTracks,
-    playTracks,
-    playTrackAndStartRadio,
-    removeTrackFromPlaylist,
-    downloadOffline,
-    setRoute,
-  } = useCadence();
+  const { playlistTracks, loadPlaylistTracks, removeFromPlaylist } = useLibrary();
+  const { deletedTrackIds } = useTrackActions();
+  const { playTracks, playTrackAndStartRadio } = usePlaybackActions();
+  const { downloadOffline } = useDownloadActions();
+  const goBack = useBack("library");
 
-  const [tracks, setTracks] = useState<Track[]>(() => getCachedPlaylistTracks(playlist.id) ?? []);
-  const [loading, setLoading] = useState(tracks.length === 0);
+  // Rows in server order: removing one passes its index, so a duplicate keeps its other copy.
+  const cached = playlistTracks[playlist.id];
+  const tracks = cached ?? [];
+  const [pending, setPending] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const loading = pending && !cached?.length;
 
   const retry = useCallback(() => setReloadTick((n) => n + 1), []);
 
   useEffect(() => {
     let active = true;
     setError(null);
-    const cached = getCachedPlaylistTracks(playlist.id);
-    if (cached && cached.length) {
-      setTracks(cached);
-      setLoading(false);
-    } else {
-      setTracks([]);
-      setLoading(true);
-    }
+    setPending(true);
     void loadPlaylistTracks(playlist.id)
-      .then((list) => {
-        if (active) setTracks(list);
-      })
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : "Failed loading playlist tracks");
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) setPending(false);
       });
     return () => {
       active = false;
     };
-  }, [playlist.id, loadPlaylistTracks, getCachedPlaylistTracks, reloadTick]);
+  }, [playlist.id, loadPlaylistTracks, reloadTick]);
 
-  const displayed = tracks.filter((t) => !deletedTrackIds.has(t.id));
+  const rows = tracks
+    .map((track, index) => ({ track, index }))
+    .filter((row) => !deletedTrackIds.has(row.track.id));
+  const displayed = rows.map((row) => row.track);
+  const options = { contextTitle: playlist.name, contextKind: "playlist" as const };
 
   return (
     <div style={{ "--ambient-tint": "#7C5CFF" } as React.CSSProperties}>
@@ -466,10 +460,10 @@ export function PlaylistDetailView({ playlist }: { playlist: PlaylistSummary }) 
           type="button"
           className="btn-glass"
           style={{ alignSelf: "flex-start" }}
-          onClick={() => setRoute({ view: "library" })}
+          onClick={goBack}
         >
           <ArrowLeft size={16} />
-          Library
+          Back
         </button>
 
         <section className="hero-banner">
@@ -487,7 +481,7 @@ export function PlaylistDetailView({ playlist }: { playlist: PlaylistSummary }) 
               type="button"
               className="btn-primary"
               disabled={!displayed.length}
-              onClick={() => playTracks(displayed, 0, { contextTitle: playlist.name })}
+              onClick={() => playTracks(displayed, 0, options)}
             >
               <Play size={16} fill="currentColor" />
               Play
@@ -496,11 +490,7 @@ export function PlaylistDetailView({ playlist }: { playlist: PlaylistSummary }) 
               type="button"
               className="btn-glass"
               disabled={!displayed.length}
-              onClick={() =>
-                playTracks(shuffleTracks(displayed), 0, {
-                  contextTitle: playlist.name,
-                })
-              }
+              onClick={() => playTracks(displayed, undefined, { ...options, shuffle: true })}
             >
               <Shuffle size={16} />
               Shuffle
@@ -509,7 +499,7 @@ export function PlaylistDetailView({ playlist }: { playlist: PlaylistSummary }) 
               type="button"
               className="btn-glass"
               disabled={!displayed.length}
-              onClick={() => void downloadOffline(displayed)}
+              onClick={() => downloadOffline(displayed, { label: playlist.name })}
             >
               <Download size={16} />
               Cache Offline
@@ -528,24 +518,13 @@ export function PlaylistDetailView({ playlist }: { playlist: PlaylistSummary }) 
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {displayed.map((track, idx) => (
+            {rows.map(({ track, index }, shown) => (
               <TrackRow
-                key={track.id}
+                key={`${track.id}-${index}`}
                 track={track}
-                onPlay={() => playTracks(displayed, idx, { contextTitle: playlist.name })}
+                onPlay={() => playTracks(displayed, shown, options)}
                 onStartRadio={() => void playTrackAndStartRadio(track)}
-                onRemoveFromPlaylist={() => {
-                  const serverIdx = tracks.findIndex((t) => t.id === track.id);
-                  void removeTrackFromPlaylist(
-                    playlist.id,
-                    serverIdx >= 0 ? serverIdx : idx,
-                    track
-                  ).then((ok) => {
-                    if (ok) {
-                      setTracks((prev) => prev.filter((t) => t.id !== track.id));
-                    }
-                  });
-                }}
+                onRemoveFromPlaylist={() => void removeFromPlaylist(playlist.id, index)}
               />
             ))}
           </div>

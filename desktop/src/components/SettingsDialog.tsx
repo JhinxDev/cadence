@@ -1,7 +1,13 @@
 import { LogOut, Trash2, X } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
 import pkg from "../../package.json";
-import { ALL_OPTIONAL_MOODS, useCadence } from "../state/CadenceContext";
+import {
+  ALL_OPTIONAL_MOODS,
+  useDownloads,
+  useSession,
+  useSettings,
+  useUi,
+} from "../state/CadenceContext";
 import type { RadioMode } from "../types/cadence";
 
 function formatBytes(bytes: number): string {
@@ -12,17 +18,10 @@ function formatBytes(bytes: number): string {
 }
 
 export function SettingsDialog() {
-  const {
-    account,
-    capabilities,
-    settings,
-    updateSettings,
-    isSettingsOpen,
-    setIsSettingsOpen,
-    cacheStats,
-    clearOfflineDownloads,
-    signOut,
-  } = useCadence();
+  const { account, capabilities, signOut } = useSession();
+  const { settings, updateSettings } = useSettings();
+  const { isSettingsOpen, setIsSettingsOpen } = useUi();
+  const { cacheStats, clearOfflineDownloads } = useDownloads();
 
   const dialogRef = useRef<HTMLDialogElement>(null);
   const crossfadeId = useId();

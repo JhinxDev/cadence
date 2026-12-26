@@ -1,12 +1,9 @@
 import { useEffect, useRef } from "react";
-import { useCadence } from "../state/CadenceContext";
+import { useTrackActions, useUi } from "../state/CadenceContext";
 
 export function ConfirmDeleteDialog() {
-  const {
-    trackPendingDeletion,
-    cancelDeleteFromNavidrome,
-    confirmDeleteFromNavidrome,
-  } = useCadence();
+  const { trackPendingDeletion, cancelDeleteFromNavidrome } = useUi();
+  const { confirmDeleteFromNavidrome } = useTrackActions();
 
   const dialogRef = useRef<HTMLDialogElement>(null);
 

@@ -8,7 +8,15 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useCadence } from "../state/CadenceContext";
+import {
+  useDownloadActions,
+  useDownloadStatus,
+  useIsCurrentTrack,
+  usePlaybackActions,
+  useSession,
+  useTrackActions,
+  useUi,
+} from "../state/CadenceContext";
 import type { Track } from "../types/cadence";
 import { Artwork } from "./Artwork";
 
@@ -32,31 +40,19 @@ export function TrackRow({
   onRemoveFromPlaylist?: () => void;
   showReason?: boolean;
 }) {
-  const {
-    queueSnapshot,
-    capabilities,
-    account,
-    savingTrackIds,
-    downloadingTrackIds,
-    isDownloaded,
-    saveToLibrary,
-    toggleStar,
-    isTrackStarred,
-    isTrackInLibrary,
-    downloadOffline,
-    removeOfflineDownload,
-    requestDeleteFromNavidrome,
-    playTrackAndStartRadio,
-  } = useCadence();
+  const { capabilities, account } = useSession();
+  const { savingTrackIds, saveToLibrary, toggleStar, isTrackStarred, isTrackInLibrary } =
+    useTrackActions();
+  const { downloadOffline, removeOfflineDownload } = useDownloadActions();
+  const { isDownloaded: cachedOffline, isDownloading } = useDownloadStatus(track.id);
+  const { requestDeleteFromNavidrome } = useUi();
+  const { playTrackAndStartRadio } = usePlaybackActions();
 
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
-  const isCurrent =
-    queueSnapshot.tracks[queueSnapshot.currentIndex]?.id === track.id;
-  const cachedOffline = isDownloaded(track.id);
+  const isCurrent = useIsCurrentTrack(track.id);
   const inLibrary = isTrackInLibrary(track);
   const starred = isTrackStarred(track);
-  const isDownloading = downloadingTrackIds.has(track.id);
   const isSaving = savingTrackIds.has(track.id);
   const canSave =
     !inLibrary && (capabilities.save_to_library_enabled || account?.isDemo === true);
@@ -207,7 +203,7 @@ export function TrackRow({
                   disabled={isDownloading}
                   onClick={() => {
                     setMenuOpen(false);
-                    void downloadOffline([track]);
+                    downloadOffline([track]);
                   }}
                 >
                   <Download size={15} />

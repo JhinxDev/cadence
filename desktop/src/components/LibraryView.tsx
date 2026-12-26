@@ -1,6 +1,12 @@
 import { Play, Search } from "lucide-react";
-import { useState } from "react";
-import { useCadence } from "../state/CadenceContext";
+import {
+  useDownloads,
+  useLibrary,
+  usePageState,
+  usePlaybackActions,
+  useRouter,
+  useTrackActions,
+} from "../state/CadenceContext";
 import type { Track } from "../types/cadence";
 import { Artwork } from "./Artwork";
 import { TrackRow } from "./TrackRow";
@@ -10,19 +16,17 @@ type Segment = "playlists" | "albums" | "artists" | "liked" | "offline";
 export function LibraryView() {
   const {
     playlists,
-    albums,
-    artists,
+    sortedAlbums: albums,
+    sortedArtists: artists,
     starredTracks,
-    cachedTracks,
-    deletedTrackIds,
-    setRoute,
-    playTracks,
-    playTrackAndStartRadio,
-    playArtistRadio,
-  } = useCadence();
+  } = useLibrary();
+  const { cachedTracks } = useDownloads();
+  const { deletedTrackIds } = useTrackActions();
+  const { navigate } = useRouter();
+  const { playTracks, playTrackAndStartRadio, playArtistRadio } = usePlaybackActions();
 
-  const [segment, setSegment] = useState<Segment>("playlists");
-  const [filterText, setFilterText] = useState("");
+  const [segment, setSegment] = usePageState<Segment>("tab", "playlists");
+  const [filterText, setFilterText] = usePageState("filter", "");
   const q = filterText.trim().toLowerCase();
 
   const filteredPlaylists = q
@@ -121,7 +125,7 @@ export function LibraryView() {
                   type="button"
                   className="media-card"
                   style={{ flex: "unset" }}
-                  onClick={() => setRoute({ view: "playlist", playlist: pl })}
+                  onClick={() => navigate({ view: "playlist", playlist: pl })}
                 >
                   <div className="media-card-art">
                     <Artwork src={pl.artworkUrl} alt={pl.name} size={162} radius={12} />
@@ -152,7 +156,7 @@ export function LibraryView() {
                   type="button"
                   className="media-card"
                   style={{ flex: "unset" }}
-                  onClick={() => setRoute({ view: "album", album: alb })}
+                  onClick={() => navigate({ view: "album", album: alb })}
                 >
                   <div className="media-card-art">
                     <Artwork src={alb.artwork_url} alt={alb.title} size={162} radius={12} />

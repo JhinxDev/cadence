@@ -9,17 +9,19 @@ import {
   Sparkles,
   Zap,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import * as cadenceApi from "../api/cadenceClient";
-import * as subsonicApi from "../api/subsonicClient";
+import { useEffect, useRef } from "react";
 import {
-  DEMO_ALBUMS,
-  DEMO_ARTISTS,
-  DEMO_DISCOVERY_TRACKS,
-  DEMO_LIBRARY_TRACKS,
-} from "../api/demoCatalog";
-import { useCadence } from "../state/CadenceContext";
-import type { SearchResponse, SearchSuggestResponse, SmartSearchItem } from "../types/cadence";
+  useHome,
+  useLibrary,
+  usePageState,
+  usePlaybackActions,
+  useRouter,
+  useSearch,
+  useSession,
+  useTrackActions,
+  useUi,
+} from "../state/CadenceContext";
+import type { SmartSearchItem, Track } from "../types/cadence";
 import { Artwork } from "./Artwork";
 import { TrackRow } from "./TrackRow";
 
@@ -45,28 +47,20 @@ function SmartIcon({ name, size = 16 }: { name?: string | null; size?: number })
 }
 
 export function SearchView() {
-  const {
-    account,
-    capabilities,
-    deletedTrackIds,
-    searchTriggerTick,
-    searchHome,
-    loadSearchHome,
-    clearSearchHistory,
-    artists,
-    homeFeed,
-    starredTracks,
-    playTracks,
-    playTrackAndStartRadio,
-    playArtistRadio,
-    setRoute,
-  } = useCadence();
+  const { account, capabilities } = useSession();
+  const { deletedTrackIds } = useTrackActions();
+  const { searchTriggerTick } = useUi();
+  const { searchHome, homeFeed, loadSearchHome, clearSearchHistory } = useHome();
+  const { artists, starredTracks } = useLibrary();
+  const { playTracks, playTrackAndStartRadio, playArtistRadio } = usePlaybackActions();
+  const { navigate } = useRouter();
+  const search = useSearch();
+  const { setQuery: runSearch } = search;
 
-  const [query, setQuery] = useState("");
-  const [suggest, setSuggest] = useState<SearchSuggestResponse | null>(null);
-  const [results, setResults] = useState<SearchResponse | null>(null);
-  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = usePageState("query", "");
   const inputRef = useRef<HTMLInputElement>(null);
+  const results = query.trim() ? search.results : null;
+  const searching = search.isSearching;
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -77,75 +71,14 @@ export function SearchView() {
   }, [loadSearchHome]);
 
   useEffect(() => {
-    const trimmed = query.trim();
-    if (!trimmed) {
-      setSuggest(null);
-      setResults(null);
-      setSearching(false);
-      return;
-    }
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      if (!account || cancelled) return;
-      if (account.isDemo) {
-        const ql = trimmed.toLowerCase();
-        setResults({
-          query: trimmed,
-          library_tracks: DEMO_LIBRARY_TRACKS.filter(
-            (t) => t.title.toLowerCase().includes(ql) || t.artist.toLowerCase().includes(ql)
-          ),
-          discovery_tracks: DEMO_DISCOVERY_TRACKS.filter(
-            (t) => t.title.toLowerCase().includes(ql) || t.artist.toLowerCase().includes(ql)
-          ),
-          library_albums: DEMO_ALBUMS.filter(
-            (a) => a.title.toLowerCase().includes(ql) || a.artist.toLowerCase().includes(ql)
-          ),
-          artists: DEMO_ARTISTS.filter((a) => a.name.toLowerCase().includes(ql)),
-        });
-        return;
-      }
-      if (!capabilities.discovery_enabled || !account.bearerToken) {
-        setSearching(true);
-        setSuggest(null);
-        try {
-          const directRes = await subsonicApi.searchSubsonic(account, trimmed);
-          if (!cancelled) setResults(directRes);
-        } catch {
-          if (!cancelled) {
-            setResults({
-              query: trimmed,
-              library_tracks: [],
-              discovery_tracks: [],
-              library_albums: [],
-              artists: [],
-            });
-          }
-        } finally {
-          if (!cancelled) setSearching(false);
-        }
-        return;
-      }
-      setSearching(true);
-      try {
-        const [sugg, full] = await Promise.all([
-          cadenceApi.searchSuggest(account, trimmed),
-          cadenceApi.searchCatalog(account, trimmed),
-        ]);
-        if (cancelled) return;
-        setSuggest(sugg);
-        setResults(full);
-        void loadSearchHome(true);
-      } catch {
-        // Ignore canceled/transient search error
-      } finally {
-        if (!cancelled) setSearching(false);
-      }
-    }, 220);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [account, capabilities.discovery_enabled, loadSearchHome, query]);
+    runSearch(query);
+  }, [query, runSearch]);
+
+  /** Opening a result is what makes a search worth remembering. */
+  const playRadio = (track: Track) => {
+    search.openResult({ kind: "track", subtitle: track.artist, artworkUrl: track.artwork_url });
+    playTrackAndStartRadio(track);
+  };
 
   const libTracks = (results?.library_tracks ?? []).filter((t) => !deletedTrackIds.has(t.id));
   const discTracks = (results?.discovery_tracks ?? []).filter((t) => !deletedTrackIds.has(t.id));
@@ -239,13 +172,16 @@ export function SearchView() {
               }
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void search.submit(query);
+              }}
             />
           </div>
         </div>
 
-        {suggest && suggest.suggestions.length > 0 && (
+        {query.trim() && search.suggestions.length > 0 && (
           <div className="mood-bar">
-            {suggest.suggestions.slice(0, 6).map((term) => (
+            {search.suggestions.slice(0, 6).map((term) => (
               <button
                 key={term}
                 type="button"
@@ -259,6 +195,14 @@ export function SearchView() {
         )}
 
         {searching && <p style={{ color: "var(--ink-secondary)" }}>Searching...</p>}
+        {search.error && query.trim() && (
+          <div style={{ display: "flex", alignItems: "center", gap: 12, color: "#fda4af" }} role="alert">
+            <span>{search.error}</span>
+            <button type="button" className="btn-glass" onClick={() => void search.submit(query)}>
+              Retry
+            </button>
+          </div>
+        )}
 
         {!query.trim() && (
           <div className="smart-search-hub">
@@ -426,8 +370,11 @@ export function SearchView() {
                 <TrackRow
                   key={track.id}
                   track={track}
-                  onPlay={() => playTracks(libTracks, idx, { contextTitle: "Library Search" })}
-                  onStartRadio={() => void playTrackAndStartRadio(track)}
+                  onPlay={() => {
+                    search.openResult({ kind: "track", subtitle: track.artist, artworkUrl: track.artwork_url });
+                    playTracks(libTracks, idx, { contextTitle: "Library Search" });
+                  }}
+                  onStartRadio={() => playRadio(track)}
                 />
               ))}
             </div>
@@ -447,8 +394,8 @@ export function SearchView() {
                 <TrackRow
                   key={track.id}
                   track={track}
-                  onPlay={() => void playTrackAndStartRadio(track)}
-                  onStartRadio={() => void playTrackAndStartRadio(track)}
+                  onPlay={() => playRadio(track)}
+                  onStartRadio={() => playRadio(track)}
                 />
               ))}
             </div>
@@ -470,7 +417,10 @@ export function SearchView() {
                   type="button"
                   className="artist-card"
                   style={{ flex: "unset" }}
-                  onClick={() => void playArtistRadio(art.name, "discover")}
+                  onClick={() => {
+                    search.openResult({ kind: "artist", artworkUrl: art.artwork_url });
+                    void playArtistRadio(art.name, "discover");
+                  }}
                 >
                   <Artwork src={art.artwork_url} alt={art.name} size={108} circle />
                   <div className="media-card-title" style={{ width: "100%" }}>
@@ -498,7 +448,10 @@ export function SearchView() {
                   type="button"
                   className="media-card"
                   style={{ flex: "unset" }}
-                  onClick={() => setRoute({ view: "album", album: alb })}
+                  onClick={() => {
+                    search.openResult({ kind: "album", subtitle: alb.artist, artworkUrl: alb.artwork_url });
+                    navigate({ view: "album", album: alb });
+                  }}
                 >
                   <Artwork src={alb.artwork_url} alt={alb.title} size={162} radius={12} />
                   <div className="media-card-title">{alb.title}</div>
