@@ -66,6 +66,9 @@ final class CadenceUITests: XCTestCase {
         capture("albums")
         tap("album.tile.alb-1")
         XCTAssertTrue(element("song.row.demo-lib-1").waitForExistence(timeout: 10))
+        XCTAssertFalse(
+            element("song.row.demo-lib-1").label.contains("Marlow Vey"), "The album's artist is not repeated"
+        )
         capture("album")
         tap("list.download")
         tap("album.artist")
@@ -82,6 +85,7 @@ final class CadenceUITests: XCTestCase {
         tap("library.songs")
         XCTAssertTrue(firstSongRow().waitForExistence(timeout: 10))
         capture("songs")
+        wait(for: "isHittable == true", on: element("library.downloads"))
         tap("library.downloads")
         XCTAssertTrue(element("downloads.group.album:alb-1").waitForExistence(timeout: 15))
         wait(for: "label CONTAINS %@", "5 of 5", on: element("downloads.group.album:alb-1"), timeout: 30)
@@ -100,6 +104,7 @@ final class CadenceUITests: XCTestCase {
         tap("library.newPlaylist")
         let field = app.alerts.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
         field.typeText("Road")
         app.alerts.buttons["Create"].tap()
         XCTAssertTrue(element("playlist.row.Road").waitForExistence(timeout: 10))
@@ -111,6 +116,10 @@ final class CadenceUITests: XCTestCase {
         firstSongRow().press(forDuration: 1.2)
         app.buttons["Remove from playlist"].tap()
         XCTAssertTrue(element("message.undo").waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(
+            element("message.bar").frame.maxY, app.tabBars.buttons["Library"].frame.minY,
+            "The message sits above the tab bar"
+        )
         wait(for: "identifier != %@", original[0], on: firstSongRow())
         capture("playlist-removed")
         tap("message.undo")
@@ -171,10 +180,17 @@ final class CadenceUITests: XCTestCase {
         tap("queue.edit")
         let handles = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Reorder'"))
         XCTAssertTrue(handles.firstMatch.waitForExistence(timeout: 5))
-        handles.element(boundBy: 0).press(forDuration: 0.6, thenDragTo: handles.element(boundBy: 2))
+        // Slowly and with a rest at the end: the list only takes a row once the others made room.
+        let middle = CGVector(dx: 0.5, dy: 0.5)
+        handles.element(boundBy: 0).coordinate(withNormalizedOffset: middle).press(
+            forDuration: 0.6,
+            thenDragTo: handles.element(boundBy: 2).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)),
+            withVelocity: .slow, thenHoldForDuration: 1
+        )
         tap("queue.edit")
         let moved = queueOrder()
         XCTAssertNotEqual(moved, original, "Dragging changes the order")
+        XCTAssertEqual(moved.first, original[1], "The first song moved further down")
         XCTAssertEqual(Set(moved), Set(original))
         capture("queue-reordered")
 
@@ -197,12 +213,57 @@ final class CadenceUITests: XCTestCase {
         fourth.press(forDuration: 1.2)
         app.buttons["Play next"].tap()
         XCTAssertTrue(element("message.bar").waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(
+            element("message.bar").frame.maxY, element("miniplayer.open").frame.minY,
+            "The message sits above the mini player"
+        )
         capture("play-next")
         tap("miniplayer.open")
         tap("player.queue")
         XCTAssertTrue(element("queue.current").waitForExistence(timeout: 10))
         XCTAssertEqual(queueOrder().first, wanted)
         capture("queue")
+    }
+
+    /// One clean picture of each page for the README and the website, with a song a third played.
+    func testReadmePictures() {
+        launch("readme", ["--demo-mode"])
+        openAlbum()
+        tap("song.row.demo-lib-1")
+        tap("miniplayer.open")
+        let scrubber = element("player.scrubber")
+        XCTAssertTrue(scrubber.waitForExistence(timeout: 10))
+        scrubber.coordinate(withNormalizedOffset: CGVector(dx: 0.33, dy: 0.5)).tap()
+        wait(for: "value != %@", "0:00 of 3:24", on: scrubber)
+        picture("now-playing")
+        tap("player.lyrics")
+        let lines = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'lyrics.line.'"))
+        XCTAssertTrue(lines.firstMatch.waitForExistence(timeout: 10))
+        picture("lyrics")
+        tap("lyrics.done")
+        tap("player.close")
+        XCTAssertTrue(element("song.row.demo-lib-1").waitForExistence(timeout: 10))
+        picture("album")
+
+        tab("Library")
+        XCTAssertTrue(element("album.tile.alb-1").waitForExistence(timeout: 10))
+        picture("library-albums")
+        tab("Home")
+        XCTAssertTrue(app.staticTexts["Shortcuts"].waitForExistence(timeout: 20))
+        picture("home")
+        tab("Discover")
+        XCTAssertTrue(element("discover.lead").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["New releases"].waitForExistence(timeout: 10))
+        picture("discover")
+        tap("discover.lead")
+        XCTAssertTrue(element("mix.newVersion").waitForExistence(timeout: 10))
+        XCTAssertTrue(firstSongRow().waitForExistence(timeout: 10))
+        picture("mix")
+        tab("Home")
+        reveal(element("home.stats"))
+        tap("home.stats")
+        XCTAssertTrue(element("stats.chart").waitForExistence(timeout: 10))
+        picture("stats")
     }
 
     func testSearch() {
@@ -264,8 +325,10 @@ final class CadenceUITests: XCTestCase {
         XCTAssertTrue(element("signin.submit").waitForExistence(timeout: 20))
         capture("empty")
         tap("signin.server")
-        element("signin.server").typeText("http://127.0.0.1:9\n")
-        element("signin.username").typeText("someone\n")
+        element("signin.server").typeText("http://127.0.0.1:9")
+        tap("signin.username")
+        element("signin.username").typeText("someone")
+        tap("signin.password")
         element("signin.password").typeText("wrong-password\n")
         XCTAssertTrue(element("signin.problem").waitForExistence(timeout: 30))
         capture("unreachable")
@@ -350,7 +413,7 @@ final class CadenceUITests: XCTestCase {
 
     /// Scrolls until the element can be tapped.
     private func reveal(_ target: XCUIElement, upwards: Bool = true) {
-        for _ in 0..<8 where !(target.exists && target.isHittable) {
+        for _ in 0..<12 where !(target.exists && target.isHittable) {
             if upwards {
                 app.swipeUp(velocity: .slow)
             } else {
@@ -397,10 +460,18 @@ final class CadenceUITests: XCTestCase {
     }
 
     private func capture(_ name: String) {
-        // Let pushes and sheets finish.
-        Thread.sleep(forTimeInterval: 0.8)
         shots += 1
-        let fileName = String(format: "%@-%02d-%@", prefix, shots, name)
+        save(String(format: "%@-%02d-%@", prefix, shots, name))
+    }
+
+    /// A screenshot with a fixed name, for the README.
+    private func picture(_ name: String) {
+        save("readme-\(name)")
+    }
+
+    private func save(_ fileName: String) {
+        // Let pushes and sheets finish, and covers arrive.
+        Thread.sleep(forTimeInterval: 0.8)
         let shot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: shot)
         attachment.name = fileName

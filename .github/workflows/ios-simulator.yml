@@ -26,7 +26,7 @@ concurrency:
 jobs:
   ios-simulator:
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
