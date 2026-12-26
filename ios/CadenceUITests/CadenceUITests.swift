@@ -187,12 +187,17 @@ final class CadenceUITests: XCTestCase {
         let handles = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Reorder'"))
         XCTAssertTrue(handles.firstMatch.waitForExistence(timeout: 5))
         // Slowly and with a rest at the end: the list only takes a row once the others made room.
+        // iOS hands the row to its drag service. In a new simulator that takes up to two seconds to
+        // start, and a drag that ends before is put back, so the first one may need a second try.
         let middle = CGVector(dx: 0.5, dy: 0.5)
-        handles.element(boundBy: 0).coordinate(withNormalizedOffset: middle).press(
-            forDuration: 0.6,
-            thenDragTo: handles.element(boundBy: 2).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)),
-            withVelocity: .slow, thenHoldForDuration: 1
-        )
+        for _ in 0..<3 where queueOrder() == original {
+            handles.element(boundBy: 0).coordinate(withNormalizedOffset: middle).press(
+                forDuration: 0.6,
+                thenDragTo: handles.element(boundBy: 2).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)),
+                withVelocity: .slow, thenHoldForDuration: 1
+            )
+            Thread.sleep(forTimeInterval: 1)
+        }
         tap("queue.edit")
         let moved = queueOrder()
         XCTAssertNotEqual(moved, original, "Dragging changes the order")
@@ -419,13 +424,22 @@ final class CadenceUITests: XCTestCase {
 
     /// Scrolls until the element can be tapped.
     private func reveal(_ target: XCUIElement, upwards: Bool = true) {
-        for _ in 0..<12 where !(target.exists && target.isHittable) {
+        for _ in 0..<12 where !isInReach(target) {
             if upwards {
                 app.swipeUp(velocity: .slow)
             } else {
                 app.swipeDown(velocity: .slow)
             }
         }
+    }
+
+    /// The bars are see-through: an element behind one counts as hittable, but the bar takes the tap.
+    private func isInReach(_ target: XCUIElement) -> Bool {
+        guard target.exists, target.isHittable else { return false }
+        let middle = target.frame.midY
+        let title = app.navigationBars.firstMatch
+        let tabs = app.tabBars.firstMatch
+        return !(title.exists && middle < title.frame.maxY) && !(tabs.exists && middle > tabs.frame.minY)
     }
 
     private func openAlbum() {
