@@ -93,6 +93,15 @@ public enum CadenceAPIError: LocalizedError, Equatable, Sendable {
             return CadenceAPIError.timedOut
         case .cancelled:
             return CancellationError()
+        case .cannotFindHost, .dnsLookupFailed:
+            return CadenceAPIError.connectionFailed("No server was found at that address. Check the spelling.")
+        case .cannotConnectToHost:
+            return CadenceAPIError.connectionFailed(
+                "Nothing answered at that address. Check the port and that the server is running."
+            )
+        case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
+            return CadenceAPIError.connectionFailed("The server's certificate could not be verified.")
         default:
             return CadenceAPIError.connectionFailed(urlError.localizedDescription)
         }

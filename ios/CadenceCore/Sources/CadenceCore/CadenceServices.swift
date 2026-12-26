@@ -12,6 +12,8 @@ public final class CadenceServices {
 
     public let api: CadenceAPIClient
     public let subsonic: OpenSubsonicClient
+    /// Everything that is not audio goes through this, covers included.
+    public let transport: HTTPTransport
     public let network: NetworkStatusCenter
     public let player: AudioPlaybackController
     public let radio: RadioCoordinator
@@ -36,6 +38,8 @@ public final class CadenceServices {
     @ObservationIgnored private var outbox: ListeningOutbox?
     @ObservationIgnored private var outboxes: [String: ListeningOutbox] = [:]
     @ObservationIgnored private var outboxWork: Task<Void, Never>?
+    @ObservationIgnored private var outboxStore: Task<Void, Never>?
+    @ObservationIgnored private var playlistEdits: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var networkWatcher: AnyObject?
 
     public init(
@@ -66,6 +70,7 @@ public final class CadenceServices {
         )
         self.api = api
         self.subsonic = subsonic
+        self.transport = transport
         self.network = network
         self.player = player
         self.radio = RadioCoordinator(player: player)
@@ -94,15 +99,16 @@ public final class CadenceServices {
     /// The services of the running app.
     public static func live(deviceName: String) -> CadenceServices {
         let network = NetworkStatusCenter()
+        let demo = DemoServer(fallback: URLSessionTransport())
         #if os(iOS)
-        let system: PlaybackSystem? = AppleAudioSystem()
+        let system: PlaybackSystem? = AppleAudioSystem(loader: demo)
         #else
         let system: PlaybackSystem? = nil
         #endif
         let services = CadenceServices(
-            transport: URLSessionTransport(),
+            transport: demo,
             accounts: KeychainStore(),
-            downloadTransport: BackgroundDownloadTransport.shared,
+            downloadTransport: DemoDownloadTransport(demo: demo, live: BackgroundDownloadTransport.shared),
             network: network,
             system: system,
             legacyDownloadsDirectory: AccountStorage.legacyDownloadsDirectory(),
@@ -220,12 +226,17 @@ public final class CadenceServices {
 
     public func signIn(account: UserAccount, capabilities: ServerCapabilities) {
         if !account.isDemo { accounts.saveAccount(account) }
-        activate(account, capabilities: capabilities, legacyDownloads: nil)
+        // Someone who was signed out when the app was updated gets old downloads back here.
+        activate(account, capabilities: capabilities, legacyDownloads: account.isDemo ? nil : legacyDownloadsDirectory)
     }
 
-    /// The bundled demo. Nothing is stored or sent.
-    public func startDemo(capabilities: ServerCapabilities = ServerCapabilities()) {
-        signIn(account: DemoCatalog.demoAccount, capabilities: capabilities)
+    /// The bundled demo, answered by `DemoServer`. Nothing is stored or sent. `direct` shows it as
+    /// a plain Navidrome server.
+    public func startDemo(direct: Bool = false) {
+        signIn(
+            account: direct ? DemoCatalog.directAccount : DemoCatalog.demoAccount,
+            capabilities: direct ? .standaloneSubsonic : DemoCatalog.capabilities
+        )
     }
 
     public func updateCapabilities(_ capabilities: ServerCapabilities) {
@@ -306,7 +317,7 @@ public final class CadenceServices {
     private func connect(_ account: UserAccount) {
         player.setAccount(account, capabilities: capabilities)
         stateSync.setAccount(account, capabilities: capabilities)
-        if account.isDemo {
+        if account.isDemo && account.bearerToken != nil {
             radio.setSource(DemoRadioSource())
         } else if account.bearerToken != nil && capabilities.discoveryEnabled {
             radio.setSource(CompanionRadioSource(api: api, account: account))
@@ -333,6 +344,24 @@ public final class CadenceServices {
         guard let account, !account.isDemo else { return false }
         let token = try? await api.refreshToken(for: account)
         return token != nil
+    }
+
+    // MARK: - Playlists
+
+    /// Changes to one playlist run one after another, so each is checked against what the one
+    /// before it left. Throws `CancellationError` when nobody is signed in.
+    public func editPlaylist<T: Sendable>(
+        _ id: String,
+        _ edit: @escaping @MainActor @Sendable (MusicService) async throws -> T
+    ) async throws -> T {
+        guard let music = musicService else { throw CancellationError() }
+        let previous = playlistEdits[id]
+        let task = Task<T, Error> { @MainActor in
+            await previous?.value
+            return try await edit(music)
+        }
+        playlistEdits[id] = Task { _ = await task.result }
+        return try await task.value
     }
 
     // MARK: - App events
@@ -388,10 +417,7 @@ public final class CadenceServices {
         case .counted(let play):
             guard let songId = play.track.navidromeId, let outbox else { return }
             let scrobble = PendingScrobble(id: play.playId, songId: songId, time: play.startedAt)
-            queueOutboxWork {
-                await outbox.add(scrobble)
-                await outbox.flush()
-            }
+            storeAndSend(in: outbox) { await $0.add(scrobble) }
         case .ended(let play, let kind):
             guard sendsEvents else { return }
             add(ListeningEvent(
@@ -403,8 +429,23 @@ public final class CadenceServices {
 
     private func add(_ event: ListeningEvent) {
         guard let outbox else { return }
+        storeAndSend(in: outbox) { await $0.add(event) }
+    }
+
+    /// Writes to disk at once, also while an upload is still running (the app may be suspended
+    /// before that one ends), then sends.
+    private func storeAndSend(
+        in outbox: ListeningOutbox,
+        _ add: @escaping @Sendable (ListeningOutbox) async -> Void
+    ) {
+        let previous = outboxStore
+        let stored = Task {
+            await previous?.value
+            await add(outbox)
+        }
+        outboxStore = stored
         queueOutboxWork {
-            await outbox.add(event)
+            await stored.value
             await outbox.flush()
         }
     }
@@ -437,7 +478,7 @@ public final class CadenceServices {
     // MARK: - Downloads
 
     private func downloadSource(for track: Track) -> DownloadSource? {
-        guard let account, !account.isDemo,
+        guard let account,
               let audio = api.streamURL(account: account, track: track, subsonic: subsonic) else { return nil }
         return DownloadSource(
             audioURL: audio,

@@ -193,7 +193,7 @@ public final class CadenceAPIClient: Sendable {
         artworkURL: String? = nil,
         subtitle: String? = nil
     ) async {
-        guard !account.isDemo, account.bearerToken != nil else { return }
+        guard account.bearerToken != nil else { return }
         struct Payload: Encodable {
             let query: String
             let kind: String
@@ -207,7 +207,7 @@ public final class CadenceAPIClient: Sendable {
     }
 
     public func clearSearchHistory(account: UserAccount, query: String? = nil) async {
-        guard !account.isDemo, account.bearerToken != nil else { return }
+        guard account.bearerToken != nil else { return }
         let items = query.map { [item("q", $0)] } ?? []
         _ = try? await perform(account, "DELETE", "/api/v1/search/history", query: items)
     }
@@ -579,7 +579,7 @@ public final class CadenceAPIClient: Sendable {
     // MARK: - Request layer
 
     private func supports(_ feature: ServerFeature, _ account: UserAccount, _ capabilities: ServerCapabilities) -> Bool {
-        !account.isDemo && account.bearerToken != nil && capabilities.has(feature)
+        account.bearerToken != nil && capabilities.has(feature)
     }
 
     private func item(_ name: String, _ value: String) -> URLQueryItem {

@@ -183,6 +183,206 @@ final class PlaybackControllerTests: XCTestCase {
         XCTAssertTrue(deck.isPlaying)
     }
 
+    func testBackgroundTimeIsHeldWhileSoundIsWantedAndNoneComes() async {
+        let rig = Rig()
+        rig.player.play(tracks: Samples.tracks("a", "b"))
+        rig.start(duration: 200)
+        rig.listen(to: 30)
+        XCTAssertEqual(rig.system.openBackgroundWork, 0)
+
+        // Mid-song: the player is kept, also past the stall timeout.
+        let deck = rig.decks.live
+        rig.network.update(.offline)
+        deck.emit(.stalled)
+        XCTAssertEqual(rig.system.openBackgroundWork, 1)
+        rig.scheduler.advance(by: 60)
+        XCTAssertFalse(deck.isInvalidated)
+        XCTAssertTrue(rig.player.isWaitingForNetwork)
+
+        // iOS ends the time it gave; the next outage asks again.
+        rig.system.expireBackgroundWork()
+        deck.emit(.stalled)
+        XCTAssertEqual(rig.system.openBackgroundWork, 1)
+
+        rig.player.pause()
+        XCTAssertEqual(rig.system.openBackgroundWork, 0)
+
+        // Waiting before the first sound, and between retries of a failing server.
+        rig.player.next()
+        XCTAssertEqual(rig.player.state, .stalled)
+        XCTAssertEqual(rig.system.openBackgroundWork, 1)
+        rig.transport.answer { _ in .json("{}", status: 503) }
+        rig.network.update(.wifi)
+        await fail(rig)
+        XCTAssertEqual(rig.system.openBackgroundWork, 1)
+        rig.scheduler.advance(by: 3)
+        rig.start()
+        XCTAssertEqual(rig.system.openBackgroundWork, 0)
+    }
+
+    func testEveryDeadConnectionInASongIsReloadedOnce() {
+        let rig = Rig()
+        rig.player.play(tracks: Samples.tracks("a"))
+        rig.start(duration: 200)
+        rig.listen(to: 30)
+        rig.decks.live.emit(.stalled)
+        rig.scheduler.advance(by: 20)
+        XCTAssertEqual(rig.player.state, .loading, "Reloaded")
+
+        rig.start(duration: 200)
+        rig.listen(from: 30, to: 50)
+        let first = rig.decks.live
+        first.emit(.stalled)
+        rig.scheduler.advance(by: 20)
+        XCTAssertFalse(rig.decks.live === first, "Reloaded again")
+
+        // One that dies again at once is tried again after a pause, like a failing server.
+        rig.start(duration: 200)
+        rig.listen(from: 50, to: 52)
+        let third = rig.decks.live
+        third.emit(.stalled)
+        rig.scheduler.advance(by: 20)
+        XCTAssertTrue(third.isInvalidated)
+        XCTAssertEqual(rig.player.state, .stalled)
+        XCTAssertTrue(rig.player.wantsToPlay)
+        XCTAssertEqual(rig.system.openBackgroundWork, 1)
+        rig.scheduler.advance(by: 3)
+        XCTAssertEqual(rig.player.state, .loading)
+        rig.start(duration: 200)
+        XCTAssertEqual(rig.decks.live.seeks.last, 52)
+    }
+
+    func testPlayDuringAStallLoadsAfreshAndKeepsTheRescue() {
+        let rig = Rig()
+        rig.player.play(tracks: Samples.tracks("a"))
+        rig.start(duration: 200)
+        rig.listen(to: 30)
+        rig.decks.live.emit(.stalled)
+        // The lock screen shows Play while stalled.
+        rig.player.resume()
+        XCTAssertEqual(rig.player.state, .loading)
+
+        rig.start(duration: 200)
+        rig.listen(from: 30, to: 45)
+        rig.decks.live.emit(.stalled)
+        rig.scheduler.advance(by: 20)
+        XCTAssertEqual(rig.player.state, .loading, "A later stall is still rescued")
+
+        rig.start(duration: 200)
+        rig.listen(from: 45, to: 60)
+        rig.network.update(.offline)
+        rig.decks.live.emit(.stalled)
+        let waiting = rig.decks.live
+        rig.player.resume()
+        XCTAssertEqual(rig.player.state, .stalled)
+        XCTAssertTrue(rig.player.isWaitingForNetwork)
+        XCTAssertFalse(waiting.isInvalidated)
+    }
+
+    func testALateTimeReportDoesNotEndTheWaitForTheNetwork() {
+        let rig = Rig()
+        rig.player.play(tracks: Samples.tracks("a"))
+        rig.start(duration: 200)
+        rig.listen(to: 30)
+        rig.network.update(.offline)
+        rig.decks.live.emit(.stalled)
+        rig.decks.live.time(30.4)
+        XCTAssertEqual(rig.player.state, .stalled)
+        XCTAssertTrue(rig.player.isWaitingForNetwork)
+        XCTAssertEqual(rig.system.openBackgroundWork, 1)
+
+        // The player itself carrying on from what it had does end it.
+        rig.decks.live.emit(.playing)
+        XCTAssertEqual(rig.player.state, .playing)
+        XCTAssertFalse(rig.player.isWaitingForNetwork)
+    }
+
+    func testRepeatOneIsNotPausedByTheEndOfTheSong() {
+        let rig = Rig()
+        rig.player.play(tracks: [Samples.track("a", seconds: 20)])
+        rig.player.setRepeatMode(.one)
+        rig.start(duration: 20)
+        rig.listen(to: 20)
+        rig.decks.live.emit(.paused)
+        rig.decks.live.emit(.ended)
+        rig.scheduler.advance(by: 1)
+        XCTAssertTrue(rig.player.isPlaying)
+
+        // "Paused" arriving after the end, with the jump back still under way.
+        rig.listen(to: 20)
+        let deck = rig.decks.live
+        deck.holdsSeeks = true
+        deck.emit(.ended)
+        deck.emit(.paused)
+        rig.scheduler.advance(by: 1)
+        XCTAssertTrue(rig.player.isPlaying)
+        deck.finishSeeks()
+        XCTAssertTrue(deck.isPlaying)
+    }
+
+    func testThePreparedSongIsUsedWhenEveryStreamAddressDiffers() {
+        let rig = Rig(capabilities: .standaloneSubsonic, account: Samples.navidrome)
+        rig.player.play(tracks: Samples.tracks("a", "b"))
+        let outgoing = rig.start(duration: 200)
+        outgoing.time(190)
+        XCTAssertEqual(rig.decks.all.count, 2, "The next song is prepared")
+        let prepared = rig.decks.all[1]
+        prepared.ready(duration: 200)
+        outgoing.emit(.ended)
+
+        XCTAssertEqual(rig.player.currentTrack?.id, "b")
+        XCTAssertTrue(rig.decks.live === prepared)
+        XCTAssertTrue(prepared.isPlaying)
+    }
+
+    private func discovery(_ id: String) -> Track {
+        var track = Samples.track("ext:\(id)")
+        track.inLibrary = false
+        return track
+    }
+
+    private static let loginReply = #"{"token":"fresh","username":"listener","expires_at":1,"capabilities":{"service":"cadence","version":"1","discovery_enabled":true,"full_discovery_streaming":true,"save_to_library_enabled":true,"lyrics_enabled":true,"subsonic_proxy_enabled":true}}"#
+
+    func testARefusedDiscoverySongIsSkippedAfterTheSignInIsRenewed() async {
+        let rig = Rig()
+        let reported = unplayable(of: rig)
+        let login = Self.loginReply
+        rig.transport.answer { request in
+            if request.url!.path == "/api/v1/auth/login" { return .json(login) }
+            // What an expired preview link looks like when the server passes it on.
+            return Reply(status: 403, headers: ["Content-Type": "text/html"], body: Data("<html></html>".utf8))
+        }
+        rig.player.play(tracks: [discovery("a"), Samples.track("b")])
+        await fail(rig)
+        XCTAssertTrue(reported.current.isEmpty)
+        await fail(rig)
+
+        XCTAssertEqual(reported.current, ["ext:a"])
+        XCTAssertEqual(rig.player.currentTrack?.id, "b")
+        XCTAssertTrue(rig.player.isPlaying)
+    }
+
+    func testADiscoverySongItsSourceCannotDeliverIsSkippedAfterOneRetry() async {
+        let rig = Rig()
+        let reported = unplayable(of: rig)
+        rig.transport.answer { _ in .json(#"{"detail":"Unable to resolve discovery stream"}"#, status: 502) }
+        rig.player.play(tracks: [discovery("a"), Samples.track("b")])
+        await fail(rig)
+        XCTAssertEqual(rig.player.state, .stalled)
+        rig.scheduler.advance(by: 3)
+        await fail(rig)
+        XCTAssertEqual(reported.current, ["ext:a"])
+        XCTAssertEqual(rig.player.currentTrack?.id, "b")
+
+        // A library song keeps being retried.
+        await fail(rig)
+        rig.scheduler.advance(by: 3)
+        await fail(rig)
+        XCTAssertEqual(reported.current, ["ext:a"])
+        XCTAssertEqual(rig.player.currentTrack?.id, "b")
+        XCTAssertEqual(rig.player.state, .stalled)
+    }
+
     func testExpiredSignInIsRefreshedOnce() async {
         let rig = Rig()
         rig.transport.answer { request in

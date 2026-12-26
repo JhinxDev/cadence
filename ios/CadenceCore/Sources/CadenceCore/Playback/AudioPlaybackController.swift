@@ -37,6 +37,8 @@ public final class AudioPlaybackController {
     static let sleepFadeLength: TimeInterval = 10
     private static let loadTimeout: TimeInterval = 30
     private static let stallTimeout: TimeInterval = 20
+    /// How far a reloaded song has to play before a later dead connection may reload it again.
+    private static let reloadProvenAfter: TimeInterval = 10
     private static let serverRetryDelays: [TimeInterval] = [3, 6, 12, 24, 30, 30, 30, 30]
 
     public private(set) var queue = QueueEngine()
@@ -138,7 +140,7 @@ public final class AudioPlaybackController {
     @ObservationIgnored private var tracker = PlayTracker()
     @ObservationIgnored private var consecutiveFailures = 0
     @ObservationIgnored private var serverRetries = 0
-    @ObservationIgnored private var didReloadCurrent = false
+    @ObservationIgnored private var reloadedAt: TimeInterval?
     @ObservationIgnored private var didRefreshSignIn = false
     @ObservationIgnored private var resumeAfterInterruption = false
     @ObservationIgnored private var systemPausedAt: Date?
@@ -282,8 +284,12 @@ public final class AudioPlaybackController {
         if case .failed = state {
             consecutiveFailures = 0
             serverRetries = 0
-            didReloadCurrent = false
+            reloadedAt = nil
             didRefreshSignIn = false
+            needsReload = true
+        }
+        // Play during a stall asks for sound now: a fresh connection is the way to get it.
+        if state == .stalled, network.status.isOnline || loadedURL?.isFileURL == true {
             needsReload = true
         }
         wantsToPlay = true
@@ -291,7 +297,10 @@ public final class AudioPlaybackController {
             startCurrent(at: currentTime)
         } else {
             system?.activate()
-            if deckReady {
+            if state == .stalled {
+                // Offline there is nothing to load from; `networkChanged` does that later.
+                startIfWanted()
+            } else if deckReady {
                 state = .playing
                 startIfWanted()
             } else {
@@ -693,7 +702,7 @@ public final class AudioPlaybackController {
             finishPlay()
             tracker.begin(entryId: entry.id, track: track, at: position, now: scheduler.now)
             serverRetries = 0
-            didReloadCurrent = false
+            reloadedAt = nil
             didRefreshSignIn = false
         }
         currentTime = position
@@ -720,13 +729,15 @@ public final class AudioPlaybackController {
         }
         state = wantsToPlay ? .loading : .paused
 
-        if let prepared = standby, prepared.entryId == entry.id, prepared.url == url, position < 0.5 {
+        // The addresses are not compared: a plain Navidrome server gets a new salt in each one.
+        // Changes of network or quality have already thrown the prepared song away.
+        if let prepared = standby, prepared.entryId == entry.id, position < 0.5 {
             standby = nil
             releaseDeck()
             deck = prepared.deck
             deckReady = prepared.isReady
             loadedEntryId = entry.id
-            loadedURL = url
+            loadedURL = prepared.url
             applyVolumes()
             if wantsToPlay { armLoadWatchdog() }
             startIfWanted()
@@ -766,6 +777,8 @@ public final class AudioPlaybackController {
     }
 
     private func performSeek(_ target: TimeInterval) {
+        // The "paused" an item sends as it ends must not be checked against the new position.
+        pauseCheck?.cancel()
         isSeeking = true
         seekSerial += 1
         let serial = seekSerial
@@ -855,6 +868,7 @@ public final class AudioPlaybackController {
         stallWork?.cancel()
         stallWork = nil
         finishBackground()
+        isWaitingForNetwork = false
         if state != .playing {
             state = .playing
             publishNowPlaying()
@@ -868,10 +882,13 @@ public final class AudioPlaybackController {
         if let length = deck?.duration, length.isFinite, length > 0 { duration = length }
         guard wantsToPlay else { return }
         if seconds > previous {
-            becamePlaying()
+            // A report from before the network dropped may still be on its way. Only the player
+            // saying that it plays ends the wait.
+            if !isWaitingForNetwork { becamePlaying() }
             emit(tracker.progress(to: seconds, duration: duration, now: scheduler.now))
             consecutiveFailures = 0
             serverRetries = 0
+            if let reloadedAt, seconds > reloadedAt + Self.reloadProvenAfter { self.reloadedAt = nil }
         }
         guard state == .playing else { return }
         let remaining = duration - currentTime
@@ -934,12 +951,12 @@ public final class AudioPlaybackController {
     /// Something outside the app paused the player. An ending or failing item also reports
     /// "paused" first, so wait a moment before believing it.
     private func checkForSystemPause() {
-        guard wantsToPlay, state == .playing else { return }
+        guard wantsToPlay, state == .playing, !isSeeking else { return }
         let serial = loadSerial
         pauseCheck?.cancel()
         pauseCheck = scheduler.after(0.5) { [weak self] in
             guard let self, serial == self.loadSerial, self.wantsToPlay, self.state == .playing,
-                  self.currentTime < self.duration - 1.5 else { return }
+                  !self.isSeeking, self.currentTime < self.duration - 1.5 else { return }
             self.systemPausedAt = self.scheduler.now
             self.pauseNow()
         }
@@ -973,23 +990,37 @@ public final class AudioPlaybackController {
         pauseCheck = nil
     }
 
+    /// The player keeps its item and waits: a silent app without a player is soon suspended.
     private func enterStalled() {
-        if !network.status.isOnline, loadedURL?.isFileURL == false {
-            waitForNetwork()
+        isWaitingForNetwork = !network.status.isOnline && loadedURL?.isFileURL == false
+        state = .stalled
+        beginBackground()
+        publishNowPlaying()
+        if isWaitingForNetwork {
+            // Nothing to reload from; `networkChanged` does it when the network is back.
+            stallWork?.cancel()
+            stallWork = nil
+            persist(force: true)
             return
         }
-        state = .stalled
-        publishNowPlaying()
         guard stallWork == nil else { return }
         let serial = loadSerial
         stallWork = scheduler.after(Self.stallTimeout) { [weak self] in
-            guard let self, serial == self.loadSerial, self.state == .stalled, self.wantsToPlay else { return }
+            guard let self, serial == self.loadSerial else { return }
             self.stallWork = nil
-            // A dead connection can stall forever; a fresh one usually works.
-            guard !self.didReloadCurrent else { return }
-            self.didReloadCurrent = true
+            guard self.state == .stalled, self.wantsToPlay else { return }
+            // A dead connection can stall forever; a fresh one usually works. When that one dies
+            // too, wait longer each time, as with a failing server.
+            let position = self.currentTime
+            let reloadNow = self.reloadedAt == nil
+            self.cancelLoadWork()
             self.releaseDeck()
-            self.startCurrent(at: self.currentTime)
+            if reloadNow {
+                self.reloadedAt = position
+                self.startCurrent(at: position)
+            } else {
+                self.retryLater("Your music server isn't answering.", position: position)
+            }
         }
     }
 
@@ -1001,7 +1032,7 @@ public final class AudioPlaybackController {
         currentTime = position
         isWaitingForNetwork = true
         state = wantsToPlay ? .stalled : .paused
-        finishBackground()
+        holdBackgroundIfWanted()
         publishNowPlaying()
         persist(force: true)
     }
@@ -1009,14 +1040,19 @@ public final class AudioPlaybackController {
     private func networkChanged(_ status: NetworkStatus) {
         discardStandby()
         guard status.isOnline else {
-            if wantsToPlay, loadedURL?.isFileURL == false, state == .stalled || state == .loading {
+            guard wantsToPlay, loadedURL?.isFileURL == false else { return }
+            // Before the first sound there is nothing to keep; mid-song the player stays.
+            if state == .loading {
                 waitForNetwork()
+            } else if state == .stalled {
+                enterStalled()
             }
             return
         }
         if isWaitingForNetwork {
             isWaitingForNetwork = false
-            if wantsToPlay { startCurrent(at: currentTime) }
+            // Its connection is likely dead by now, so the next start loads afresh.
+            if wantsToPlay { startCurrent(at: currentTime) } else { releaseDeck() }
         } else if wantsToPlay, state == .stalled {
             releaseDeck()
             startCurrent(at: currentTime)
@@ -1033,7 +1069,10 @@ public final class AudioPlaybackController {
             waitForNetwork()
             return
         }
-        if wantsToPlay { state = .loading }
+        if wantsToPlay {
+            state = .loading
+            beginBackground()
+        }
         loadSerial += 1
         let serial = loadSerial
         let client = apiClient
@@ -1046,22 +1085,36 @@ public final class AudioPlaybackController {
 
     private func recover(from problem: StreamProblem, url: URL, position: TimeInterval) {
         guard let entry = queue.currentEntry else { return }
+        // A song outside the library comes from an outside source. When that keeps refusing or
+        // failing, the song is the problem, not the listener's sign-in or their server.
+        let isOutside = entry.track.navidromeId == nil && !entry.track.inLibrary
+        let notAvailable = "This song isn't available right now."
         switch problem {
         case .unauthorized:
-            refreshSignIn(position: position)
+            if isOutside, didRefreshSignIn {
+                unplayable(notAvailable)
+            } else {
+                refreshSignIn(position: position)
+            }
         case .offline:
             if network.status.isOnline {
                 retryLater("Your music server isn't reachable.", position: position)
             } else {
                 waitForNetwork()
             }
+        case .sourceFailed(let message):
+            if isOutside, serverRetries > 0 {
+                unplayable(notAvailable)
+            } else {
+                retryLater(message, position: position)
+            }
         case .serverUnavailable(let message):
             retryLater(message, position: position)
         case .trackUnavailable(let message):
             unplayable(message)
         case .playable:
-            if !didReloadCurrent {
-                didReloadCurrent = true
+            if reloadedAt == nil {
+                reloadedAt = position
                 startCurrent(at: position)
             } else if url.isFileURL {
                 // The stored copy is broken; stream the song instead.
@@ -1102,7 +1155,7 @@ public final class AudioPlaybackController {
         serverRetries += 1
         currentTime = position
         state = wantsToPlay ? .stalled : .paused
-        finishBackground()
+        holdBackgroundIfWanted()
         publishNowPlaying()
         let serial = loadSerial
         retryWork = scheduler.after(delay) { [weak self] in
@@ -1192,7 +1245,7 @@ public final class AudioPlaybackController {
         loadSerial += 1
         tracker.begin(entryId: entry.id, track: entry.track, at: 0, now: scheduler.now)
         serverRetries = 0
-        didReloadCurrent = false
+        reloadedAt = nil
         didRefreshSignIn = false
         currentTime = 0
         let nextLength = prepared.deck.duration ?? 0
@@ -1354,9 +1407,16 @@ public final class AudioPlaybackController {
     }
 
     private func beginBackground() {
-        if endBackground == nil {
-            endBackground = system?.beginBackgroundWork("CadenceTrackTransition")
+        guard endBackground == nil else { return }
+        // iOS may end the task itself; the next call then has to take a new one.
+        endBackground = system?.beginBackgroundWork("CadenceTrackTransition") { [weak self] in
+            self?.endBackground = nil
         }
+    }
+
+    /// While sound is wanted but none is coming, iOS must not suspend the app.
+    private func holdBackgroundIfWanted() {
+        if wantsToPlay { beginBackground() } else { finishBackground() }
     }
 
     private func finishBackground() {

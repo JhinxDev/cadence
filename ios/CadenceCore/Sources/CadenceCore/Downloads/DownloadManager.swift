@@ -192,39 +192,59 @@ public final class DownloadManager: OfflineLibrary {
     private func migrate(from legacy: URL) {
         let manager = FileManager.default
         guard let directory, manager.fileExists(atPath: legacy.path) else { return }
-        var allMoved = true
-        if let data = try? Data(contentsOf: legacy.appendingPathComponent("manifest.json")),
-           let records = try? JSONDecoder().decode([String: LegacyRecord].self, from: data) {
-            for (id, record) in records where tracks[id] == nil {
-                let old = legacy.appendingPathComponent(record.filename)
-                guard manager.fileExists(atPath: old.path) else { continue }
-                let (header, size) = Self.inspect(old)
-                // Earlier versions could store a server error as audio. Those are left behind.
-                guard AudioFileCheck.problem(
-                    statusCode: 200, contentType: nil, header: header, fileSize: size,
-                    expectedBytes: nil, durationSec: record.track.durationSec, isPreview: record.track.isPreview
-                ) == nil else { continue }
-                let ext = AudioFileCheck.fileExtension(
-                    header: header, contentType: nil, suggestedFilename: record.filename
-                )
-                let filename = "\(MD5.hex(id)).\(ext)"
-                let target = directory.appendingPathComponent(filename)
-                try? manager.removeItem(at: target)
-                do {
-                    try manager.moveItem(at: old, to: target)
-                } catch {
-                    allMoved = false
-                    continue
-                }
-                tracks[id] = DownloadedTrack(
-                    track: record.track, filename: filename, bytes: size,
-                    savedAt: record.savedAt, origin: .requested
-                )
-                items.removeAll { $0.id == id }
-            }
-            save()
-            disk.flush()
+        // Without the old list the files can't be told apart, so the folder is left as it is.
+        guard let data = try? Data(contentsOf: legacy.appendingPathComponent("manifest.json")),
+              let records = try? JSONDecoder().decode([String: LegacyRecord].self, from: data) else {
+            return
         }
+        var allMoved = true
+        let present = (try? manager.contentsOfDirectory(atPath: directory.path)) ?? []
+        for (id, record) in records where tracks[id] == nil {
+            let old = legacy.appendingPathComponent(record.filename)
+            guard manager.fileExists(atPath: old.path) else {
+                // Moved by a run that ended before it could write the new list.
+                let stem = "\(MD5.hex(id))."
+                if let filename = present.first(where: { $0.hasPrefix(stem) && !$0.hasSuffix(".art") }) {
+                    tracks[id] = DownloadedTrack(
+                        track: record.track, filename: filename,
+                        bytes: Self.inspect(directory.appendingPathComponent(filename)).size,
+                        savedAt: record.savedAt, origin: .requested
+                    )
+                    items.removeAll { $0.id == id }
+                }
+                continue
+            }
+            let (header, size) = Self.inspect(old)
+            // Earlier versions could store a server error as audio. Those songs are fetched again.
+            guard AudioFileCheck.problem(
+                statusCode: 200, contentType: nil, header: header, fileSize: size,
+                expectedBytes: nil, durationSec: record.track.durationSec, isPreview: record.track.isPreview
+            ) == nil else {
+                if !items.contains(where: { $0.id == id }) {
+                    items.append(DownloadItem(track: record.track, origin: .requested, status: .queued))
+                }
+                continue
+            }
+            let ext = AudioFileCheck.fileExtension(
+                header: header, contentType: nil, suggestedFilename: record.filename
+            )
+            let filename = "\(MD5.hex(id)).\(ext)"
+            let target = directory.appendingPathComponent(filename)
+            try? manager.removeItem(at: target)
+            do {
+                try manager.moveItem(at: old, to: target)
+            } catch {
+                allMoved = false
+                continue
+            }
+            tracks[id] = DownloadedTrack(
+                track: record.track, filename: filename, bytes: size,
+                savedAt: record.savedAt, origin: .requested
+            )
+            items.removeAll { $0.id == id }
+        }
+        save()
+        disk.flush()
         // Keep the old folder when a good file could not be moved, to try again next time.
         if allMoved { try? manager.removeItem(at: legacy) }
     }
@@ -334,10 +354,11 @@ public final class DownloadManager: OfflineLibrary {
         pump()
     }
 
-    /// Tries failed and cancelled downloads again.
+    /// Tries failed downloads again. Ones the listener cancelled stay cancelled.
     public func retryFailed(groupId: String? = nil) {
         let wanted = groupId.flatMap { id in groups.first { $0.id == id }.map { Set($0.trackIds) } }
-        for index in items.indices where !items[index].status.isWaitingOrRunning {
+        for index in items.indices {
+            guard case .failed = items[index].status else { continue }
             if wanted?.contains(items[index].id) ?? true { reset(index) }
         }
         save()
@@ -357,12 +378,13 @@ public final class DownloadManager: OfflineLibrary {
         remove(Set([trackId]))
     }
 
-    /// Removes the group and its songs, except those another group also holds.
-    public func removeGroup(id: String) {
-        guard let group = groups.first(where: { $0.id == id }) else { return }
+    /// Removes the group and its songs, and `trackIds` as well: what a screen shows for it, which
+    /// may never have been downloaded as a group. Songs another group holds stay.
+    public func removeGroup(id: String, trackIds: [String] = []) {
+        let own = groups.first { $0.id == id }?.trackIds ?? []
         groups.removeAll { $0.id == id }
         let shared = Set(groups.flatMap(\.trackIds))
-        remove(Set(group.trackIds).subtracting(shared))
+        remove(Set(own + trackIds).subtracting(shared))
     }
 
     public func removeAll() {

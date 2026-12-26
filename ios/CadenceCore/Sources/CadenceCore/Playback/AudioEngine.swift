@@ -143,8 +143,12 @@ public protocol PlaybackSystem: AnyObject {
     /// Takes the audio session, before playing.
     func activate()
     func publish(_ nowPlaying: NowPlayingSnapshot?)
-    /// Keeps the app running across a track change. Call the returned closure when done.
-    func beginBackgroundWork(_ name: String) -> @MainActor () -> Void
+    /// Keeps the app running across a track change or a short outage. Call the returned closure
+    /// when done. `expired` runs instead when the system ends the work first.
+    func beginBackgroundWork(
+        _ name: String,
+        expired: @escaping @MainActor @Sendable () -> Void
+    ) -> @MainActor () -> Void
 }
 
 /// Holds the current cover so that pausing or seeking never drops and refetches it.

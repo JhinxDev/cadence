@@ -198,6 +198,9 @@ final class DownloadManagerTests: XCTestCase {
         XCTAssertEqual(finished.current.last, progress)
 
         setup.manager.retryFailed(groupId: "al")
+        XCTAssertEqual(setup.transport.running, ["b"], "A cancelled song stays cancelled")
+        XCTAssertEqual(setup.manager.status(for: "c"), .cancelled)
+        setup.manager.retry(trackId: "c")
         XCTAssertEqual(setup.transport.running, ["b", "c"])
         await finish(setup, "b")
         await finish(setup, "c")
@@ -206,6 +209,24 @@ final class DownloadManagerTests: XCTestCase {
         setup.manager.removeGroup(id: "al")
         XCTAssertTrue(setup.manager.tracks.isEmpty)
         XCTAssertTrue(setup.manager.groups.isEmpty)
+    }
+
+    func testRemovingADownloadKeepsSongsThatAnotherOneHolds() async {
+        let setup = setUpDownloads()
+        setup.manager.download([song("a"), song("b")], groupId: "al", title: "Album", kind: .album)
+        setup.manager.download([song("b")], groupId: "list", title: "List", kind: .playlist)
+        setup.manager.download([song("c")])
+        await finish(setup, "a")
+        await finish(setup, "b")
+        await finish(setup, "c")
+
+        setup.manager.removeGroup(id: "al", trackIds: ["a", "b"])
+        XCTAssertEqual(Set(setup.manager.tracks.keys), ["b", "c"])
+        XCTAssertEqual(setup.manager.groups.map(\.id), ["list"])
+
+        // A mix that was never downloaded as a group: only what no group holds goes.
+        setup.manager.removeGroup(id: "mix", trackIds: ["b", "c"])
+        XCTAssertEqual(Array(setup.manager.tracks.keys), ["b"])
     }
 
     func testATransientFailureIsRetriedAfterAPause() async {
@@ -299,9 +320,44 @@ final class DownloadManagerTests: XCTestCase {
         XCTAssertEqual(setup.manager.tracks["good"]?.origin, .requested)
         XCTAssertEqual(setup.manager.localFileURL(for: "good")?.pathExtension, "mp3")
         XCTAssertFalse(manager.fileExists(atPath: legacy.path))
+        XCTAssertEqual(setup.manager.items.map(\.id), ["bad"], "A broken file is fetched again")
 
         setup.manager.open(directory: setup.directory, owner: "me", legacyDirectory: legacy)
         XCTAssertEqual(Array(setup.manager.tracks.keys), ["good"])
+    }
+
+    func testATakeOverCutShortIsFinishedByTheNextStart() throws {
+        let legacy = Samples.directory()
+        let directory = Samples.directory()
+        let manager = FileManager.default
+        try manager.createDirectory(at: legacy, withIntermediateDirectories: true)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        // The file was moved, but the app was killed before the new list was written.
+        try Audio.mp3().write(to: directory.appendingPathComponent("\(MD5.hex("a")).mp3"))
+        struct Old: Encodable {
+            let track: Track
+            let filename: String
+            let bytes: Int64
+            let savedAt: Date
+        }
+        let old = ["a": Old(track: song("a"), filename: "a.m4a", bytes: 8_000, savedAt: Date())]
+        try JSONEncoder().encode(old).write(to: legacy.appendingPathComponent("manifest.json"))
+
+        let setup = setUpDownloads(directory: directory, legacy: legacy)
+        XCTAssertTrue(setup.manager.isDownloaded("a"))
+        XCTAssertEqual(setup.manager.totalBytes, 8_000)
+        XCTAssertFalse(manager.fileExists(atPath: legacy.path))
+    }
+
+    func testAnUnreadableOldListKeepsTheOldFiles() throws {
+        let legacy = Samples.directory()
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        try Audio.mp3().write(to: legacy.appendingPathComponent("good.m4a"))
+        try Data("not a list".utf8).write(to: legacy.appendingPathComponent("manifest.json"))
+
+        let setup = setUpDownloads(legacy: legacy)
+        XCTAssertTrue(setup.manager.tracks.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacy.appendingPathComponent("good.m4a").path))
     }
 
     func testEventsForAnotherAccountAreIgnored() async {

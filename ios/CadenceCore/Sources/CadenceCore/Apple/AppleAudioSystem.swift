@@ -49,25 +49,27 @@ public final class AppleAudioSystem: PlaybackSystem {
         try? AVAudioSession.sharedInstance().setActive(true)
     }
 
-    public func beginBackgroundWork(_ name: String) -> @MainActor () -> Void {
+    public func beginBackgroundWork(
+        _ name: String,
+        expired: @escaping @MainActor @Sendable () -> Void
+    ) -> @MainActor () -> Void {
         final class TokenBox: @unchecked Sendable {
             var id: UIBackgroundTaskIdentifier = .invalid
         }
         let box = TokenBox()
+        let end: @MainActor @Sendable () -> Void = {
+            guard box.id != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(box.id)
+            box.id = .invalid
+        }
         box.id = UIApplication.shared.beginBackgroundTask(withName: name) {
-            DispatchQueue.main.async {
-                if box.id != .invalid {
-                    UIApplication.shared.endBackgroundTask(box.id)
-                    box.id = .invalid
-                }
+            // Called on the main thread; the task has to be ended before this returns.
+            MainActor.assumeIsolated {
+                expired()
+                end()
             }
         }
-        return {
-            if box.id != .invalid {
-                UIApplication.shared.endBackgroundTask(box.id)
-                box.id = .invalid
-            }
-        }
+        return end
     }
 
     // MARK: - Notifications

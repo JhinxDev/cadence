@@ -33,7 +33,9 @@ public final class AVPlayerDeck: AudioDeck {
         ) { [weak self] time in
             let seconds = time.seconds
             MainActor.assumeIsolated {
-                guard let self, self.item != nil, seconds.isFinite else { return }
+                // The observer also fires when playback stops; that is not progress.
+                guard let self, self.item != nil, seconds.isFinite,
+                      self.player.timeControlStatus == .playing else { return }
                 self.onEvent?(.time(seconds))
             }
         }
