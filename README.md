@@ -5,7 +5,7 @@
 <h1 align="center">Cadence</h1>
 
 <p align="center">
-  <strong>A clean-room, open-source YouTube Music experience for your Navidrome &amp; OpenSubsonic library across iOS, Apple CarPlay, and Windows Desktop.</strong>
+  <strong>Your own music library with mixes, radio and new music, on iPhone, CarPlay and Windows.</strong>
 </p>
 
 <p align="center">
@@ -22,86 +22,96 @@
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#what-is-navidrome-vs-what-is-cadence">What Is Navidrome vs. Cadence?</a> ·
+  <a href="#highlights">Highlights</a> ·
   <a href="docs/SETUP.md">Full Setup Guide</a> ·
   <a href="docs/CARPLAY.md">CarPlay Guide</a> ·
-  <a href="DESIGN.md">Design System</a> ·
+  <a href="docs/API.md">API</a> ·
+  <a href="DESIGN.md">Design</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-**Cadence** is an open-source music client for your own Navidrome or OpenSubsonic library on iPhone, Apple CarPlay and Windows, currently an early public Beta. Point it straight at your server, or run the optional self-hosted Discovery Companion to add mixes, infinite radio, synced lyrics and stream-then-save discovery. Built by a solo developer; report edge cases or bugs on [GitHub Issues](https://github.com/JhinxDev/cadence/issues).
+**Cadence** is an open-source music client for your own Navidrome or OpenSubsonic library on iPhone, Apple CarPlay and Windows, currently an early public Beta. Point it straight at your server, or run the optional Cadence server next to it to add mixes, endless radio, new music and listening statistics. Built by a solo developer; report edge cases or bugs on [GitHub Issues](https://github.com/JhinxDev/cadence/issues).
 
 ## Screenshots
 
 <p align="center">
-  <img src="docs/images/home.png" width="22%" alt="Cadence Home" />
-  <img src="docs/images/mixes-home.png" width="22%" alt="Discover New Artists and Listen Again" />
-  <img src="docs/images/mixes-radio.png" width="22%" alt="Mixes and Radio" />
-  <img src="docs/images/library.png" width="22%" alt="Navidrome Library" />
+  <img src="docs/images/windows-home.png" width="92%" alt="Cadence for Windows, Home with shortcuts, quick picks and mixes" />
 </p>
+
+<p align="center">
+  <img src="docs/images/iphone-home.png" width="22%" alt="Cadence for iPhone, Home" />
+  <img src="docs/images/iphone-now-playing.png" width="22%" alt="Cadence for iPhone, Now Playing" />
+  <img src="docs/images/iphone-discover.png" width="22%" alt="Cadence for iPhone, Discover" />
+  <img src="docs/images/iphone-library.png" width="22%" alt="Cadence for iPhone, Library" />
+</p>
+
+The pictures show the built-in demo, with made-up music.
 
 ## What Is Navidrome vs. What Is Cadence?
 
-If you are new to self-hosted music streaming, it helps to separate the **music server** from the **player**:
-
-- **Navidrome (your music library server):** Stores, scans, and indexes your personal MP3, FLAC, and M4A collection and exposes the OpenSubsonic `/rest/*` API. Navidrome hosts what you already own.
-- **Cadence (your modern client & optional discovery layer):** Gives that library a fast, cohesive **YouTube Music x Apple Music** interface on **iPhone, Apple CarPlay, and Windows Desktop**, with two ways to connect:
-  1. **Direct Navidrome Mode (Client Only):** Point Cadence straight at your Navidrome or OpenSubsonic URL. Zero extra backend containers required.
-  2. **Discovery Companion Mode (Client + Docker Sidecar):** Run Cadence's lightweight FastAPI companion (`server/`) in front of Navidrome to unlock Vibe-Aware Home feeds, Personalized Mixes, Infinite Multi-Mode Radio, Live Search Suggestions, LRCLIB synced lyrics, and Stream-Then-Save discovery.
+- **Navidrome** is the server that holds your music. It scans your MP3, FLAC and M4A files and hands them to players through the OpenSubsonic API.
+- **Cadence** is the player for iPhone, CarPlay and Windows. It connects in one of two ways:
+  1. **Straight to Navidrome:** enter the address of your Navidrome or OpenSubsonic server. Nothing else to install.
+  2. **Through the Cadence server:** run the small container in `server/` in front of Navidrome. It adds the mixes, radio, new music and statistics below.
 
 ## Highlights
 
-- **Dark Obsidian Craft:** Native SwiftUI with iOS 26 Liquid Glass (`#available(iOS 26, *)`) on iPhone, plus a widescreen Tauri 2 + React 19 + Rust Windows Desktop app with a movable floating Mini-Player and System Tray controls.
-- **Vibe-Aware Home Feed:** Switch across **`All`**, **`Chill`**, **`Energize`**, **`Discover`**, and customizable vibes (`Focus`, `Late Night`, `Workout`, `Rap & Street`) shaped by your real playlists and listening history.
-- **Personalized Mixes & Infinite Radio:** Play *My Supermix*, *Discover Mix*, *Replay Mix*, *New Release Mix*, and *Forgotten Favorites*, or steer infinite radio live between **Familiar**, **Balanced**, and **Discover**.
-- **Crossfade & Offline Caching:** Equal-power `cos`/`sin` crossfade with lookahead standby pre-buffering, local offline audio caches on both iOS and Windows (`cadence-cache` byte-range protocol), AirPods/Lock Screen remote commands, and Windows SMTC media key sync.
-- **Apple CarPlay Audio:** Native `CPTabBarTemplate` + `CPNowPlayingTemplate` driver with in-place tab updates, Album/Artist quick jump, dynamic Like and Save-to-Navidrome buttons, Up Next queue jumping, and cached row artwork.
-- **Try Without a Server:** Launch with `--demo-mode` or click **Preview Offline Demo** on the sign-in screen to explore the entire interface immediately.
+- **New music that fits:** Discover plays mostly artists you have never heard. Every artist you like votes for the artists their fans also play, and whoever gets the most votes comes first. Songs you own or already heard stay out.
+- **Mixes that last all day:** My Supermix, Discover Mix, Replay Mix, New Release Mix, Forgotten Favorites, one for the time of day, and mixes for your artists and genres. They change every morning, or when you ask for a new version.
+- **Radio without repeats:** start it from a song, an artist or a mood, choose Familiar, Balanced or New, and it follows what you skip and what you finish.
+- **New releases:** recent albums and singles from the artists you play.
+- **Worth saving:** new songs you finished twice or liked wait on one shelf until you save them. Nothing is added to your library on its own.
+- **Your listening:** minutes, streaks, top songs, artists and albums for a week, a month, a year or all time.
+- **Carry on from another device:** stop on the phone and continue on the PC at the same second.
+- **Good playback:** crossfade, the same volume for every song, offline downloads, synced lyrics, a sleep timer, media keys, AirPlay and CarPlay.
+- **Try it without a server:** choose the demo on the sign-in screen.
 
-## Direct Navidrome vs. Discovery Companion
+## Which Setup Do You Need?
 
-| Capability | Path A: Direct Navidrome / OpenSubsonic | Path B: With Discovery Companion (`server/`) |
+| | Straight to Navidrome | With the Cadence server |
 | --- | --- | --- |
-| Library (`Playlists`, `Albums`, `Artists`, `Liked`, `Offline`) | Full access | Transparent `/rest/*` proxy |
-| Listen Again, Recently Added & Liked Rotation | Included | Included |
-| Equal-Power Crossfade, Offline Cache & CarPlay | Included | Included |
-| Playlist-Backed Home Vibes (`Chill`, `Energize`, `Discover`) | Library view | Personalized taste & playlist engine |
-| Recommended Artists & External Mixes | Library only | Blended open catalog + library |
-| Infinite Multi-Mode Radio & Live Search Suggest | Library fallback | Full radio & typeahead engine |
-| Synced `.lrc` Lyrics | Navidrome tags | Navidrome + LRCLIB synced fallback |
-| Stream-Then-Save Discovery & Library Cleanup | N/A | HTTP `206` Range stream + atomic save/delete |
+| Playlists, albums, artists, songs, likes | Yes | Yes |
+| Crossfade, downloads, CarPlay, media keys | Yes | Yes |
+| Lyrics | From your files | Also from LRCLIB |
+| Radio | From your own songs | Your songs and new ones |
+| Home | Shelves from your library | Mood filter, shortcuts, mixes |
+| Discover, new releases, worth saving | No | Yes |
+| Statistics, carry on from another device, even volume | No | Yes |
+| Command line and MCP | No | Yes |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  IOS["Cadence iOS + CarPlay (SwiftUI / CadenceCore)"]
-  DESK["Cadence Desktop for Windows (Tauri 2 / React 19 / Rust)"]
-  API["Discovery Companion (Python 3.12 / FastAPI)"]
+  IOS["Cadence for iPhone and CarPlay (SwiftUI)"]
+  DESK["Cadence for Windows (Tauri 2 / React 19 / Rust)"]
+  AGENT["Scripts and agents (cadence command, MCP)"]
+  API["Cadence server (Python 3.12 / FastAPI / SQLite)"]
   ND["Navidrome / OpenSubsonic"]
-  CAT["Deezer / iTunes / LRCLIB + SQLite TTL"]
-  PROV["Pluggable Audio Provider (preview default or command)"]
+  CAT["Deezer / LRCLIB"]
+  PROV["Audio provider (30-second previews, or your own command)"]
 
-  IOS -->|"Path A: Direct /rest/*"| ND
-  DESK -->|"Path A: Direct /rest/*"| ND
-  IOS -->|"Path B: /api/v1/* + /rest/*"| API
-  DESK -->|"Path B: /api/v1/* + /rest/*"| API
-  API -->|"Playlists, Stars, Scans, Stream"| ND
-  API -->|"Metadata, Related Artists, Lyrics"| CAT
-  API -->|"Discovery Audio Resolution"| PROV
+  IOS -->|"straight: /rest/*"| ND
+  DESK -->|"straight: /rest/*"| ND
+  IOS -->|"/api/v1/* and /rest/*"| API
+  DESK -->|"/api/v1/* and /rest/*"| API
+  AGENT -->|"/mcp"| API
+  API -->|"library, likes, playlists, audio"| ND
+  API -->|"related artists, releases, lyrics"| CAT
+  API -->|"songs you don't own"| PROV
 ```
 
 ## Quick Start
 
-### Path A: Direct Navidrome (30 Seconds, No Extra Server)
+### Straight to Navidrome
 
 1. Install **Cadence** on Windows (`.exe` installer from GitHub Releases) or build/install the iOS app from `ios/project.yml`.
 2. Enter your existing Navidrome or OpenSubsonic URL (for example `https://music.example.com`), username, and password.
-3. Cadence automatically probes `/api/v1/capabilities` vs. OpenSubsonic `ping.view`, switches into **Direct Navidrome Mode**, and loads your playlists, albums, artists, liked tracks, and CarPlay library immediately.
+3. Cadence sees what kind of server it is talking to and opens your library.
 
-### Path B: Full Experience with Discovery Companion (Docker Compose)
+### With the Cadence server (Docker Compose)
 
-Run the companion container alongside your existing Navidrome instance:
+Run the container next to your Navidrome:
 
 ```bash
 git clone https://github.com/JhinxDev/cadence.git
@@ -117,7 +127,7 @@ CADENCE_SECRET_KEY=replace-with-a-64-char-random-hex-secret
 CADENCE_PROVIDER=preview
 ```
 
-Launch the container and verify health and capabilities:
+Start it and check that it reaches Navidrome:
 
 ```bash
 docker compose up -d --build
@@ -127,33 +137,34 @@ curl -fsS http://localhost:4545/health
 Example health response:
 
 ```json
-{"status":"ok","service":"cadence","version":"0.5.0","mode":"companion","provider":"preview","navidrome_reachable":true,"mcp_enabled":true}
+{"status":"ok","service":"cadence","mode":"companion","provider":"preview","navidrome_reachable":true,"mcp_enabled":true}
 ```
+
+Then sign in to Cadence with the address of that server (`https://cadence.example.com`) and your Navidrome username and password.
+
+For HTTPS, building the apps, TestFlight and CarPlay, see **[docs/SETUP.md](docs/SETUP.md)** and **[docs/CARPLAY.md](docs/CARPLAY.md)**.
 
 ## Agent Access (CLI & MCP)
 
-Cadence Companion `v0.5.0` ships standardized agent interfaces alongside its REST API:
+Everything Cadence knows is also there for scripts and agents, through one list of tools:
 
-- **Streamable HTTP MCP:** `POST /mcp` with JSON-RPC 2.0 payloads (returns `202` on notifications, `405` on `GET`, `204` on `DELETE`). Health is available at both `/health` and `/api/health`.
-- **Stdio MCP:** Run `cadence mcp` (local SQLite mode) or `cadence --url http://localhost:4545 --token <bearer> mcp` (remote proxy mode).
-- **Scriptable CLI (`--json`):** Run `cadence health --json`, `cadence mixes --json`, `cadence mix supermix --json`, `cadence search "query" --json`, `cadence pulse --json`, `cadence worth-saving --json`, or `cadence history --limit 25 --json`.
-- **Authentication:** Unauthenticated calls support `initialize`, `ping`, `tools/list`, `cadence_health`, `cadence_capabilities`, and `cadence_discovery_recent`. User-scoped library and discovery tools require either a Cadence Bearer session token (`Authorization: Bearer <token>` or `X-Cadence-Token`) from `POST /api/v1/auth/login`, or optional server defaults `CADENCE_MCP_USERNAME` and `CADENCE_MCP_PASSWORD`.
+- **Command line:** `cadence login`, then for example `cadence home`, `cadence mix supermix`, `cadence radio --artist "Daft Punk"`, `cadence stats --range month` or `cadence releases`. Add `--json` for the full data.
+- **MCP:** let your agent start `cadence mcp`, or connect it to `POST /mcp` on your server.
+- **Sign-in:** everything except the health check needs one, either a normal Cadence sign-in or a private key you set on the server.
 
-Then enter your HTTPS companion URL (`https://cadence.example.com`) and Navidrome credentials in Cadence on iOS or Windows. Cadence detects `/api/v1/capabilities` automatically and enables mixes, vibe chips, infinite radio, synced lyrics, and discovery.
-
-For reverse proxy / Cloudflare Tunnel setup, Windows Desktop builds, GitHub Actions TestFlight deployment, and CarPlay entitlement setup, see **[docs/SETUP.md](docs/SETUP.md)** and **[docs/CARPLAY.md](docs/CARPLAY.md)**.
+See **[Agents and scripts](docs/SETUP.md#agents-and-scripts)** for the setup and **[docs/API.md](docs/API.md)** for the details.
 
 ## Repository Layout
 
 | Path | Description |
 | --- | --- |
-| `server/` | Python 3.12 / FastAPI Discovery Companion, taste engine, SQLite TTL cache, and `/rest/*` OpenSubsonic proxy |
-| `desktop/` | Tauri 2 + React 19 + TypeScript + Rust Windows desktop app with crossfade, floating Mini-Player, offline cache, tray, and SMTC media keys |
-| `ios/CadenceCore/` | SwiftPM networking, queue engine, offline cache manager, Keychain store, and `AudioPlaybackController` |
-| `ios/Cadence/` | Native SwiftUI iOS 17+ views (`HomeView`, `ExploreRadioView`, `LibraryView`, `SearchView`, `NowPlayingView`), DesignSystem, and `CarPlaySceneDelegate` |
-| `ios/CadenceUITests/` | Automated `XCUIApplication` smoke and screenshot verification suite (`--demo-mode`) |
-| `scripts/` | App icon verifier, iOS Simulator qualification, and TestFlight archive/upload automation scripts |
-| `docs/` | Detailed [Setup Guide](docs/SETUP.md) and [CarPlay Guide](docs/CARPLAY.md) |
+| `server/` | The Cadence server (Python 3.12, FastAPI, SQLite), its command line and MCP tools |
+| `desktop/` | The Windows app (Tauri 2, React 19, TypeScript, Rust) |
+| `ios/CadenceCore/` | Swift package with everything below the screens: networking, playback, queue, downloads, sync |
+| `ios/Cadence/` | The iPhone app (SwiftUI, iOS 17 or later) and CarPlay |
+| `ios/CadenceUITests/` | Screen tests and screenshots, run in demo mode |
+| `scripts/` | Version check, icon check, iOS Simulator run and TestFlight upload |
+| `docs/` | [Setup](docs/SETUP.md), [CarPlay](docs/CARPLAY.md) and [API](docs/API.md) |
 
 ## Development & Tests
 

@@ -1,0 +1,814 @@
+"""The engine behind Home, mixes, radio, releases and stats."""
+
+import asyncio
+import logging
+import random
+import secrets
+import time
+from collections.abc import Callable, Coroutine
+from contextlib import nullcontext
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+from cadence.clients.catalog import (
+    ExternalCatalogClient,
+    Pace,
+    artist_key,
+    count_lookups,
+    lead_artist,
+    normalize_key,
+    without_hurry,
+)
+from cadence.clients.navidrome import NavidromeClient
+from cadence.db import Database
+from cadence.engine import home, mixes, releases, stats
+from cadence.engine.analytics import build_listening_pulse, explain, resolve_time_bucket
+from cadence.engine.cache import SingleFlight
+from cadence.engine.candidates import DiscoveryPool, build_discovery_pool
+from cadence.engine.library import LibrarySnapshot, load_library
+from cadence.engine.plays import build_plays, hours_from_utc
+from cadence.engine.radio import MODES, RadioBuilder, RadioPool, SessionSignals, read_signals
+from cadence.engine.taste import (
+    TasteProfile,
+    build_taste_profile,
+    normalize_mood,
+)
+from cadence.models import (
+    HomeFeedResponse,
+    ListeningPulseDTO,
+    MixDetailResponse,
+    MixStyle,
+    RadioMode,
+    RadioResponse,
+    ReleaseDTO,
+    SearchHomeResponse,
+    SpeedDialItemDTO,
+    StatsRange,
+    StatsResponse,
+    TrackDTO,
+)
+
+logger = logging.getLogger("cadence.engine")
+
+MOOD_LABELS = ["All", "Chill", "Energize", "Discover"]
+
+_LIBRARY_FRESH_SEC = 600.0
+_PROFILE_FRESH_SEC = 300.0
+_HISTORY_SEC = 200 * 86400
+_HISTORY_LIMIT = 20_000
+_IMPRESSION_MEMORY_SEC = 45 * 86400
+_FACT_MAX_AGE_SEC = 45 * 86400
+_FACTS_PER_RUN = 400
+_FACT_PAUSE_SEC = 0.5
+_RADIO_POOL_TTL_SEC = 3600.0
+_RADIO_POOL_MAX = 32
+_OUTAGE_PAUSE_SEC = 600.0
+_DAY_STARTS_AT = 4  # A late night still belongs to the day before
+
+
+class DiscoveryEngine:
+    def __init__(
+        self,
+        db: Database,
+        navidrome: NavidromeClient,
+        catalog: ExternalCatalogClient,
+        gain_for: Callable[[str], float | None] | None = None,
+    ) -> None:
+        self.db = db
+        self.navidrome = navidrome
+        self.catalog = catalog
+        self.gain_for = gain_for
+        self._shared = SingleFlight()
+        self._background: set[asyncio.Task[Any]] = set()
+        self._libraries: dict[str, LibrarySnapshot] = {}
+        self._outdated: set[str] = set()
+        self._activity: dict[str, int] = {}
+        self._profiles: dict[tuple[str, str], tuple[tuple[Any, ...], float, TasteProfile]] = {}
+        self._facts: dict[str, dict[str, Any]] | None = None
+        self._facts_version = 0
+        self._availability_version = 0
+        self._hour_offset: dict[str, int] = {}
+        self._radio_pools: dict[str, RadioPool] = {}
+        self._makeshift_pools: dict[tuple[str, str], tuple[float, DiscoveryPool]] = {}
+        self._prepared: set[tuple[str, date]] = set()
+        self._release_paces: dict[str, Pace] = {}
+        self._radio = RadioBuilder(catalog, navidrome, self.discovery_pool)
+
+    # Background work
+
+    def _in_background(
+        self, name: str, work: Coroutine[Any, Any, Any], *, hurry: bool = False
+    ) -> None:
+        async def _run() -> None:
+            try:
+                with nullcontext() if hurry else without_hurry():
+                    await work
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Background work failed: %s", name)
+
+        task = asyncio.create_task(_run())
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def aclose(self) -> None:
+        for task in self._background:
+            task.cancel()
+        await asyncio.gather(*self._background, return_exceptions=True)
+        await self._shared.aclose()
+
+    # What changed
+
+    def note_activity(self, username: str) -> None:
+        """New plays, likes or feedback: the next request sees them."""
+        self._activity[username] = self._activity.get(username, 0) + 1
+
+    def library_changed(self, username: str) -> None:
+        """Something was saved, liked or deleted, so read the library again."""
+        self._outdated.add(username)
+        self.note_activity(username)
+
+    def availability_changed(self) -> None:
+        """A catalog track stopped working, or works again. That is true for every listener."""
+        self._availability_version += 1
+
+    # The listener's own day
+
+    def local_now(self, username: str, local_hour: int | None = None) -> datetime:
+        utc = datetime.now(UTC)
+        if local_hour is not None:
+            self._hour_offset[username] = hours_from_utc(local_hour, utc.hour)
+        offset = self._hour_offset.get(username)
+        if offset is None:
+            return datetime.now()
+        return (utc + timedelta(hours=offset)).replace(tzinfo=None)
+
+    def listener_day(self, username: str, local_hour: int | None = None) -> date:
+        return (self.local_now(username, local_hour) - timedelta(hours=_DAY_STARTS_AT)).date()
+
+    # Library and taste
+
+    async def library(
+        self, username: str, password: str, *, refresh: bool = False
+    ) -> LibrarySnapshot:
+        known = self._libraries.get(username)
+        age = time.monotonic() - known.loaded_at if known else float("inf")
+        must_wait = known is None or refresh or username in self._outdated
+        if known is not None and not must_wait and age < _LIBRARY_FRESH_SEC:
+            return known
+
+        async def _load() -> LibrarySnapshot:
+            self._outdated.discard(username)
+            try:
+                snapshot = await load_library(self.navidrome, username, password)
+            except Exception:
+                self._outdated.add(username)
+                raise
+            self._libraries[username] = snapshot
+            return snapshot
+
+        task = self._shared.start(("library", username), _load)
+        if not must_wait and known is not None:
+            return known
+        try:
+            return await asyncio.shield(task)
+        except Exception:
+            if known is None:
+                raise
+            logger.warning("Navidrome did not answer, using the library read earlier")
+            return known
+
+    async def facts(self) -> dict[str, dict[str, Any]]:
+        if self._facts is None:
+            self._facts = await self.db.get_artist_facts()
+        return self._facts
+
+    async def profile(
+        self,
+        username: str,
+        password: str,
+        *,
+        local_hour: int | None = None,
+        refresh: bool = False,
+    ) -> TasteProfile:
+        hour = self.local_now(username, local_hour).hour
+        library = await self.library(username, password, refresh=refresh)
+        key = (username, resolve_time_bucket(hour)[0])
+        version = (
+            self._activity.get(username, 0),
+            library.loaded_at,
+            self._facts_version,
+            self._availability_version,
+        )
+        cached = self._profiles.get(key)
+        if (
+            cached is not None
+            and cached[0] == version
+            and time.monotonic() - cached[1] < _PROFILE_FRESH_SEC
+        ):
+            return cached[2]
+
+        async def _build() -> TasteProfile:
+            now = int(time.time())
+            events, feedback, unplayable, impressions, facts = await asyncio.gather(
+                self.db.get_listening_events(
+                    username, since_ts=now - _HISTORY_SEC, limit=_HISTORY_LIMIT
+                ),
+                self.db.get_feedback(username),
+                self.db.get_unplayable_ids(),
+                self.db.get_impressions(username, now - _IMPRESSION_MEMORY_SEC),
+                self.facts(),
+            )
+            # In a thread: a big library takes a moment, and songs are playing meanwhile
+            profile = await asyncio.to_thread(
+                build_taste_profile,
+                username,
+                library,
+                events,
+                facts=facts,
+                feedback=feedback,
+                unplayable_ids=unplayable,
+                impressions=impressions,
+                gain_for=self.gain_for,
+                local_hour=hour,
+            )
+            self._profiles[key] = (version, time.monotonic(), profile)
+            return profile
+
+        return await self._shared.run(("profile", key, version), _build)
+
+    async def _learn_artists(self, names: list[str]) -> None:
+        """Fetch genres and pictures for artists we know nothing about, slowly."""
+        facts = await self.facts()
+        now = int(time.time())
+        todo = {
+            artist_key(name): name
+            for name in names
+            if artist_key(name)
+            and now - (facts.get(artist_key(name)) or {}).get("fetched_at", 0) > _FACT_MAX_AGE_SEC
+        }
+        learned = failed_in_a_row = 0
+        for key, name in list(todo.items())[:_FACTS_PER_RUN]:
+            with count_lookups() as lookups:
+                known = await self.catalog.get_artist_facts(name)
+            if lookups.failed:
+                failed_in_a_row += 1
+                if failed_in_a_row >= 3:
+                    break  # The catalog is down. A later run asks again
+                continue
+            failed_in_a_row = 0
+            found = known or {
+                "name": name,
+                "deezer_id": None,
+                "picture_url": None,
+                "genres": [],
+                "fans": 0,
+            }
+            await self.db.store_artist_fact(key, **found)
+            facts[key] = {**found, "fetched_at": now}
+            learned += 1
+            if learned % 25 == 0:
+                self._facts_version += 1
+            await asyncio.sleep(_FACT_PAUSE_SEC)
+        if learned:
+            self._facts_version += 1
+            logger.info("Learned genres for %d artists", learned)
+
+    def _learn_in_background(self, profile: TasteProfile, extra: list[str]) -> None:
+        names = [
+            *profile.top_artists,
+            *extra,
+            *dict.fromkeys(lead_artist(t.artist) for t in profile.library.songs),
+        ]
+        self._in_background(
+            "artist genres", self._shared.run("facts", lambda: self._learn_artists(names))
+        )
+
+    # Discovery
+
+    async def discovery_pool(self, profile: TasteProfile, mood: str) -> DiscoveryPool:
+        """Today's candidates. They are drawn once a day, so shelves stay put."""
+        day = self.listener_day(profile.username)
+        pool = await self._pool_for(profile, mood, day)
+        if mood == "All":
+            tomorrow = day + timedelta(days=1)
+            if (profile.username, tomorrow) not in self._prepared:
+                self._prepared = {p for p in self._prepared if p[1] >= day}
+                self._prepared.add((profile.username, tomorrow))
+                self._in_background("tomorrow's songs", self._pool_for(profile, mood, tomorrow))
+        return pool
+
+    async def _unseen_pool(self, username: str, mood: str, day: date) -> Any | None:
+        """Songs prepared for a day the listener stayed away, so nobody has seen them yet."""
+        last_visit = await self.db.get_mix_snapshot_day(username, "subjects")
+        if last_visit is None or day != self.listener_day(username):
+            return None
+        prefix = f"pool:{mood}:"
+        days = [
+            key.removeprefix(prefix)
+            for key in await self.db.get_mix_snapshot_keys(username)
+            if key.startswith(prefix)
+        ]
+        unseen = [d for d in days if last_visit < d < day.isoformat()]
+        return await self.db.get_mix_snapshot(username, prefix + max(unseen)) if unseen else None
+
+    async def _pool_for(self, profile: TasteProfile, mood: str, day: date) -> DiscoveryPool:
+        source_mood = "All" if mood == "Discover" else mood
+        key = f"pool:{source_mood}:{day.isoformat()}"
+        username = profile.username
+
+        async def _build() -> DiscoveryPool:
+            stored = await self.db.get_mix_snapshot(username, key)
+            if stored is None:
+                stored = await self._unseen_pool(username, source_mood, day)
+                if stored is not None:
+                    await self.db.set_mix_snapshot(username, key, day.isoformat(), stored)
+            if stored is not None:
+                self._makeshift_pools.pop((username, key), None)
+                return DiscoveryPool.from_payload(stored)
+            made_at, makeshift = self._makeshift_pools.get((username, key), (0.0, None))
+            if makeshift is not None and time.monotonic() - made_at < _OUTAGE_PAUSE_SEC:
+                return makeshift
+            rng = random.Random(f"{username}:{key}")
+            with count_lookups() as lookups:
+                pool = await build_discovery_pool(self.catalog, profile, mood=source_mood, rng=rng)
+            pool.reliable = lookups.reliable
+            await self.db.upsert_discovery_tracks(pool.tracks)
+            if not pool.reliable:
+                # Good enough for now, but the day deserves a full choice
+                self._makeshift_pools[username, key] = (time.monotonic(), pool)
+            elif pool.tracks:
+                await self.db.set_mix_snapshot(username, key, day.isoformat(), pool.to_payload())
+            self._learn_in_background(profile, [a.name for a in pool.artists])
+            return pool
+
+        return await self._shared.run((username, key), _build)
+
+    # Mixes
+
+    @staticmethod
+    def _mix_subjects(profile: TasteProfile) -> dict[str, list[str]]:
+        artists = [n for n in profile.top_artists if len(profile.library.songs_by(n)) >= 2]
+        return {
+            "artists": (artists or profile.top_artists)[: mixes.ARTIST_MIXES],
+            "genres": profile.top_genres[: mixes.GENRE_MIXES],
+        }
+
+    async def _subjects(self, profile: TasteProfile) -> dict[str, list[str]]:
+        """Artist and genre mixes keep the same subject all day."""
+        day = self.listener_day(profile.username).isoformat()
+        stored = await self.db.get_mix_snapshot(profile.username, "subjects", day)
+        hidden = stored is not None and any(map(profile.blocks_artist, stored["artists"]))
+        if stored is not None and not hidden and (stored["genres"] or not profile.top_genres):
+            return stored
+        subjects = self._mix_subjects(profile)
+        if stored is not None:
+            # A hidden artist's place goes to the next favourite. The other mixes stay where
+            # they are, so their cards keep opening the same songs
+            spare = [a for a in subjects["artists"] if a not in stored["artists"]]
+            subjects["artists"] = [
+                spare.pop(0) if profile.blocks_artist(name) else name
+                for name in stored["artists"]
+                if spare or not profile.blocks_artist(name)
+            ]
+        await self.db.set_mix_snapshot(profile.username, "subjects", day, subjects)
+        return subjects
+
+    async def _sources(
+        self,
+        profile: TasteProfile,
+        mix_id: str,
+        mood: str,
+        rng: random.Random,
+        *,
+        wait_for_releases: bool,
+    ) -> tuple[mixes.MixSources, bool]:
+        """What a mix is made from, and whether that is everything it should be made from."""
+        sources = mixes.MixSources(pool=await self.discovery_pool(profile, mood))
+        complete = sources.pool.reliable
+        kind, _, number = mix_id.rpartition("-")
+        if kind in ("artist-mix", "genre-mix") and number.isdigit():
+            subjects = await self._subjects(profile)
+            names = subjects["artists" if kind == "artist-mix" else "genres"]
+            subject = names[int(number)] if int(number) < len(names) else None
+            if subject and kind == "artist-mix":
+                sources.artist = subject
+                with count_lookups() as lookups:
+                    songs = await self.catalog.get_artist_radio(subject, limit=40)
+                complete = complete and lookups.reliable
+                sources.artist_radio = songs
+                await self.db.upsert_discovery_tracks(songs)
+            elif subject:
+                sources.genre = subject
+        elif mix_id == "new-releases":
+            username = profile.username
+            day = self.listener_day(username).isoformat()
+            stored = await self.db.get_mix_snapshot(username, "releases", day)
+            found = await self.releases(profile, wait=wait_for_releases)
+            up_to_date = stored is not None or (
+                wait_for_releases
+                and await self.db.get_mix_snapshot(username, "releases", day) is not None
+            )
+            recent = releases.current_releases(found, profile, self.local_now(username).date(), 120)
+            with count_lookups() as lookups:
+                sources.released = await releases.released_tracks(self.catalog, recent, rng)
+            complete = complete and up_to_date and lookups.reliable
+            await self.db.upsert_discovery_tracks(sources.released)
+        return sources, complete
+
+    async def build_mix(
+        self,
+        username: str,
+        password: str,
+        mix_id: str,
+        *,
+        mood: str = "All",
+        mode: RadioMode | None = None,
+        style: str = "natural",
+        refresh: bool = False,
+        seed: int | None = None,
+        local_hour: int | None = None,
+    ) -> MixDetailResponse:
+        profile = await self.profile(username, password, local_hour=local_hour)
+        return await self._mix(
+            profile,
+            mix_id,
+            normalize_mood(mood),
+            mode or mixes.default_mode(mix_id),
+            mixes.normalize_style(style),
+            refresh=refresh,
+            seed=seed,
+        )
+
+    async def _mix(
+        self,
+        profile: TasteProfile,
+        mix_id: str,
+        mood: str,
+        mode: RadioMode,
+        style: MixStyle,
+        *,
+        refresh: bool = False,
+        seed: int | None = None,
+        wait_for_releases: bool = True,
+    ) -> MixDetailResponse:
+        username = profile.username
+        day = self.listener_day(username).isoformat()
+        bucket = profile.analytics.time_bucket if mix_id == "time-mix" else ""
+        key = f"mix:{mix_id}:{mood}:{mode}:{style}:{bucket}"
+        if not refresh and seed is None:
+            stored = await self.db.get_mix_snapshot(username, key, day)
+            if stored is not None:
+                detail = mixes.refreshed(MixDetailResponse.model_validate(stored), profile)
+                if detail.tracks and not mixes.built_around_hidden(detail, profile):
+                    return detail
+
+        chosen_seed = secrets.randbits(32) if refresh and seed is None else seed
+        rng = random.Random(f"{username}:{day}:{key}" if chosen_seed is None else chosen_seed)
+
+        async def _build() -> MixDetailResponse:
+            sources, complete = await self._sources(
+                profile, mix_id, mood, rng, wait_for_releases=wait_for_releases
+            )
+            detail = await asyncio.to_thread(
+                mixes.build_mix,
+                profile,
+                sources,
+                mix_id=mix_id,
+                mood=mood,
+                mode=mode,
+                style=style,
+                rng=rng,
+                now=int(time.time()),
+            )
+            if detail.tracks and seed is None and complete:
+                await self.db.set_mix_snapshot(
+                    username, key, day, detail.model_dump(mode="json", exclude_none=True)
+                )
+                await self._remember_shown(username, detail.tracks)
+            return detail
+
+        run_key = (username, day, key, chosen_seed, wait_for_releases)
+        return await self._shared.run(run_key, _build)
+
+    async def _remember_shown(self, username: str, tracks: list[TrackDTO]) -> None:
+        await self.db.record_impressions(
+            username, [normalize_key(t.artist, t.title) for t in tracks if not t.in_library]
+        )
+
+    async def recently_offered(self, username: str, limit: int) -> list[TrackDTO]:
+        """New songs this listener was shown, latest find first, without what was saved since."""
+        shown = await self.db.get_impressions(username, int(time.time()) - _IMPRESSION_MEMORY_SEC)
+        tracks = await self.db.get_recent_discovery_tracks(limit=5000)
+        return [t for t in tracks if normalize_key(t.artist, t.title) in shown][:limit]
+
+    # Home
+
+    async def build_home(
+        self,
+        username: str,
+        password: str,
+        *,
+        mood: str = "All",
+        refresh: bool = False,
+        local_hour: int | None = None,
+    ) -> HomeFeedResponse:
+        mood = normalize_mood(mood)
+        profile = await self.profile(username, password, local_hour=local_hour, refresh=refresh)
+        pool = await self.discovery_pool(profile, mood)
+        subjects = await self._subjects(profile)
+        order = mixes.mix_order(mood, len(subjects["artists"]), len(subjects["genres"]))
+        if await self.db.get_mix_snapshot(username, "releases") is None:
+            # The very first lookup still has to run, so there is nothing to make this one from
+            order = [mix_id for mix_id in order if mix_id != "new-releases"]
+        cards, (tiles, picks), found = await asyncio.gather(
+            asyncio.gather(
+                *(
+                    self._mix(
+                        profile,
+                        m,
+                        mood,
+                        mixes.default_mode(m),
+                        "natural",
+                        wait_for_releases=False,
+                    )
+                    for m in order
+                ),
+                return_exceptions=True,
+            ),
+            self._shelves(profile, pool, mood, refresh=refresh),
+            self.releases(profile, wait=False),
+        )
+        for mix_id, detail in zip(order, cards, strict=True):
+            if isinstance(detail, BaseException):
+                logger.warning("Could not build %s: %r", mix_id, detail)
+        today = self.local_now(username).date()
+        current = releases.current_releases(found, profile, today, 120)
+        return HomeFeedResponse(
+            mood=mood,
+            moods=MOOD_LABELS,
+            speed_dial=tiles,
+            quick_picks=picks,
+            made_for_you=[
+                d.mix for d in cards if isinstance(d, MixDetailResponse) and len(d.tracks) >= 3
+            ],
+            listen_again=home.visible_albums(profile, profile.library.recent_albums)[:12],
+            recommended_artists=home.recommended_artists(profile, pool),
+            new_in_library=home.visible_albums(profile, profile.library.newest_albums)[:12],
+            worth_saving=home.worth_saving(profile),
+            new_releases=releases.spread_out(current, 20),
+            listening_pulse=self._pulse(profile),
+            generated_at=int(time.time()),
+            time_bucket=profile.analytics.time_bucket,
+        )
+
+    async def _shelves(
+        self, profile: TasteProfile, pool: DiscoveryPool, mood: str, *, refresh: bool
+    ) -> tuple[list[SpeedDialItemDTO], list[TrackDTO]]:
+        """Speed dial and quick picks. They change with the time of day, not with every song."""
+        username = profile.username
+        day = self.listener_day(username).isoformat()
+        key = f"shelves:{mood}:{profile.analytics.time_bucket}"
+        stored = None if refresh else await self.db.get_mix_snapshot(username, key, day)
+        if stored is not None:
+            tiles = [SpeedDialItemDTO.model_validate(t) for t in stored["dial"]]
+            picks = [TrackDTO.model_validate(t) for t in stored["picks"]]
+        else:
+            rng = random.Random(secrets.randbits(32) if refresh else f"{username}:{day}:{key}")
+            tiles = home.speed_dial(profile, pool, mood, rng)
+            picks = home.quick_picks(profile, pool, mood, rng)
+            if (tiles or picks) and pool.reliable:
+                payload = {
+                    "dial": [t.model_dump(mode="json", exclude_none=True) for t in tiles],
+                    "picks": [t.model_dump(mode="json", exclude_none=True) for t in picks],
+                }
+                await self.db.set_mix_snapshot(username, key, day, payload)
+                if not refresh:
+                    # Older apps refresh on every visit, which would wear out all new songs
+                    await self._remember_shown(username, picks[: home.PICKS_SIZE])
+        return home.refresh_tiles(tiles, profile), home.refresh_picks(picks, profile)
+
+    def warm_home(self, username: str, password: str) -> None:
+        self._in_background("first Home", self.build_home(username, password), hurry=True)
+
+    @staticmethod
+    def _pulse(profile: TasteProfile) -> ListeningPulseDTO:
+        top = [profile.present(t) for t in mixes.replayed(profile, "All")[:5]]
+        return build_listening_pulse(
+            profile.analytics,
+            top_artists=profile.top_artists,
+            top_genres=profile.top_genres,
+            top_tracks=[explain(t, profile.analytics) for t in top],
+            owns_artist=profile.library.owns_artist,
+            hidden=profile.blocked_artists,
+        )
+
+    async def build_insights(
+        self, username: str, password: str, local_hour: int | None = None
+    ) -> ListeningPulseDTO:
+        return self._pulse(await self.profile(username, password, local_hour=local_hour))
+
+    async def build_search_home(
+        self, username: str, password: str, local_hour: int | None = None
+    ) -> SearchHomeResponse:
+        profile = await self.profile(username, password, local_hour=local_hour)
+        pool, recent = await asyncio.gather(
+            self.discovery_pool(profile, "All"), self.db.get_recent_searches(username, limit=8)
+        )
+        return home.search_home(profile, pool, recent)
+
+    # Releases
+
+    async def releases(self, profile: TasteProfile, *, wait: bool = True) -> list[ReleaseDTO]:
+        """Releases by followed artists, looked up once a day.
+
+        Home doesn't wait for the lookup: it shows the last list and gets the new one next time.
+        """
+        username = profile.username
+        day = self.listener_day(username).isoformat()
+        key = (username, "releases", day)
+
+        async def _find() -> list[ReleaseDTO]:
+            today = self.local_now(username).date()
+            try:
+                with count_lookups() as lookups:
+                    found = await releases.find_releases(self.catalog, profile, today)
+            finally:
+                self._release_paces.pop(username, None)
+            if not lookups.reliable:
+                last = await self.db.get_mix_snapshot(username, "releases") or []
+                return [ReleaseDTO.model_validate(r) for r in last] or found
+            payload = [r.model_dump(mode="json", exclude_none=True) for r in found]
+            await self.db.set_mix_snapshot(username, "releases", day, payload)
+            return found
+
+        stored = await self.db.get_mix_snapshot(username, "releases", day)
+        if stored is None:
+            if wait:
+                if pace := self._release_paces.get(username):
+                    pace.can_wait = False  # Home started it, and now a page waits for it
+                return await self._shared.run(key, _find)
+            with without_hurry() as pace:
+                self._shared.start(key, _find)
+            self._release_paces.setdefault(username, pace)
+            stored = await self.db.get_mix_snapshot(username, "releases") or []
+        return [ReleaseDTO.model_validate(r) for r in stored]
+
+    async def recent_releases(
+        self, username: str, password: str, days: int = 120
+    ) -> list[ReleaseDTO]:
+        profile = await self.profile(username, password)
+        today = self.local_now(username).date()
+        return releases.current_releases(await self.releases(profile), profile, today, days)
+
+    # Stats
+
+    async def build_stats(
+        self, username: str, password: str, wanted: StatsRange, local_hour: int | None = None
+    ) -> StatsResponse:
+        profile = await self.profile(username, password, local_hour=local_hour)
+        plays = profile.analytics.plays
+        if wanted in ("year", "all"):
+            events = await self.db.get_listening_events(username, limit=200_000)
+            plays = await asyncio.to_thread(build_plays, events)
+        today = self.local_now(username, local_hour).date()
+        return stats.build_stats(profile, plays, wanted, today)
+
+    # Radio
+
+    async def start_radio(
+        self,
+        username: str,
+        password: str,
+        *,
+        seed_track: TrackDTO | None,
+        seed_artist: str | None,
+        mood: str | None,
+        mode: RadioMode,
+        count: int,
+    ) -> RadioResponse:
+        profile = await self.profile(username, password)
+        seed = {
+            "seed_track": seed_track.model_dump(mode="json") if seed_track else None,
+            "seed_artist": seed_artist,
+            "mood": mood,
+        }
+        session_id = secrets.token_hex(16)  # Never starts with "-", see create_user_session
+        pool = await self._new_radio_pool(session_id, profile, password, seed)
+        after = [seed_track.artist] if seed_track else []
+        return await self._serve_all_modes(session_id, pool, profile, mode, count, set(), after)
+
+    async def _new_radio_pool(
+        self, session_id: str, profile: TasteProfile, password: str, seed: dict[str, Any]
+    ) -> RadioPool:
+        pool = await self._radio.create(profile, password, seed, random.Random())
+        await self.db.upsert_discovery_tracks(pool.fresh)
+        now = time.monotonic()
+        self._radio_pools = {
+            session: known
+            for session, known in self._radio_pools.items()
+            if now - known.created_at <= _RADIO_POOL_TTL_SEC
+        }
+        while len(self._radio_pools) >= _RADIO_POOL_MAX:
+            oldest = min(self._radio_pools, key=lambda s: self._radio_pools[s].created_at)
+            del self._radio_pools[oldest]
+        self._radio_pools[session_id] = pool
+        return pool
+
+    async def _serve_all_modes(
+        self,
+        session_id: str,
+        pool: RadioPool,
+        profile: TasteProfile,
+        mode: RadioMode,
+        count: int,
+        exclude: set[str],
+        after: list[str],
+        signals: SessionSignals | None = None,
+    ) -> RadioResponse:
+        """One answer for each mode, so switching between them is instant in the player."""
+        by_mode = {
+            m: self._radio.serve(
+                pool, profile, m, count, exclude=exclude, signals=signals, after=after
+            )
+            for m in MODES
+        }
+        served = [normalize_key(t.artist, t.title) for t in by_mode[mode]]
+        await self.db.save_radio_session(
+            session_id, profile.username, pool.seed, mode, [*exclude, *served]
+        )
+        await self._remember_shown(profile.username, by_mode[mode])
+        return RadioResponse(
+            session_id=session_id,
+            mode=mode,
+            seed_label=pool.label,
+            tracks=by_mode[mode],
+            mode_tracks=by_mode,
+        )
+
+    async def next_radio(
+        self,
+        username: str,
+        password: str,
+        *,
+        session_id: str,
+        mode: RadioMode | None,
+        count: int,
+        replace: bool = False,
+    ) -> RadioResponse:
+        session = await self.db.get_radio_session(session_id, username)
+        if session is None:
+            return await self.start_radio(
+                username,
+                password,
+                seed_track=None,
+                seed_artist=None,
+                mood=None,
+                mode=mode or "balanced",
+                count=count,
+            )
+        active: RadioMode = mode or session["mode"]
+        profile = await self.profile(username, password)
+        pool = self._radio_pools.get(session_id)
+        if pool is None or time.monotonic() - pool.created_at > _RADIO_POOL_TTL_SEC:
+            pool = await self._new_radio_pool(session_id, profile, password, session["seed"])
+
+        signals = read_signals(profile, session["created_at"])
+        after = [p.track.artist for p in profile.analytics.plays[-3:]]
+        if replace:
+            # The listener changed the mode. What they heard stays out, the unheard rest may return
+            return await self._serve_all_modes(
+                session_id, pool, profile, active, max(count, 20), signals.heard, after, signals
+            )
+
+        exclude = set(session["served_keys"]) | signals.heard
+        # Follow what the listener finished, then let the pool lead further out
+        waiting = [t for t in pool.fresh if normalize_key(t.artist, t.title) not in exclude]
+        if len(waiting) < count * 2:
+            rng = random.Random()
+            leads = [*signals.finished_artists[:4], *(lead_artist(t.artist) for t in pool.fresh)]
+            for _ in range(3):
+                unexplored = [
+                    a
+                    for a in dict.fromkeys(leads)
+                    if artist_key(a) not in pool.explored and artist_key(a) not in signals.tired_of
+                ]
+                await self._radio.explore(pool, profile, unexplored[:3], rng)
+                waiting = [t for t in pool.fresh if normalize_key(t.artist, t.title) not in exclude]
+                if len(waiting) >= count * 2 or not unexplored:
+                    break
+                leads = [lead_artist(t.artist) for t in waiting]
+            await self.db.upsert_discovery_tracks(waiting)
+
+        tracks = self._radio.serve(
+            pool, profile, active, count, exclude=exclude, signals=signals, after=after
+        )
+        served = [normalize_key(t.artist, t.title) for t in tracks]
+        await self.db.save_radio_session(
+            session_id, username, pool.seed, active, [*session["served_keys"], *served]
+        )
+        await self._remember_shown(username, tracks)
+        return RadioResponse(
+            session_id=session_id, mode=active, seed_label=pool.label, tracks=tracks
+        )

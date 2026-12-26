@@ -38,30 +38,6 @@ final class CadenceCoreTests: XCTestCase {
         XCTAssertEqual(queue.upNextTracks.map(\.id), ["demo-lib-4", "demo-lib-3"])
     }
 
-    func testOfflineCachePersistenceAndRemoval() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CadenceCacheTest-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let manager = OfflineCacheManager(directory: dir)
-        let sourceFile = dir.appendingPathComponent("sample.m4a")
-        try Data("CADENCE_AUDIO_BYTES".utf8).write(to: sourceFile)
-
-        let track = DemoCatalog.libraryTracks[0]
-        let savedURL = try await manager.download(track: track, from: sourceFile)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: savedURL.path))
-
-        let downloaded = await manager.isDownloaded(track.id)
-        XCTAssertTrue(downloaded)
-
-        let bytes = await manager.totalBytes()
-        XCTAssertGreaterThan(bytes, 0)
-
-        await manager.remove(trackId: track.id)
-        let afterRemove = await manager.isDownloaded(track.id)
-        XCTAssertFalse(afterRemove)
-    }
-
     func testCadenceURLNormalizationAndTokenResolution() {
         XCTAssertEqual(
             CadenceAPIClient.normalizedBaseURL("music.example.com/"),
@@ -348,23 +324,16 @@ final class CadenceCoreTests: XCTestCase {
         XCTAssertEqual(multiEngine.upNextTracks.count, 3)
     }
 
-    func testOfflineCacheExtensionResolutionNeverUsesView() {
-        XCTAssertEqual(
-            OfflineCacheManager.resolvedExtension(urlExt: "view", suggestedFilename: nil, mimeType: "audio/mpeg"),
-            "mp3"
-        )
-        XCTAssertEqual(
-            OfflineCacheManager.resolvedExtension(urlExt: "view", suggestedFilename: "track.flac", mimeType: nil),
-            "flac"
-        )
-        XCTAssertEqual(
-            OfflineCacheManager.resolvedExtension(urlExt: "view", suggestedFilename: nil, mimeType: nil),
-            "m4a"
-        )
-        XCTAssertEqual(
-            OfflineCacheManager.resolvedExtension(urlExt: "", suggestedFilename: nil, mimeType: "audio/ogg"),
-            "ogg"
-        )
+    func testDownloadExtensionResolutionNeverUsesView() {
+        func resolve(url: String, suggested: String? = nil, type: String? = nil) -> String {
+            AudioFileCheck.fileExtension(
+                header: Data(), contentType: type, suggestedFilename: suggested, urlExtension: url
+            )
+        }
+        XCTAssertEqual(resolve(url: "view", type: "audio/mpeg"), "mp3")
+        XCTAssertEqual(resolve(url: "view", suggested: "track.flac"), "flac")
+        XCTAssertEqual(resolve(url: "view"), "m4a")
+        XCTAssertEqual(resolve(url: "", type: "audio/ogg"), "ogg")
     }
 
     func testURLNormalizationAndOpenSubsonicDirectBuildURL() throws {
@@ -458,12 +427,8 @@ final class CadenceCoreTests: XCTestCase {
 
     @MainActor
     func testAudioPlaybackControllerDemoTogglePlayPauseAndRepeatOne() {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CadencePlaybackTest-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let controller = AudioPlaybackController(cacheManager: OfflineCacheManager(directory: dir))
-        controller.setAccount(DemoCatalog.demoAccount)
+        let rig = Rig(account: DemoCatalog.demoAccount)
+        let controller = rig.player
         controller.play(tracks: DemoCatalog.libraryTracks, startAt: 0)
         XCTAssertTrue(controller.isPlaying)
 
@@ -473,10 +438,11 @@ final class CadenceCoreTests: XCTestCase {
         controller.togglePlayPause()
         XCTAssertTrue(controller.isPlaying)
 
-        controller.queue.repeatMode = .one
+        controller.setRepeatMode(.one)
         controller.next()
-        XCTAssertEqual(controller.queue.currentTrack?.id, "demo-lib-1")
+        XCTAssertEqual(controller.queue.currentTrack?.id, "demo-lib-2")
         XCTAssertTrue(controller.isPlaying)
+        XCTAssertTrue(rig.decks.all.isEmpty, "The demo plays no audio")
     }
 
     func testHomeFeedAndSearchHomeBackwardAndV040Decoding() throws {

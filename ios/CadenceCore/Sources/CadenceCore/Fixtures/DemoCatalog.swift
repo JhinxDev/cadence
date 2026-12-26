@@ -1,315 +1,413 @@
 import Foundation
 
+/// The invented music of the demo. Every name here is made up.
 public enum DemoCatalog {
+    /// `.invalid` is reserved, so demo requests can never reach a real machine.
+    public static let host = "demo.cadence.invalid"
+
     public static let demoAccount = UserAccount(
-        serverURL: "https://demo.cadence.local",
-        username: "yassine",
+        serverURL: "https://\(host)",
+        username: "demo",
         password: "demo",
         bearerToken: "demo-token",
         isDemo: true
     )
 
-    public static let libraryTracks: [Track] = [
-        Track(
-            id: "demo-lib-1",
-            title: "Iceberg",
-            artist: "Zaho",
-            album: "Résilience",
-            durationSec: 204,
-            source: .library,
-            inLibrary: true,
-            isPreview: false,
-            isStarred: true,
-            reason: "Played 14x in your rotation",
-            navidromeId: "demo-lib-1",
-            year: 2023,
-            genre: "Pop",
-            playCount: 14,
-            matchScore: 98,
-            affinityLabel: "Replayed 14x"
-        ),
-        Track(
-            id: "demo-lib-2",
-            title: "Bâtiment",
-            artist: "Niska",
-            album: "Mr Sal",
-            durationSec: 210,
-            source: .library,
-            inLibrary: true,
-            isPreview: false,
-            isStarred: true,
-            reason: "From your Liked songs",
-            navidromeId: "demo-lib-2",
-            year: 2019,
-            genre: "Rap",
-            playCount: 9,
-            matchScore: 95,
-            affinityLabel: "Replayed 9x"
-        ),
-        Track(
-            id: "demo-lib-3",
-            title: "Fairytale",
-            artist: "Alexander Rybak",
-            album: "Fairytales",
-            durationSec: 182,
-            source: .library,
-            inLibrary: true,
-            isPreview: false,
-            isStarred: true,
-            reason: "Forgotten favorite",
-            navidromeId: "demo-lib-3",
-            year: 2009,
-            genre: "Pop",
-            playCount: 5,
-            matchScore: 91,
-            affinityLabel: "Liked"
-        ),
-        Track(
-            id: "demo-lib-4",
-            title: "Tourner la page",
-            artist: "Zaho",
-            album: "Dima",
-            durationSec: 225,
-            source: .library,
-            inLibrary: true,
-            isPreview: false,
-            isStarred: false,
-            reason: "Late night staple from Zaho",
-            navidromeId: "demo-lib-4",
-            year: 2008,
-            genre: "R&B",
-            playCount: 6,
-            matchScore: 93,
-            affinityLabel: "Replayed 6x"
-        ),
+    /// The same demo, seen as a plain Navidrome server.
+    public static let directAccount = UserAccount(
+        serverURL: "https://\(host)",
+        username: "demo-direct",
+        password: "demo",
+        isDemo: true
+    )
+
+    public static let capabilities = ServerCapabilities(
+        fullDiscoveryStreaming: true,
+        saveToLibraryEnabled: true,
+        libraryDeleteEnabled: true,
+        features: ServerFeature.allCases.map(\.rawValue)
+    )
+
+    static func cover(_ id: String) -> String { "/api/v1/artwork/\(id)?size=600" }
+
+    static func artistPicture(_ name: String) -> String {
+        cover("artist-" + name.lowercased().filter { $0.isLetter })
+    }
+
+    // MARK: - Library
+
+    private struct AlbumSpec {
+        let id: String
+        let title: String
+        let artist: String
+        let year: Int
+        let genre: String
+        let songs: [String]
+    }
+
+    private static let albumSpecs: [AlbumSpec] = {
+        var specs = [
+            AlbumSpec(id: "alb-1", title: "Harbor Lights", artist: "Marlow Vey", year: 2024, genre: "Pop",
+                      songs: ["Paper Lanterns", "Tide Charts", "Window Seat", "Keel and Compass", "Last Ferry Home"]),
+            AlbumSpec(id: "alb-2", title: "Block Season", artist: "Kito Amari", year: 2019, genre: "Hip-Hop",
+                      songs: ["Concrete Gardens", "Corner Store Kings", "Elevator Out", "Night Shift"]),
+            AlbumSpec(id: "alb-3", title: "Fieldnotes", artist: "Northfold", year: 2021, genre: "Indie",
+                      songs: ["Northern Postcard", "Birchwood", "Snowline", "Cartography"]),
+            AlbumSpec(id: "alb-4", title: "Afterglow", artist: "Marlow Vey", year: 2018, genre: "R&B",
+                      songs: ["Slow Tide", "Amber Hallway", "Half Light", "Stay Awhile"]),
+            AlbumSpec(id: "alb-5", title: "Salt and Static", artist: "Sable & Rook", year: 2023, genre: "Electronic",
+                      songs: ["Signal Bloom", "Undertow", "Glass Relay", "Carrier Wave", "Daybreak Circuit"]),
+            AlbumSpec(id: "alb-6", title: "Orchard Hours", artist: "Juniper Vale", year: 2022, genre: "Acoustic",
+                      songs: ["Windfall", "Ladder and Basket", "Porch Light", "Cider"]),
+            AlbumSpec(id: "alb-7", title: "Velvet Rooms", artist: "Odessa Bloom", year: 2020, genre: "Soul",
+                      songs: ["Honey in the Wire", "Second Floor", "Rose Lamp", "Slow Dance Alone"]),
+            AlbumSpec(id: "alb-8", title: "Iron Sparrow", artist: "Rivet Lane", year: 2017, genre: "Rock",
+                      songs: ["Overpass", "Rust and Chrome", "Loud Weather", "Freight"]),
+            AlbumSpec(id: "alb-9", title: "Low Lamps", artist: "Ines Calder", year: 2024, genre: "R&B",
+                      songs: ["Quiet Kitchen", "Borrowed Coat", "Blue Hour Call", "Linen"]),
+            AlbumSpec(id: "alb-10", title: "Night Ferry", artist: "Ines Calder", year: 2021, genre: "R&B",
+                      songs: ["Crossing", "Deck Chairs", "Lighthouse Math"]),
+        ]
+        // Enough albums to show that lists keep loading past the first page.
+        let adjectives = ["Amber", "Brisk", "Copper", "Dusky", "Ember", "Frost", "Gilded", "Hollow", "Indigo", "Jade"]
+        let nouns = ["Avenue", "Balcony", "Compass", "Drift", "Engine", "Foxglove"]
+        let artists = ["Northfold", "Sable & Rook", "Juniper Vale", "Odessa Bloom", "Rivet Lane"]
+        let genres = ["Indie", "Electronic", "Acoustic", "Soul", "Rock"]
+        for (first, adjective) in adjectives.enumerated() {
+            for (second, noun) in nouns.enumerated() {
+                let number = 11 + first * nouns.count + second
+                let artist = (first + second) % artists.count
+                specs.append(AlbumSpec(
+                    id: "alb-\(number)", title: "\(adjective) \(noun)", artist: artists[artist],
+                    year: 2008 + (number % 16), genre: genres[artist],
+                    songs: ["\(noun) at Dawn", "\(adjective) Reprise"]
+                ))
+            }
+        }
+        specs.append(AlbumSpec(
+            id: "alb-71", title: "Zephyr Hours", artist: "Juniper Vale", year: 2016, genre: "Acoustic",
+            songs: ["Kite Weather", "Open Gate"]
+        ))
+        return specs
+    }()
+
+    /// The four songs the demo is known by. Their ids never change.
+    private static let featured: [String: (id: String, plays: Int, starred: Bool, seconds: Int)] = [
+        "Paper Lanterns": ("demo-lib-1", 14, true, 204),
+        "Concrete Gardens": ("demo-lib-2", 9, true, 210),
+        "Northern Postcard": ("demo-lib-3", 5, true, 182),
+        "Slow Tide": ("demo-lib-4", 6, false, 225),
     ]
+
+    static let librarySongs: [Track] = albumSpecs.enumerated().flatMap { albumIndex, album in
+        album.songs.enumerated().map { index, title -> Track in
+            let known = featured[title]
+            let id = known?.id ?? "\(album.id)-\(index + 1)"
+            return Track(
+                id: id,
+                title: title,
+                artist: album.artist,
+                album: album.title,
+                durationSec: known?.seconds ?? 150 + (albumIndex * 17 + index * 29) % 120,
+                artworkURL: cover(album.id),
+                isStarred: known?.starred ?? (albumIndex < 9 && index == 1),
+                navidromeId: id,
+                year: album.year,
+                genre: album.genre,
+                albumId: album.id,
+                artistId: "art-" + album.artist.lowercased().filter { $0.isLetter },
+                playCount: known?.plays ?? max(0, 8 - albumIndex - index),
+                trackNumber: index + 1,
+                discNumber: 1,
+                addedAt: String(format: "2026-%02d-%02dT10:00:00Z", max(1, 12 - albumIndex / 6), 1 + index)
+            )
+        }
+    }
+
+    public static let albums: [AlbumCard] = albumSpecs.map {
+        AlbumCard(
+            id: $0.id, title: $0.title, artist: $0.artist, year: $0.year,
+            songCount: $0.songs.count, artworkURL: cover($0.id)
+        )
+    }
+
+    public static let libraryTracks: [Track] = ["demo-lib-1", "demo-lib-2", "demo-lib-3", "demo-lib-4"]
+        .compactMap { id in librarySongs.first { $0.id == id } }
+
+    // MARK: - Discovery
+
+    private static func discovery(
+        _ number: Int, _ title: String, _ artist: String, album: String, albumNumber: Int,
+        year: Int, genre: String, seconds: Int, reason: String, plays: Int? = nil
+    ) -> Track {
+        Track(
+            id: "ext:deezer:\(number)",
+            title: title,
+            artist: artist,
+            album: album,
+            durationSec: seconds,
+            artworkURL: cover("ext-\(albumNumber)"),
+            source: .discovery,
+            inLibrary: false,
+            reason: reason,
+            year: year,
+            genre: genre,
+            deezerId: "\(number)",
+            albumId: "ext:deezer-album:\(albumNumber)",
+            playCount: plays
+        )
+    }
 
     public static let discoveryTracks: [Track] = [
-        Track(
-            id: "ext:deezer:2001",
-            title: "Nuit Blanche",
-            artist: "Shay",
-            album: "Pourvu qu'il pleuve",
-            durationSec: 190,
-            source: .discovery,
-            inLibrary: false,
-            isPreview: false,
-            isStarred: false,
-            reason: "Finished 3x · Worth saving",
-            year: 2024,
-            genre: "Rap",
-            playCount: 3,
-            matchScore: 97,
-            affinityLabel: "Finished 3x"
-        ),
-        Track(
-            id: "ext:deezer:2002",
-            title: "Sans Réponse",
-            artist: "Tayc",
-            album: "Fleur Froide",
-            durationSec: 210,
-            source: .discovery,
-            inLibrary: false,
-            isPreview: false,
-            isStarred: false,
-            reason: "Matched to Zaho",
-            year: 2021,
-            genre: "R&B",
-            playCount: 2,
-            matchScore: 95,
-            affinityLabel: "95% match"
-        ),
-        Track(
-            id: "ext:deezer:2003",
-            title: "À fleur de toi",
-            artist: "Vitaa",
-            album: "À fleur de toi",
-            durationSec: 235,
-            source: .discovery,
-            inLibrary: false,
-            isPreview: false,
-            isStarred: false,
-            reason: "Similar to Zaho",
-            year: 2007,
-            genre: "R&B",
-            matchScore: 92,
-            affinityLabel: "92% match"
-        ),
-        Track(
-            id: "ext:deezer:2004",
-            title: "Ça fait mal",
-            artist: "Orelsan & L2B",
-            album: "Sorties Rap",
-            durationSec: 198,
-            source: .discovery,
-            inLibrary: false,
-            isPreview: false,
-            isStarred: false,
-            reason: "New Release Mix",
-            year: 2026,
-            genre: "Rap",
-            matchScore: 90,
-            affinityLabel: "90% match"
-        ),
+        discovery(2001, "Glass Satellites", "Calla Moreau", album: "Orbit Songs", albumNumber: 9001,
+                  year: 2025, genre: "Electronic", seconds: 190, reason: "Finished 3 times", plays: 3),
+        discovery(2002, "Borrowed Summer", "Dune Radio", album: "Heat Haze", albumNumber: 9002,
+                  year: 2025, genre: "Indie", seconds: 210, reason: "Finished 2 times", plays: 2),
+        discovery(2003, "Second Sunrise", "Echo Marsh", album: "Marsh Light", albumNumber: 9003,
+                  year: 2024, genre: "Soul", seconds: 235, reason: "Because you play Ines Calder"),
+        discovery(2004, "Midnight Transit", "Pilot Season", album: "Transit", albumNumber: 9004,
+                  year: 2026, genre: "Hip-Hop", seconds: 198, reason: "New from an artist near Kito Amari"),
     ]
 
-    public static let listeningPulse = ListeningPulse(
-        headline: "Evening R&B & Rap pulse",
-        subheadline: "24 plays · 89 min · Led by Zaho",
-        timeBucket: "evening",
-        timeLabel: "Evening",
-        totalPlays7d: 24,
-        minutesListened7d: 89,
-        completionRate: 0.92,
-        topArtists: [
-            ArtistCard(id: "p-1", name: "Zaho", reason: "11 plays this week", inLibrary: true, seedArtist: "Zaho"),
-            ArtistCard(id: "p-2", name: "Niska", reason: "7 plays this week", inLibrary: true, seedArtist: "Niska"),
-            ArtistCard(id: "p-3", name: "Shay", reason: "3 plays this week", inLibrary: false, seedArtist: "Shay"),
-        ],
-        topGenres: ["R&B", "Rap", "Pop"],
-        topTracks: Array(libraryTracks.prefix(3)),
-        vibeBreakdown: ["Evening": 12, "Late Night": 8, "Afternoon": 4]
-    )
-
-    public static let searchHome = SearchHome(
-        recentSearches: [
-            SmartSearchItem(id: "rec-1", kind: "recent", title: "Zaho", subtitle: "Artist · Zaho", query: "Zaho", iconName: "clock"),
-            SmartSearchItem(id: "rec-2", kind: "recent", title: "Nuit Blanche", subtitle: "Recent search", query: "Nuit Blanche", iconName: "clock"),
-        ],
-        forYouArtists: artists,
-        suggestedQueries: [
-            SmartSearchItem(id: "sq-1", kind: "track", title: "Iceberg", subtitle: "More like Zaho", query: "Zaho Iceberg", iconName: "sparkles", badge: "RECENT", track: libraryTracks[0], artistName: "Zaho"),
-            SmartSearchItem(id: "sq-2", kind: "artist", title: "Shay", subtitle: "Similar to Zaho", query: "Shay", iconName: "music", badge: "DISCOVER", artistName: "Shay"),
-            SmartSearchItem(id: "sq-3", kind: "genre", title: "R&B rotation", subtitle: "From your listening taste", query: "R&B", iconName: "headphones", badge: "YOUR GENRE"),
-            SmartSearchItem(id: "sq-4", kind: "artist", title: "Niska", subtitle: "7 plays this week", query: "Niska", iconName: "flame", badge: "TOP ARTIST", artistName: "Niska"),
-        ],
-        vibeTiles: [
-            SmartSearchItem(id: "vt-1", kind: "vibe", title: "Evening", subtitle: "Sounds for evening", query: "Evening", iconName: "clock", accentHex: "#FF5E3A"),
-            SmartSearchItem(id: "vt-2", kind: "vibe", title: "Discover", subtitle: "Fresh artists outside your library", query: "Zaho", iconName: "compass", accentHex: "#EC4899"),
-            SmartSearchItem(id: "vt-3", kind: "vibe", title: "Energize", subtitle: "High-tempo & workout cuts", query: "Energize", iconName: "bolt", accentHex: "#FF5E3A"),
-            SmartSearchItem(id: "vt-4", kind: "vibe", title: "Chill", subtitle: "Laid-back R&B, acoustic & soft", query: "Chill", iconName: "headphones", accentHex: "#3B82F6"),
-            SmartSearchItem(id: "vt-5", kind: "vibe", title: "Focus", subtitle: "Instrumental & deep work flow", query: "Focus", iconName: "sparkles", accentHex: "#14B8A6"),
-            SmartSearchItem(id: "vt-6", kind: "genre", title: "R&B", subtitle: "Top genre in your library", query: "R&B", iconName: "flame", accentHex: "#7C5CFF"),
-        ]
-    )
-
-    public static let albums: [AlbumCard] = [
-        AlbumCard(id: "alb-1", title: "Résilience", artist: "Zaho", year: 2023, songCount: 21),
-        AlbumCard(id: "alb-2", title: "Mr Sal", artist: "Niska", year: 2019, songCount: 18),
-        AlbumCard(id: "alb-3", title: "VERSATILE", artist: "Zaho", year: 2017, songCount: 13),
-        AlbumCard(id: "alb-4", title: "Hypnotic LoFi", artist: "Various Artists", year: 2025, songCount: 10),
+    static let moreDiscoverySongs: [Track] = [
+        discovery(2011, "Low Orbit", "Calla Moreau", album: "Orbit Songs", albumNumber: 9001,
+                  year: 2025, genre: "Electronic", seconds: 176, reason: "From Orbit Songs"),
+        discovery(2012, "Signal Garden", "Calla Moreau", album: "Orbit Songs", albumNumber: 9001,
+                  year: 2025, genre: "Electronic", seconds: 201, reason: "From Orbit Songs"),
+        discovery(2013, "Heat Lines", "Dune Radio", album: "Heat Haze", albumNumber: 9002,
+                  year: 2025, genre: "Indie", seconds: 188, reason: "From Heat Haze"),
+        discovery(2014, "Reed Song", "Echo Marsh", album: "Marsh Light", albumNumber: 9003,
+                  year: 2024, genre: "Soul", seconds: 214, reason: "From Marsh Light"),
+        discovery(2015, "Platform Nine Blues", "Pilot Season", album: "Transit", albumNumber: 9004,
+                  year: 2026, genre: "Hip-Hop", seconds: 167, reason: "From Transit"),
+        discovery(2016, "Porch Radio", "Harlow Pines", album: "Evening Stations", albumNumber: 9005,
+                  year: 2026, genre: "Acoustic", seconds: 193, reason: "Because you play Juniper Vale"),
     ]
 
-    public static let playlists: [PlaylistSummary] = [
-        PlaylistSummary(id: "pl-1", name: "Liked Music", songCount: 472, durationSec: 94200),
-        PlaylistSummary(id: "pl-2", name: "On Repeat", songCount: 25, durationSec: 5100),
-        PlaylistSummary(id: "pl-3", name: "Rediscover Favorites", songCount: 25, durationSec: 4950),
-        PlaylistSummary(id: "pl-4", name: "New in Navidrome", songCount: 17, durationSec: 3200),
-    ]
+    public static var allDiscoverySongs: [Track] { discoveryTracks + moreDiscoverySongs }
+
+    static var allSongs: [Track] { librarySongs + allDiscoverySongs }
+
+    // MARK: - Artists, playlists, releases
 
     public static let artists: [ArtistCard] = [
-        ArtistCard(id: "art-1", name: "Shay", reason: "Similar to Zaho", inLibrary: false, seedArtist: "Zaho"),
-        ArtistCard(id: "art-2", name: "Tayc", reason: "Similar to Zaho", inLibrary: false, seedArtist: "Zaho"),
-        ArtistCard(id: "art-3", name: "SDM", reason: "Similar to Niska", inLibrary: false, seedArtist: "Niska"),
-        ArtistCard(id: "art-4", name: "Vitaa", reason: "Similar to Zaho", inLibrary: false, seedArtist: "Zaho"),
+        ("Calla Moreau", "Because you play Sable & Rook"),
+        ("Dune Radio", "Because you play Northfold"),
+        ("Echo Marsh", "Because you play Ines Calder"),
+        ("Pilot Season", "Because you play Kito Amari"),
+        ("Harlow Pines", "Because you play Juniper Vale"),
+    ].enumerated().map { index, entry in
+        ArtistCard(
+            id: "disc-art-\(index + 1)", name: entry.0, reason: entry.1,
+            artworkURL: artistPicture(entry.0), inLibrary: false, seedArtist: entry.0
+        )
+    }
+
+    static let libraryArtists: [ArtistCard] = {
+        var counts: [String: Int] = [:]
+        for album in albumSpecs { counts[album.artist, default: 0] += 1 }
+        return counts.keys.sorted().map { name in
+            let count = counts[name] ?? 0
+            return ArtistCard(
+                id: "art-" + name.lowercased().filter { $0.isLetter },
+                name: name,
+                reason: "\(count) album\(count == 1 ? "" : "s") in library",
+                artworkURL: artistPicture(name),
+                inLibrary: true,
+                seedArtist: name
+            )
+        }
+    }()
+
+    struct DemoPlaylist: Sendable {
+        var id: String
+        var name: String
+        var songIds: [String]
+    }
+
+    static let demoPlaylists: [DemoPlaylist] = [
+        DemoPlaylist(id: "pl-1", name: "Morning Drive",
+                     songIds: ["demo-lib-1", "demo-lib-3", "alb-5-1", "alb-9-1", "alb-6-1", "alb-8-1"]),
+        DemoPlaylist(id: "pl-2", name: "Late Kitchen",
+                     songIds: ["alb-9-1", "alb-9-3", "demo-lib-4", "alb-7-1", "alb-10-1"]),
+        DemoPlaylist(id: "pl-3", name: "Gym", songIds: ["demo-lib-2", "alb-8-1", "alb-8-3", "alb-2-2"]),
     ]
 
-    public static let homeFeed = homeFeed(for: "All")
+    public static let playlists: [PlaylistSummary] = demoPlaylists.map { list in
+        let songs = list.songIds.compactMap { id in librarySongs.first { $0.id == id } }
+        return PlaylistSummary(
+            id: list.id, name: list.name, songCount: songs.count,
+            durationSec: songs.reduce(0) { $0 + $1.durationSec }, artworkURL: songs.first?.artworkURL
+        )
+    }
+
+    private static func day(daysAgo: Int) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: Date().addingTimeInterval(-Double(daysAgo) * 86_400))
+    }
+
+    static var releases: [Release] {
+        [
+            Release(id: "ext:deezer-album:9004", title: "Transit", artist: "Pilot Season", kind: .album,
+                    releaseDate: day(daysAgo: 4), artworkURL: cover("ext-9004"), trackCount: 2),
+            Release(id: "ext:deezer-album:9005", title: "Evening Stations", artist: "Harlow Pines", kind: .ep,
+                    releaseDate: day(daysAgo: 11), artworkURL: cover("ext-9005"), trackCount: 1),
+            Release(id: "alb-9", title: "Low Lamps", artist: "Ines Calder", kind: .album,
+                    releaseDate: day(daysAgo: 23), artworkURL: cover("alb-9"), trackCount: 4, inLibrary: true),
+            Release(id: "ext:deezer-album:9001", title: "Orbit Songs", artist: "Calla Moreau", kind: .album,
+                    releaseDate: day(daysAgo: 38), artworkURL: cover("ext-9001"), trackCount: 3),
+            Release(id: "ext:deezer-album:9002", title: "Heat Haze", artist: "Dune Radio", kind: .single,
+                    releaseDate: day(daysAgo: 61), artworkURL: cover("ext-9002"), trackCount: 2),
+        ]
+    }
+
+    // MARK: - Home and search
+
+    public static var listeningPulse: ListeningPulse {
+        ListeningPulse(
+            headline: "Your week in music",
+            subheadline: "41 plays and 148 minutes, mostly Marlow Vey",
+            timeBucket: "evening",
+            timeLabel: "Evening",
+            totalPlays7d: 41,
+            minutesListened7d: 148,
+            completionRate: 0.86,
+            topArtists: Array(libraryArtists.prefix(3)),
+            topGenres: ["Pop", "R&B", "Electronic"],
+            topTracks: Array(libraryTracks.prefix(3)),
+            vibeBreakdown: ["Evening": 21, "Night": 12, "Afternoon": 8]
+        )
+    }
+
+    public static var searchHome: SearchHome {
+        SearchHome(
+            recentSearches: [
+                SmartSearchItem(id: "rec-1", kind: "recent", title: "Marlow Vey", subtitle: "Artist",
+                                query: "Marlow Vey", iconName: "clock"),
+                SmartSearchItem(id: "rec-2", kind: "recent", title: "Glass Satellites", subtitle: "Song",
+                                query: "Glass Satellites", iconName: "clock"),
+            ],
+            forYouArtists: artists,
+            suggestedQueries: [
+                SmartSearchItem(id: "sq-1", kind: "artist", title: "Calla Moreau", subtitle: "New to you",
+                                query: "Calla Moreau", artistName: "Calla Moreau"),
+                SmartSearchItem(id: "sq-2", kind: "artist", title: "Northfold", subtitle: "Played this week",
+                                query: "Northfold", artistName: "Northfold"),
+                SmartSearchItem(id: "sq-3", kind: "track", title: "Paper Lanterns", subtitle: "Marlow Vey",
+                                query: "Paper Lanterns", track: libraryTracks[0], artistName: "Marlow Vey"),
+            ],
+            vibeTiles: [
+                SmartSearchItem(id: "vt-1", kind: "vibe", title: "Chill", subtitle: "Calm songs", query: "Chill"),
+                SmartSearchItem(id: "vt-2", kind: "vibe", title: "Energize", subtitle: "Upbeat songs", query: "Energize"),
+                SmartSearchItem(id: "vt-3", kind: "vibe", title: "Discover", subtitle: "New to you", query: "Discover"),
+                SmartSearchItem(id: "vt-4", kind: "genre", title: "R&B", subtitle: "Genre", query: "R&B"),
+                SmartSearchItem(id: "vt-5", kind: "genre", title: "Electronic", subtitle: "Genre", query: "Electronic"),
+                SmartSearchItem(id: "vt-6", kind: "genre", title: "Rock", subtitle: "Genre", query: "Rock"),
+            ]
+        )
+    }
+
+    private static func mix(
+        _ id: String, _ title: String, _ subtitle: String, reason: String, covers: [String], count: Int = 25,
+        kind: String = "editorial"
+    ) -> MixCard {
+        MixCard(
+            id: id, title: title, subtitle: subtitle, accentHex: "#7C3AED", trackCount: count,
+            artworkURLs: covers.map(cover), kind: kind, reason: reason
+        )
+    }
+
+    static var mixes: [MixCard] {
+        [
+            mix("supermix", "My Supermix", "Your favorites with some new songs",
+                reason: "Built from Marlow Vey and Northfold", covers: ["alb-1", "alb-3", "ext-9001", "alb-5"]),
+            mix("discover-mix", "Discover Mix", "New artists picked for you",
+                reason: "Artists near the ones you play", covers: ["ext-9001", "ext-9002", "ext-9003", "ext-9004"]),
+            mix("replay-mix", "Replay Mix", "The songs you keep coming back to",
+                reason: "Your most played this month", covers: ["alb-2", "alb-1", "alb-4", "alb-9"]),
+            mix("new-releases", "New Release Mix", "Recent songs from artists you know",
+                reason: "Released in the last two months", covers: ["ext-9004", "ext-9005", "alb-9", "ext-9001"]),
+            mix("forgotten-favorites", "Forgotten Favorites", "Liked songs you have not played lately",
+                reason: "Liked, then left alone", covers: ["alb-6", "alb-7", "alb-8", "alb-10"]),
+            mix("artist-mix-0", "Ines Calder Mix", "Ines Calder and similar artists",
+                reason: "You play Ines Calder often", covers: ["alb-9", "alb-10", "ext-9003", "alb-7"], kind: "artist"),
+        ]
+    }
+
+    public static var homeFeed: HomeFeed { homeFeed(for: "All") }
 
     public static func homeFeed(for mood: String) -> HomeFeed {
-        let baseMoods = ["All", "Chill", "Energize", "Discover"]
-        if mood == "Discover" {
-            let dial = discoveryTracks.enumerated().map { idx, t in
-                SpeedDialItem(id: "sd-disc-\(idx)", kind: "track", title: t.title, subtitle: t.artist, targetId: t.id, tracks: [t])
-            }
-            let mixes = [
-                MixCard(id: "discover-mix", title: "Discover Mix", subtitle: "New artists & tracks tailored to your taste", accentHex: "#7C5CFF", trackCount: 25, mood: mood, badge: "NEW MUSIC"),
-                MixCard(id: "new-releases", title: "New Release Mix", subtitle: "Recent drops from artists in your orbit", accentHex: "#EC4899", trackCount: 20, mood: mood, badge: "FRESH DROPS"),
-                MixCard(id: "supermix", title: "My Supermix", subtitle: "Discovery-heavy blend picked for your taste", accentHex: "#FF3B5C", trackCount: 25, mood: mood, badge: "PERSONALIZED"),
-            ]
-            return HomeFeed(
-                mood: "Discover",
-                moods: baseMoods,
-                speedDial: dial,
-                quickPicks: discoveryTracks + Array(discoveryTracks.reversed()),
-                madeForYou: mixes,
-                listenAgain: albums,
-                recommendedArtists: artists,
-                newInLibrary: Array(albums.reversed())
-            )
+        let library = librarySongs
+        let discovery = discoveryTracks
+        func dial(_ song: Track) -> SpeedDialItem {
+            SpeedDialItem(id: "sd-\(song.id)", kind: "track", title: song.title, subtitle: song.artist,
+                          artworkURL: song.artworkURL, targetId: song.id, tracks: [song])
         }
-
-        if mood != "All" {
-            let isChill = mood == "Chill" || mood == "Late Night" || mood == "Focus"
-            let filteredLib = isChill ? [libraryTracks[0], libraryTracks[2], libraryTracks[3]] : [libraryTracks[1], libraryTracks[0]]
-            let filteredDisc = isChill ? [discoveryTracks[1], discoveryTracks[2]] : [discoveryTracks[0], discoveryTracks[3]]
-            let dial = (filteredLib + filteredDisc).enumerated().map { idx, t in
-                SpeedDialItem(id: "sd-\(mood)-\(idx)", kind: "track", title: t.title, subtitle: t.artist, targetId: t.id, tracks: [t])
-            }
-            let mixes = [
-                MixCard(id: "supermix", title: "\(mood) Mix", subtitle: "Your \(mood.lowercased()) rotation with fresh finds", accentHex: "#FF3B5C", trackCount: 25, mood: mood, badge: "PERSONALIZED"),
-                MixCard(id: "discover-mix", title: "\(mood) Discovery", subtitle: "Fresh \(mood.lowercased()) artists & tracks", accentHex: "#7C5CFF", trackCount: 20, mood: mood, badge: "NEW MUSIC"),
-                MixCard(id: "replay-mix", title: "\(mood) Replay", subtitle: "Your \(mood.lowercased()) favorites on repeat", accentHex: "#F59E0B", trackCount: 20, mood: mood, badge: "ON REPEAT"),
-            ]
-            return HomeFeed(
-                mood: mood,
-                moods: baseMoods,
-                speedDial: dial,
-                quickPicks: filteredLib + filteredDisc,
-                madeForYou: mixes,
-                listenAgain: albums,
-                recommendedArtists: artists,
-                newInLibrary: Array(albums.reversed())
-            )
+        func dial(_ album: AlbumCard) -> SpeedDialItem {
+            SpeedDialItem(id: "sd-\(album.id)", kind: "album", title: album.title, subtitle: album.artist,
+                          artworkURL: album.artworkURL, targetId: album.id)
         }
+        var shortcuts = libraryTracks.map { dial($0) }
+        shortcuts += [albums[0], albums[4], albums[8]].map { dial($0) }
+        shortcuts += playlists.map { playlist in
+            SpeedDialItem(id: "sd-\(playlist.id)", kind: "playlist", title: playlist.name,
+                          subtitle: "\(playlist.songCount) songs", artworkURL: playlist.artworkURL,
+                          targetId: playlist.id)
+        }
+        shortcuts += [albums[5], albums[6], albums[7], albums[1]].map { dial($0) }
 
+        let picks: [Track]
+        switch mood {
+        case "Chill":
+            picks = Array(library.filter { ["R&B", "Acoustic", "Soul"].contains($0.genre ?? "") }.prefix(14))
+                + Array(discovery.suffix(2))
+        case "Energize":
+            picks = Array(library.filter { ["Hip-Hop", "Rock", "Electronic"].contains($0.genre ?? "") }.prefix(14))
+                + Array(discovery.prefix(2))
+        case "Discover":
+            picks = allDiscoverySongs + Array(library.prefix(4))
+        default:
+            picks = libraryTracks + discovery + Array(library.dropFirst(5).prefix(8))
+        }
         return HomeFeed(
-            mood: "All",
-            moods: baseMoods,
-            speedDial: [
-                SpeedDialItem(id: "sd-1", kind: "track", title: "Iceberg", subtitle: "Zaho", targetId: "demo-lib-1", tracks: [libraryTracks[0]], badge: "RECENT", reason: "Just played"),
-                SpeedDialItem(id: "sd-2", kind: "track", title: "Bâtiment", subtitle: "Niska", targetId: "demo-lib-2", tracks: [libraryTracks[1]], badge: "RECENT", reason: "Back in rotation"),
-                SpeedDialItem(id: "sd-3", kind: "album", title: "Résilience", subtitle: "Zaho", targetId: "alb-1", tracks: [libraryTracks[0]], badge: "RECENT", reason: "Recently played"),
-                SpeedDialItem(id: "sd-4", kind: "playlist", title: "On Repeat", subtitle: "25 tracks", targetId: "pl-2", tracks: libraryTracks, badge: "ON REPEAT", reason: "Your staple rotation"),
-                SpeedDialItem(id: "sd-5", kind: "album", title: "Mr Sal", subtitle: "Niska", targetId: "alb-2", tracks: [libraryTracks[1]], badge: "ON REPEAT", reason: "Frequent album"),
-                SpeedDialItem(id: "sd-6", kind: "playlist", title: "Liked Music", subtitle: "472 tracks", targetId: "pl-1", tracks: libraryTracks, badge: "ON REPEAT", reason: "Saved favorites"),
-                SpeedDialItem(id: "sd-7", kind: "track", title: "Tourner la page", subtitle: "Zaho", targetId: "demo-lib-4", tracks: [libraryTracks[3]], badge: "EVENING", reason: "Fits your evening listening"),
-                SpeedDialItem(id: "sd-8", kind: "album", title: "VERSATILE", subtitle: "Zaho", targetId: "alb-3", tracks: [libraryTracks[0]], badge: "FOR YOU", reason: "Tailored pick"),
-                SpeedDialItem(id: "sd-9", kind: "album", title: "Hypnotic LoFi", subtitle: "Various Artists", targetId: "alb-4", tracks: [libraryTracks[2]], badge: "FRESH", reason: "Recently added"),
-                SpeedDialItem(id: "sd-10", kind: "track", title: "Fairytale", subtitle: "Alexander Rybak", targetId: "demo-lib-3", tracks: [libraryTracks[2]], badge: "REDISCOVER", reason: "Liked favorite"),
-                SpeedDialItem(id: "sd-11", kind: "playlist", title: "Rediscover Favorites", subtitle: "25 tracks", targetId: "pl-3", tracks: libraryTracks, badge: "PLAYLIST", reason: "Your playlist"),
-                SpeedDialItem(id: "sd-12", kind: "playlist", title: "New in Navidrome", subtitle: "17 tracks", targetId: "pl-4", tracks: libraryTracks, badge: "PLAYLIST", reason: "Your playlist"),
-            ],
-            quickPicks: libraryTracks + discoveryTracks + libraryTracks + discoveryTracks,
-            madeForYou: [
-                MixCard(id: "supermix", title: "My Supermix", subtitle: "Your heavy rotation blended with fresh finds", accentHex: "#FF3B5C", trackCount: 25, badge: "PERSONALIZED", kind: "editorial", reason: "Blends Zaho & Niska", featuredArtists: ["Zaho", "Niska", "Shay"], updatedLabel: "Updated live"),
-                MixCard(id: "discover-mix", title: "Discover Mix", subtitle: "New artists & tracks tailored to your taste", accentHex: "#7C5CFF", trackCount: 25, badge: "NEW MUSIC", kind: "editorial", reason: "Built around Shay & similar", featuredArtists: ["Shay", "Tayc", "Vitaa"], updatedLabel: "Updated live"),
-                MixCard(id: "replay-mix", title: "Replay Mix", subtitle: "The songs and albums you keep coming back to", accentHex: "#F59E0B", trackCount: 25, badge: "ON REPEAT", kind: "editorial", reason: "Driven by your completions", featuredArtists: ["Zaho", "Niska"], updatedLabel: "Updated live"),
-                MixCard(id: "new-releases", title: "New Release Mix", subtitle: "Recent drops from artists in your orbit", accentHex: "#EC4899", trackCount: 20, badge: "FRESH DROPS", kind: "editorial", reason: "Fresh drops near your top artists", featuredArtists: ["Orelsan & L2B", "Zaho"], updatedLabel: "Updated live"),
-                MixCard(id: "forgotten-favorites", title: "Forgotten Favorites", subtitle: "Starred tracks ready for a comeback", accentHex: "#14B8A6", trackCount: 25, badge: "REDISCOVER", kind: "editorial", reason: "Starred gems due for another spin", featuredArtists: ["Alexander Rybak", "Zaho"], updatedLabel: "Updated live"),
-                MixCard(id: "time-mix", title: "Evening Unwind", subtitle: "Warm rotation for winding down", accentHex: "#FF5E3A", trackCount: 20, badge: "EVENING", kind: "time", reason: "Tuned for evening", featuredArtists: ["Zaho", "Tayc"], updatedLabel: "Time-aware"),
-                MixCard(id: "artist-mix-0", title: "Zaho Mix", subtitle: "Zaho, Tayc, Vitaa and similar artists", accentHex: "#FF3B5C", trackCount: 20, badge: "ARTIST MIX", kind: "artist", reason: "Inspired by Zaho", featuredArtists: ["Zaho", "Tayc", "Vitaa"], updatedLabel: "Adaptive"),
-            ],
-            listenAgain: albums,
+            mood: mood,
+            moods: ["All", "Chill", "Energize", "Discover"],
+            speedDial: mood == "All" ? shortcuts : picks.prefix(9).map { dial($0) },
+            quickPicks: picks,
+            madeForYou: mood == "Discover"
+                ? mixes.filter { ["discover-mix", "new-releases", "artist-mix-0"].contains($0.id) }
+                : mixes,
+            listenAgain: Array(albums.prefix(8)),
             recommendedArtists: artists,
-            newInLibrary: Array(albums.reversed()),
-            worthSaving: Array(discoveryTracks.prefix(3)),
+            newInLibrary: [albums[8], albums[0], albums[4], albums[5], albums[9]],
+            worthSaving: Array(discovery.prefix(3)),
             listeningPulse: listeningPulse,
-            generatedAt: 1_765_610_000,
-            timeBucket: "evening"
+            generatedAt: Int(Date().timeIntervalSince1970),
+            timeBucket: "evening",
+            newReleases: releases
         )
     }
 
     public static let sampleLyrics = LyricsResult(
-        title: "Iceberg",
-        artist: "Zaho",
+        title: "Paper Lanterns",
+        artist: "Marlow Vey",
         synced: true,
-        source: "lrclib",
+        source: "demo",
         lines: [
-            LyricsLine(timeMs: 0, text: "Sous la surface, tout est calme"),
-            LyricsLine(timeMs: 4200, text: "Mais l'iceberg cache ses failles"),
-            LyricsLine(timeMs: 9100, text: "On avance dans la nuit froide"),
-            LyricsLine(timeMs: 14500, text: "Sans jamais tourner la page"),
-        ]
+            (0, "We hung the lanterns by the water"),
+            (12_000, "Paper moons above the pier"),
+            (24_000, "You counted boats out in the harbor"),
+            (37_000, "I counted reasons to stay here"),
+            (52_000, "And the night went slow and yellow"),
+            (66_000, "Every window kept its glow"),
+            (81_000, "If the tide forgets to turn now"),
+            (96_000, "Nobody would have to know"),
+            (112_000, "Paper lanterns, paper lanterns"),
+            (128_000, "Burning quiet, burning low"),
+            (146_000, "Paper lanterns on the water"),
+            (166_000, "Let them drift before they go"),
+        ].map { LyricsLine(timeMs: $0.0, text: $0.1) }
     )
 }

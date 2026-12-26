@@ -2,14 +2,27 @@
 
 ## Overview
 
-Cadence is a clean-room MIT-licensed music streaming client for **iOS / Apple CarPlay** (`ios/`) and **Windows Desktop** (`desktop/`), paired with an optional self-hosted **Discovery Companion** backend (`server/`) for Navidrome / OpenSubsonic servers. Clients work both standalone against Navidrome (Direct Navidrome Mode) and with the Discovery Companion.
+Cadence is an MIT-licensed music player for **iPhone and CarPlay** (`ios/`) and **Windows** (`desktop/`) with an optional self-hosted **Cadence server** (`server/`) in front of Navidrome. Both apps also work straight against Navidrome or another OpenSubsonic server.
+
+Read `DESIGN.md` before changing a screen (colors, sizes, names of things, order of menus) and `docs/API.md` before changing what the server and the apps say to each other.
 
 ## Stack
 
-- **Discovery Companion (`server/`):** Python 3.12+, FastAPI, Uvicorn, `httpx`, `aiosqlite`, `mutagen`, `pydantic-settings`, managed with `uv` (`ruff` + `pytest`).
-- **Windows Desktop (`desktop/`):** Tauri 2, React 19, TypeScript 5.9, Vite 7, Vitest 4, and Rust (`desktop/src-tauri/`) with equal-power crossfade, floating Mini-Player window, `cadence-cache` HTTP `206` protocol, Windows tray, and SMTC media keys.
-- **iOS Core (`ios/CadenceCore/`):** Swift 5.10 / Swift 6 strict-concurrency SwiftPM library with `OpenSubsonicClient`, `CadenceAPIClient`, `QueueEngine`, `OfflineCacheManager`, `KeychainStore`, `ContentCacheStore`, `PlaybackSessionStore`, and `AudioPlaybackController`.
-- **iOS App & CarPlay (`ios/Cadence/`):** Native SwiftUI (iOS 17.0+, `dev.jhinx.cadence`), `CarPlaySceneDelegate`, `XcodeGen` (`ios/project.yml`), and XCUITest screenshot qualification (`ios/CadenceUITests/`).
+- **Server (`server/`):** Python 3.12, FastAPI, `httpx`, `aiosqlite`, `mutagen`, `pydantic-settings`, managed with `uv` (`ruff`, `pytest`).
+  - `services.py` holds everything the server can do. The REST routes (`api/`), the MCP tools and the `cadence` command only call it.
+  - `tools.py` is the one list of agent tools. `mcp.py` and `cli.py` are generated from it, so a new tool appears in both.
+  - `engine/` decides what to play: `plays` (what counts as a play), `taste`, `candidates` (new music), `mixes`, `radio`, `releases`, `stats`, `home`.
+  - `db.py` migrates forward only, by appending to `MIGRATIONS`. Never change an entry that was released.
+- **Windows app (`desktop/`):** Tauri 2, React 19, TypeScript, Vite, Vitest and Rust (`src-tauri/`). Plain TypeScript stores in `src/state/` and `src/playback/` hold the state, React only shows it.
+- **iPhone core (`ios/CadenceCore/`):** Swift 6 package without screens. `CadenceServices` puts it together from `MusicService` (server or Navidrome), `AudioPlaybackController`, `QueueEngine`, `RadioCoordinator`, `DownloadManager`, `PlaybackStateSync` and `ListeningOutbox`. Apple frameworks stay in `Apple/`, so the tests also run on Windows and Linux.
+- **iPhone app and CarPlay (`ios/Cadence/`):** SwiftUI for iOS 17 and later (`dev.jhinx.cadence`), `XcodeGen` (`ios/project.yml`), and screenshot tests in demo mode (`ios/CadenceUITests/`).
+
+## Rules for the server API
+
+1. Apps in the field are older than the server. Add fields and routes, never rename or remove them, and announce new ones in `capabilities.features`.
+2. A new feature gets a REST route, a tool (MCP and command line) and a line in `docs/API.md`.
+3. Everything except `/health`, `capabilities` and the sign-in needs a session. On `/mcp` only `initialize`, `ping`, `tools/list` and `cadence_health` are open.
+4. Unknown is `null`, never a guess. Numbers shown to the listener come from what was played.
 
 ## Commands
 
@@ -56,8 +69,8 @@ Cadence is a clean-room MIT-licensed music streaming client for **iOS / Apple Ca
 ## App Store & Licensing Guardrails (Mandatory)
 
 1. **MIT Clean-Room Code Only:** Never copy or port GPL-3.0 code from `BLeeEZ/amperfy` or other GPL apps into this repository.
-2. **App Store Guideline 5.2 Safe Client (`ios/`):** Never include `yt-dlp`, YouTube scraping, torrenting, or unauthorized media downloaders inside `ios/`. The iOS app speaks strictly OpenSubsonic (`/rest/*`) and Cadence Companion REST (`/api/v1/*`) APIs.
+2. **App Store Guideline 5.2 Safe Client (`ios/`):** Never include `yt-dlp`, YouTube scraping, torrenting, or unauthorized media downloaders inside `ios/`. The iOS app speaks only OpenSubsonic (`/rest/*`) and the Cadence server's API (`/api/v1/*`).
 3. **App Store Guideline 2.2 Copy Hygiene (`ios/`):** Never include trigger words such as `Beta`, `pre-release`, `unfinished`, or `placeholder` in user-facing iOS UI strings, `Info.plist`, or App Store strings.
-4. **Direct Navidrome Compliance:** Ensure Direct Navidrome Mode (`discoveryEnabled == false`) works cleanly on both iOS, CarPlay, and Desktop with zero broken `/api/v1/*` requests.
-5. **Clean Public Server Default:** `server/` defaults to `CADENCE_PROVIDER=preview` (legal 30-second catalog previews from open music APIs + Navidrome/Maestro similarity). Homelab-specific `command` provider scripts remain outside this repo on the operator's server.
+4. **Direct Navidrome Compliance:** Without the Cadence server (`discoveryEnabled == false`) the iPhone app, CarPlay and the Windows app must work without a single `/api/v1/*` request.
+5. **Clean Public Server Default:** `server/` defaults to `CADENCE_PROVIDER=preview` (legal 30-second previews from an open music catalog). Homelab-specific `command` provider scripts remain outside this repo on the operator's server.
 6. **UI & Accessibility:** Follow `DESIGN.md` tokens, SwiftUI `@Observable` / `@MainActor` / `Sendable` hygiene, `#available(iOS 26, *)` Liquid Glass gating, `.scrollIndicators(.hidden)`, reduced-motion fallbacks, and VoiceOver labels.

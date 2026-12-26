@@ -1,197 +1,238 @@
-import SwiftUI
 import CadenceCore
+import SwiftUI
 
 struct SettingsView: View {
-    @Environment(AppState.self) private var appState
-    @Environment(\.dismiss) private var dismiss
-    @State private var cacheBytes: Int64 = 0
-    @State private var isRefreshing = false
+    private static let licenseURL = URL(string: "https://github.com/JhinxDev/cadence/blob/main/LICENSE")
+
+    @Environment(AppModel.self) private var app
+    @State private var coverBytes: Int64 = 0
+    @State private var isSigningOut = false
 
     var body: some View {
-        @Bindable var bindableState = appState
-        NavigationStack {
-            Form {
-                Section("Server Connection") {
-                    LabeledContent("Server", value: serverDisplayLabel)
-                    LabeledContent("User", value: appState.account?.username ?? "-")
-                    LabeledContent("Connection Mode", value: modeTitle)
-                    LabeledContent("App Version", value: appVersionDisplay)
-
-                    modeSummaryRow
-                }
-
+        Form {
+            account
+            availability
+            playback
+            quality
+            Section("Downloads") {
+                DownloadSettingsRows()
+            }
+            if app.services.has(.feedback) {
                 Section {
-                    if appState.canSaveToLibrary {
-                        Toggle("Auto-save liked discovery songs", isOn: $bindableState.autoSaveOnLike)
-                    } else if appState.isDiscoveryCompanionActive {
-                        LabeledContent("Save to Navidrome", value: "Catalog preview only")
-                    }
-
-                    Picker("Default Radio Mode", selection: $bindableState.preferredRadioMode) {
-                        ForEach(RadioMode.allCases, id: \.self) { mode in
-                            Text(mode.displayTitle).tag(mode)
+                    NavigationLink("Hidden songs and artists", value: Route.hidden)
+                        .accessibilityIdentifier("settings.hidden")
+                }
+            }
+            Section("Storage") {
+                LabeledContent("Cached covers") {
+                    Text(Format.bytes(coverBytes)).monospacedDigit()
+                }
+                Button("Clear cached covers") {
+                    app.artwork.clear()
+                    coverBytes = 0
+                    app.messages.show("Cached covers cleared")
+                }
+                .accessibilityIdentifier("settings.clearCovers")
+            }
+            Section {
+                Button("Sign out", role: .destructive) { isSigningOut = true }
+                    .accessibilityIdentifier("settings.signOut")
+                    .confirmationDialog("Sign out?", isPresented: $isSigningOut, titleVisibility: .visible) {
+                        Button("Sign out", role: .destructive) { app.signOut(removeDownloads: false) }
+                        Button("Sign out and remove downloads", role: .destructive) {
+                            app.signOut(removeDownloads: true)
                         }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Music stops and this iPhone forgets your login.")
                     }
-                } header: {
-                    Text(appState.isDiscoveryCompanionActive ? "Discovery & Radio" : "Library Radio")
-                } footer: {
-                    Text(radioSectionFooter)
-                }
+            }
+            about
+        }
+        .scrollContentBackground(.hidden)
+        .pageBackground()
+        .tint(Theme.accentInk)
+        .navigationTitle("Settings")
+        .task {
+            coverBytes = await Task.detached { ArtworkLoader.diskBytes() }.value
+        }
+    }
 
-                Section {
-                    Picker("Crossfade", selection: $bindableState.crossfadeDuration) {
-                        Text("Off").tag(0.0)
-                        Text("2 seconds").tag(2.0)
-                        Text("4 seconds").tag(4.0)
-                        Text("6 seconds").tag(6.0)
-                        Text("8 seconds").tag(8.0)
-                    }
-                } header: {
-                    Text("Playback")
-                } footer: {
-                    Text("Smoothly fades out the ending track as the next mix or queue track fades in.")
-                }
+    private var account: some View {
+        Section("Account") {
+            if let account = app.services.account {
+                LabeledContent("Server", value: account.serverURL)
+                LabeledContent("Username", value: account.username)
+                LabeledContent(
+                    "Connected to", value: account.bearerToken == nil ? "Music server" : "Cadence server"
+                )
+            }
+        }
+        .listRowBackground(Theme.surface)
+    }
 
-                Section {
-                    ForEach(AppState.allOptionalMoods, id: \.self) { mood in
-                        Toggle(
-                            mood,
-                            isOn: Binding(
-                                get: { appState.enabledMoods.contains(mood) },
-                                set: { _ in appState.toggleMood(mood) }
-                            )
+    private var availability: some View {
+        let services = app.services
+        let all: [(name: String, isAvailable: Bool)] = [
+            ("Your library, playlists and likes", true),
+            ("Lyrics", !services.isCompanion || services.capabilities.lyricsEnabled),
+            ("New music, mixes and radio", services.isCompanion),
+            ("Saving new songs", services.canSave),
+            ("Deleting songs", services.canDelete),
+            ("Stats", services.isCompanion),
+            ("Don't play again", services.has(.feedback)),
+            ("Continue from another device", services.has(.playbackState)),
+        ]
+        return Section("On this server") {
+            ForEach(all, id: \.name) { feature in
+                HStack {
+                    Text(feature.name)
+                        .foregroundStyle(feature.isAvailable ? Theme.ink : Theme.inkMuted)
+                    Spacer()
+                    Image(systemName: feature.isAvailable ? "checkmark" : "minus")
+                        .foregroundStyle(feature.isAvailable ? Theme.success : Theme.inkMuted)
+                        .accessibilityHidden(true)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(feature.name)
+                .accessibilityValue(feature.isAvailable ? "Available" : "Not available")
+            }
+        }
+        .listRowBackground(Theme.surface)
+    }
+
+    private var playback: some View {
+        let services = app.services
+        let settings = services.playbackSettings
+        @Bindable var model = app
+        return Section("Playback") {
+            VStack(alignment: .leading) {
+                LabeledContent("Crossfade") {
+                    Text(settings.crossfadeDuration == 0 ? "Off" : "\(Int(settings.crossfadeDuration)) s")
+                        .monospacedDigit()
+                }
+                Slider(value: Binding(
+                    get: { settings.crossfadeDuration },
+                    set: { services.playbackSettings.crossfadeDuration = $0 }
+                ), in: 0...12, step: 1)
+                .tint(Theme.accent)
+                .accessibilityLabel("Crossfade")
+                .accessibilityValue("\(Int(settings.crossfadeDuration)) seconds")
+                .accessibilityIdentifier("settings.crossfade")
+            }
+            Toggle("Even volume", isOn: Binding(
+                get: { settings.loudnessLevelling },
+                set: { services.playbackSettings.loudnessLevelling = $0 }
+            ))
+            .tint(Theme.accent)
+            Toggle("Keep playing when the queue ends", isOn: Binding(
+                get: { settings.autoplay },
+                set: { services.playbackSettings.autoplay = $0 }
+            ))
+            .tint(Theme.accent)
+            if services.isCompanion {
+                Picker("Radio and mixes", selection: $model.radioMode) {
+                    ForEach(RadioMode.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .accessibilityIdentifier("settings.radioMode")
+            }
+        }
+        .listRowBackground(Theme.surface)
+    }
+
+    private var quality: some View {
+        let services = app.services
+        let choices: [StreamQuality] = [.original] + [320, 192, 128, 96].map { StreamQuality.limited(kbps: $0) }
+        return Section("Sound quality") {
+            Picker("On Wi-Fi", selection: Binding(
+                get: { services.playbackSettings.wifiQuality },
+                set: { services.playbackSettings.wifiQuality = $0 }
+            )) {
+                ForEach(choices, id: \.self) { Text(Self.name($0)).tag($0) }
+            }
+            Picker("On mobile data", selection: Binding(
+                get: { services.playbackSettings.mobileQuality },
+                set: { services.playbackSettings.mobileQuality = $0 }
+            )) {
+                ForEach(choices, id: \.self) { Text(Self.name($0)).tag($0) }
+            }
+        }
+        .listRowBackground(Theme.surface)
+    }
+
+    private static func name(_ quality: StreamQuality) -> String {
+        quality.maxBitrate.map { "\($0) kbps" } ?? "Original"
+    }
+
+    private var about: some View {
+        Section {
+            LabeledContent("Version") {
+                Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                    .monospacedDigit()
+            }
+            if let url = Self.licenseURL {
+                Link("MIT license", destination: url)
+            }
+        } footer: {
+            Text("Cadence is free, open-source software under the MIT license.")
+        }
+        .listRowBackground(Theme.surface)
+    }
+}
+
+/// Everything hidden with "Don't play again", with a way back.
+struct HiddenItemsView: View {
+    @Environment(AppModel.self) private var app
+    @State private var items: [FeedbackItem]?
+    @State private var problem: String?
+
+    var body: some View {
+        List {
+            if let items, !items.isEmpty {
+                ForEach(items) { item in
+                    HStack(spacing: Theme.Space.m) {
+                        LinkRow(
+                            title: item.label,
+                            subtitle: item.subtitle ?? (item.kind == .artist ? "Artist" : "Song"),
+                            url: item.artworkURL, round: item.kind == .artist
                         )
-                    }
-                } header: {
-                    Text("Home Vibes")
-                } footer: {
-                    Text("\"All\" is always shown first. Toggle any additional vibes you want across Home and Mixes.")
-                }
-
-                Section("Offline Cache & Sync") {
-                    LabeledContent("Downloaded Storage", value: ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file))
-                    LabeledContent(
-                        "Feed Snapshot",
-                        value: appState.lastCacheSavedAt.map { $0.formatted(.relative(presentation: .named)) } ?? "Live session"
-                    )
-                    Button {
-                        guard !isRefreshing else { return }
-                        isRefreshing = true
-                        Task {
-                            await appState.refreshSessionAndHome(force: true)
-                            isRefreshing = false
-                            appState.showToast("Refreshed Home and Library")
-                        }
-                    } label: {
-                        HStack {
-                            Text("Refresh Home & Library Now")
-                            Spacer()
-                            if isRefreshing {
-                                ProgressView()
-                                    .controlSize(.small)
+                        Spacer(minLength: 0)
+                        Button("Play again") {
+                            Task {
+                                if let left = await app.actions.unhide(item) { self.items = left }
                             }
                         }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.accentInk)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("hidden.restore.\(item.label)")
                     }
-                    .disabled(isRefreshing)
-
-                    Button("Clear Offline Downloads", role: .destructive) {
-                        Task {
-                            await appState.cacheManager.clearAll()
-                            cacheBytes = await appState.cacheManager.totalBytes()
-                            appState.downloadedRecords = []
-                        }
-                    }
+                    .plainRow()
                 }
-
-                Section {
-                    Button("Sign Out", role: .destructive) {
-                        appState.signOut()
-                        dismiss()
-                    }
-                }
-            }
-            .navigationTitle("Settings")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                }
-            }
-            .task {
-                cacheBytes = await appState.cacheManager.totalBytes()
+            } else {
+                LoadState(
+                    isLoading: items == nil && problem == nil, problem: problem,
+                    emptyTitle: "Nothing is hidden",
+                    emptyText: "Songs and artists you choose not to play again appear here.",
+                    symbol: "nosign"
+                ) { await load() }
+                .plainRow()
             }
         }
+        .buttonStyle(.borderless)
+        .pageList()
+        .navigationTitle("Hidden")
+        .task { await load() }
     }
 
-    private var serverDisplayLabel: String {
-        if appState.account?.isDemo == true {
-            return "Demo Catalog"
+    private func load() async {
+        do {
+            items = try await app.services.musicService?.feedback() ?? []
+            problem = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            problem = error.readableMessage
         }
-        return appState.account?.serverURL ?? "Not connected"
-    }
-
-    private var appVersionDisplay: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.5.1"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
-        return build.isEmpty ? "v\(short)" : "v\(short) (\(build))"
-    }
-
-    private var modeTitle: String {
-        if appState.account?.isDemo == true {
-            return "Demo Mode"
-        }
-        if appState.isDiscoveryCompanionActive {
-            return appState.capabilities.fullDiscoveryStreaming
-                ? "Companion (Full Discovery + Save)"
-                : "Companion (Catalog Preview)"
-        }
-        return "Direct Navidrome / OpenSubsonic"
-    }
-
-    private var modeDescription: String {
-        if appState.account?.isDemo == true {
-            return "Exploring local sample tracks, mixes, and synced lyrics without a live server."
-        }
-        if appState.isDiscoveryCompanionActive {
-            if appState.capabilities.fullDiscoveryStreaming {
-                return "Connected to Cadence Discovery Companion v\(appState.capabilities.version). Personalized mood mixes, outside-library radio, and saving to Navidrome are active."
-            }
-            return "Connected to Cadence Discovery Companion v\(appState.capabilities.version) in preview mode. Personalized mixes and radio previews are active alongside your Navidrome library."
-        }
-        return "Connected directly to your Navidrome server. Library streaming, playlists, albums, liked rotation, offline downloads, and lyrics are active. Connect through a Cadence Companion server to unlock outside-library discovery."
-    }
-
-    private var modeIcon: String {
-        if appState.isDiscoveryCompanionActive {
-            return "sparkles"
-        }
-        return "music.note.house.fill"
-    }
-
-    private var modeAccent: Color {
-        appState.isDiscoveryCompanionActive ? CadencePalette.accentDiscovery : CadencePalette.accentSuccess
-    }
-
-    private var modeSummaryRow: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: modeIcon)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(modeAccent)
-                .frame(width: 28, height: 28)
-                .background(modeAccent.opacity(0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-            Text(modeDescription)
-                .font(.system(size: 12))
-                .foregroundStyle(CadencePalette.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var radioSectionFooter: String {
-        if appState.isDiscoveryCompanionActive {
-            return "Choose how mixes and infinite radio balance your Navidrome library with new discoveries."
-        }
-        return "Controls how Library Radio balances your starred favorites with deeper cuts across your Navidrome collection."
     }
 }

@@ -1,395 +1,658 @@
 import Foundation
 import Observation
 
-#if canImport(AVFoundation)
-import AVFoundation
-#endif
-#if canImport(MediaPlayer)
-import MediaPlayer
-#endif
-#if canImport(UIKit)
-import UIKit
-#endif
-
-public enum AudioRouteChangeKind: Sendable, Equatable {
-    case oldDeviceUnavailable
-    case newDeviceAvailable
-    case override
-    case categoryChange
-    case noSuitableRouteForCategory
-    case other
-
-    #if os(iOS)
-    init(avReason: AVAudioSession.RouteChangeReason) {
-        switch avReason {
-        case .oldDeviceUnavailable: self = .oldDeviceUnavailable
-        case .newDeviceAvailable: self = .newDeviceAvailable
-        case .override: self = .override
-        case .categoryChange: self = .categoryChange
-        case .noSuitableRouteForCategory: self = .noSuitableRouteForCategory
-        default: self = .other
-        }
-    }
-    #endif
+/// Downloaded files the player prefers over streaming.
+@MainActor
+public protocol OfflineLibrary: AnyObject {
+    func localFileURL(for trackId: String) -> URL?
+    func localArtworkURL(for trackId: String) -> URL?
+    func markPlayed(trackId: String)
+    /// The player could not read this file; drop it so the song streams again.
+    func discardUnreadableFile(trackId: String)
 }
 
-public enum AudioRoutePolicy {
-    public static let externalOutputPortTypes: Set<String> = [
-        "BluetoothA2DPOutput",
-        "BluetoothHFP",
-        "BluetoothLE",
-        "Headphones",
-        "CarAudio",
-        "USBAudio",
-        "AirPlay",
-        "HDMIOutput",
-        "HDMI",
-        "LineOut",
-    ]
-
-    public static func shouldPause(
-        reason: AudioRouteChangeKind,
-        previousOutputs: [String],
-        currentOutputs: [String]
-    ) -> Bool {
-        if reason == .oldDeviceUnavailable || reason == .noSuitableRouteForCategory {
-            return true
-        }
-        guard reason != .override else {
-            return false
-        }
-        let hadExternal = previousOutputs.contains { externalOutputPortTypes.contains($0) }
-        let hasExternal = currentOutputs.contains { externalOutputPortTypes.contains($0) }
-        return hadExternal && !hasExternal
-    }
+/// Whoever can add songs when the queue runs out (the `RadioCoordinator`).
+@MainActor
+protocol QueueExtending: AnyObject {
+    /// A radio was asked for this queue and has not answered yet.
+    var isStartingRadio: Bool { get }
+    /// True when songs were added after the current one.
+    func extendQueue() async -> Bool
 }
 
-public enum CrossfadeCurve {
-    public static func gains(progress: Double) -> (outgoing: Float, incoming: Float) {
-        let clamped = min(max(progress, 0.0), 1.0)
-        let angle = clamped * (Double.pi / 2.0)
-        return (outgoing: Float(cos(angle)), incoming: Float(sin(angle)))
-    }
+enum PlaybackTransition: Equatable {
+    case trackChanged
+    case paused
+    case resumed
+    case queueChanged
+    case ended
+    case stopped
 }
 
+/// The playback state machine. It owns the queue; screens read it and call these methods.
 @MainActor
 @Observable
 public final class AudioPlaybackController {
-    public var queue = QueueEngine()
-    public private(set) var isPlaying: Bool = false
+    public static let maxFailuresInARow = 4
+    static let sleepFadeLength: TimeInterval = 10
+    private static let loadTimeout: TimeInterval = 30
+    private static let stallTimeout: TimeInterval = 20
+    /// How far a reloaded song has to play before a later dead connection may reload it again.
+    private static let reloadProvenAfter: TimeInterval = 10
+    private static let serverRetryDelays: [TimeInterval] = [3, 6, 12, 24, 30, 30, 30, 30]
+
+    public private(set) var queue = QueueEngine()
+    public private(set) var state: PlaybackState = .idle
     public private(set) var currentTime: TimeInterval = 0
     public private(set) var duration: TimeInterval = 0
-    public private(set) var isBuffering: Bool = false
-    public var crossfadeDuration: TimeInterval = 4.0
+    public private(set) var context: PlaybackContext?
+    /// The queue is kept and playback continues by itself when the network is back.
+    public private(set) var isWaitingForNetwork = false
+    public private(set) var sleepTimer: SleepTimerStatus?
+    /// The listener wants sound, even while it is still loading.
+    public private(set) var wantsToPlay = false
+    /// Changes whenever the whole queue is replaced, so late answers can be dropped.
+    public private(set) var queueGeneration: UInt64 = 0
+    public private(set) var account: UserAccount?
+    public private(set) var capabilities: ServerCapabilities = .standaloneSubsonic
 
-    public var onRequestMoreRadio: (@MainActor () async -> Void)?
-    public var onScrobble: (@MainActor (Track, Bool) async -> Void)?
-    public var onPlaybackEvent: (@MainActor (Track, PlaybackEventKind, TimeInterval, TimeInterval) async -> Void)?
-    public var onToggleLike: (@MainActor (Track) async -> Void)?
-    public var onPersistSession: (@MainActor () -> Void)?
+    public var settings: PlaybackSettings {
+        didSet {
+            guard settings != oldValue else { return }
+            discardStandby()
+            applyVolumes()
+        }
+    }
 
-    #if canImport(AVFoundation)
-    private var player: AVPlayer?
-    private var timeObserver: Any?
-    private var statusObserver: NSKeyValueObservation?
-    private var endObserver: NSObjectProtocol?
-    private var failedObserver: NSObjectProtocol?
-    private var stalledObserver: NSObjectProtocol?
-    private var nextPlayer: AVPlayer?
-    private var nextTrackId: String?
-    private var isPreparingNext: Bool = false
-    private var outgoingPlayer: AVPlayer?
-    private var crossfadeTimer: Timer?
-    private var isCrossfading: Bool = false
-    private var interruptionObserver: NSObjectProtocol?
-    private var routeChangeObserver: NSObjectProtocol?
-    private var mediaResetObserver: NSObjectProtocol?
-    private var foregroundObserver: NSObjectProtocol?
-    private var resignActiveObserver: NSObjectProtocol?
-    private var backgroundObserver: NSObjectProtocol?
-    private var terminateObserver: NSObjectProtocol?
-    private var scrobbleSubmittedForId: String?
-    private var lastNowPlayingSync: Date = .distantPast
-    #endif
-    private var completionSubmittedForId: String?
-    private var pausedAt: Date?
-    private var lastPersistSync: Date = .distantPast
-    private var playbackGeneration: UInt64 = 0
+    public var crossfadeDuration: TimeInterval {
+        get { settings.crossfadeDuration }
+        set { settings.crossfadeDuration = newValue }
+    }
 
-    private let cacheManager: OfflineCacheManager
-    private let apiClient: CadenceAPIClient
-    private let subsonicClient: OpenSubsonicClient
-    private var activeAccount: UserAccount?
+    /// Recorded with listening events.
+    @ObservationIgnored public var mood: String?
+
+    /// A song could not be played and is being skipped. Show the message briefly.
+    @ObservationIgnored public var onTrackUnplayable: (@MainActor (Track, String) -> Void)?
+    /// The like button on the lock screen or in the car.
+    @ObservationIgnored public var onToggleLike: (@MainActor (Track) async -> Void)?
+    @ObservationIgnored public var onPersistSession: (@MainActor () -> Void)?
+    @ObservationIgnored public var onListeningSignal: (@MainActor (ListeningSignal) -> Void)?
+    @ObservationIgnored public weak var offline: OfflineLibrary?
+    @ObservationIgnored weak var queueExtender: QueueExtending?
+    @ObservationIgnored var onTransition: (@MainActor (PlaybackTransition) -> Void)?
+
+    public var isPlaying: Bool {
+        wantsToPlay && (state == .playing || state == .loading || state == .stalled)
+    }
+
+    public var isBuffering: Bool {
+        state == .loading || state == .stalled
+    }
+
+    public var currentTrack: Track? { queue.currentTrack }
+
+    // MARK: - Private state
+
+    private struct Standby {
+        let entryId: String
+        let url: URL
+        let deck: AudioDeck
+        var isReady = false
+    }
+
+    private struct Fading {
+        let deck: AudioDeck
+        let track: Track
+        let start: Date
+        let length: TimeInterval
+    }
+
+    @ObservationIgnored private let apiClient: CadenceAPIClient
+    @ObservationIgnored private let subsonicClient: OpenSubsonicClient
+    @ObservationIgnored private let network: NetworkStatusCenter
+    @ObservationIgnored private let scheduler: PlaybackScheduler
+    @ObservationIgnored private let system: PlaybackSystem?
+    @ObservationIgnored private let makeDeck: @MainActor () -> AudioDeck
+
+    @ObservationIgnored private var deck: AudioDeck?
+    @ObservationIgnored private var deckReady = false
+    @ObservationIgnored private var loadedEntryId: String?
+    @ObservationIgnored private var loadedURL: URL?
+    @ObservationIgnored private var pendingSeek: TimeInterval?
+    @ObservationIgnored private var isSeeking = false
+    @ObservationIgnored private var seekSerial = 0
+    @ObservationIgnored private var loadSerial = 0
+
+    @ObservationIgnored private var standby: Standby?
+    @ObservationIgnored private var failedStandbyEntryId: String?
+    @ObservationIgnored private var fading: Fading?
+    @ObservationIgnored private var fadeProgress: Double?
+
+    @ObservationIgnored private var fadeWork: ScheduledWork?
+    @ObservationIgnored private var loadWork: ScheduledWork?
+    @ObservationIgnored private var stallWork: ScheduledWork?
+    @ObservationIgnored private var retryWork: ScheduledWork?
+    @ObservationIgnored private var sleepWork: ScheduledWork?
+    @ObservationIgnored private var pauseCheck: ScheduledWork?
+    @ObservationIgnored private var sleepGain: Float = 1
+
+    @ObservationIgnored private var tracker = PlayTracker()
+    @ObservationIgnored private var consecutiveFailures = 0
+    @ObservationIgnored private var serverRetries = 0
+    @ObservationIgnored private var reloadedAt: TimeInterval?
+    @ObservationIgnored private var didRefreshSignIn = false
+    @ObservationIgnored private var resumeAfterInterruption = false
+    @ObservationIgnored private var systemPausedAt: Date?
+    @ObservationIgnored private var isAwaitingMore = false
+    @ObservationIgnored private var announcedEntryId: String?
+    @ObservationIgnored private var endBackground: (@MainActor () -> Void)?
+    @ObservationIgnored private var lastPersist = Date.distantPast
+    @ObservationIgnored private var lastPublish = Date.distantPast
+    @ObservationIgnored private var tasks: [Int: Task<Void, Never>] = [:]
+    @ObservationIgnored private var taskSerial = 0
 
     public init(
-        cacheManager: OfflineCacheManager,
-        apiClient: CadenceAPIClient = CadenceAPIClient(),
-        subsonicClient: OpenSubsonicClient = OpenSubsonicClient()
+        apiClient: CadenceAPIClient,
+        subsonicClient: OpenSubsonicClient,
+        network: NetworkStatusCenter? = nil,
+        scheduler: PlaybackScheduler? = nil,
+        system: PlaybackSystem? = nil,
+        makeDeck: (@MainActor () -> AudioDeck)? = nil,
+        settings: PlaybackSettings = PlaybackSettings()
     ) {
-        self.cacheManager = cacheManager
+        let network = network ?? NetworkStatusCenter()
         self.apiClient = apiClient
         self.subsonicClient = subsonicClient
-        #if os(iOS)
-        configureAudioSession()
-        configureRemoteCommands()
-        UIApplication.shared.beginReceivingRemoteControlEvents()
+        self.network = network
+        self.scheduler = scheduler ?? RunLoopScheduler()
+        self.system = system
+        self.makeDeck = makeDeck ?? Self.defaultDeck
+        self.settings = settings
+        network.addObserver { [weak self] status in
+            self?.networkChanged(status)
+        }
+        system?.attach(self)
+    }
+
+    private static func defaultDeck() -> AudioDeck {
+        #if canImport(AVFoundation)
+        return AVPlayerDeck()
+        #else
+        return SilentDeck()
         #endif
     }
 
-    public func setAccount(_ account: UserAccount?) {
-        self.activeAccount = account
+    /// Waits for recovery and queue-extension work. For tests.
+    func settle() async {
+        while let task = tasks.values.first {
+            await task.value
+        }
     }
 
+    private func run(_ operation: @escaping @MainActor @Sendable () async -> Void) {
+        taskSerial += 1
+        let id = taskSerial
+        tasks[id] = Task { @MainActor [weak self] in
+            await operation()
+            self?.tasks[id] = nil
+        }
+    }
+
+    public func setAccount(_ account: UserAccount?, capabilities: ServerCapabilities = .standaloneSubsonic) {
+        if let old = self.account, old.accountKey != account?.accountKey {
+            stop()
+        }
+        self.account = account
+        self.capabilities = capabilities
+        applyVolumes()
+    }
+
+    // MARK: - Starting a queue
+
+    /// Replaces the queue. With `shuffled`, the song at `index` (or a random one) plays first and
+    /// all others follow in random order.
     public func play(
         tracks: [Track],
-        startAt index: Int = 0,
-        radioSessionId: String? = nil,
-        radioMode: RadioMode = .balanced,
-        contextTitle: String? = nil
+        startAt index: Int? = nil,
+        context: PlaybackContext = .tracks,
+        shuffled: Bool = false
     ) {
-        playbackGeneration &+= 1
-        cancelCrossfadeAndStandby()
-        queue.load(
-            tracks: tracks,
-            startAt: index,
-            radioSessionId: radioSessionId,
-            radioMode: radioMode,
-            contextTitle: contextTitle
-        )
-        startCurrentTrack()
+        guard !tracks.isEmpty else { return }
+        let start = index ?? (shuffled ? Int.random(in: tracks.indices) : 0)
+        replaceQueue(context: context) { queue in
+            queue.load(tracks: tracks, startAt: start, contextTitle: context.title)
+            if shuffled { queue.startShuffled() }
+        }
     }
 
-    public func restoreSession(_ snapshot: PlaybackSessionSnapshot) {
-        playbackGeneration &+= 1
-        cancelCrossfadeAndStandby()
-        #if canImport(AVFoundation)
-        cleanupItemObservers()
-        player?.pause()
-        player = nil
-        #endif
-        queue.load(
-            tracks: snapshot.tracks,
-            startAt: snapshot.currentIndex,
-            radioSessionId: snapshot.radioSessionId,
-            radioMode: snapshot.radioMode,
-            contextTitle: snapshot.contextTitle
-        )
-        queue.isRadioActive = snapshot.isRadioActive
-        queue.isShuffled = snapshot.isShuffled
-        queue.repeatMode = snapshot.repeatMode
-        currentTime = max(0, snapshot.currentTime)
-        duration = max(1, snapshot.duration)
-        isPlaying = false
-        isBuffering = false
-        pausedAt = snapshot.savedAt
-        updateNowPlayingInfo()
+    func playRadio(tracks: [Track], sessionId: String, mode: RadioMode, context: PlaybackContext) {
+        guard !tracks.isEmpty else { return }
+        replaceQueue(context: context) { queue in
+            queue.load(tracks: tracks, radioSessionId: sessionId, radioMode: mode, contextTitle: context.title)
+        }
     }
 
+    private func replaceQueue(
+        context: PlaybackContext,
+        at position: TimeInterval = 0,
+        _ load: (inout QueueEngine) -> Void
+    ) {
+        completeFade()
+        finishPlay()
+        releaseDeck()
+        discardStandby()
+        queueGeneration &+= 1
+        var next = queue
+        load(&next)
+        queue = next
+        self.context = context
+        consecutiveFailures = 0
+        failedStandbyEntryId = nil
+        resumeAfterInterruption = false
+        wantsToPlay = true
+        startCurrent(at: max(0, position))
+        checkQueueRunningLow()
+    }
+
+    // MARK: - Transport
+
+    /// Plays from the saved position. After the queue ended it starts over.
     public func resume() {
-        #if canImport(AVFoundation)
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
-        try? AVAudioSession.sharedInstance().setActive(true)
-        #endif
-
-        let needsReload: Bool
-        if let player, let item = player.currentItem {
-            let isFailed = item.status == .failed || item.error != nil
-            let isHTTP: Bool
-            if let asset = item.asset as? AVURLAsset {
-                isHTTP = !asset.url.isFileURL
+        resumeAfterInterruption = false
+        systemPausedAt = nil
+        guard let entry = queue.currentEntry else { return }
+        if isAwaitingMore {
+            wantsToPlay = true
+            state = .loading
+            return
+        }
+        if state == .ended {
+            if queue.upNext.isEmpty {
+                queue.jump(to: 0)
             } else {
-                isHTTP = false
+                queue.advance(userInitiated: true)
             }
-            let pausedLong = pausedAt.map { Date().timeIntervalSince($0) > 90 } ?? false
-            let staleRemote = isHTTP && pausedLong && !item.isPlaybackLikelyToKeepUp
-            needsReload = isFailed || staleRemote
-        } else {
+            loadedEntryId = nil
+            consecutiveFailures = 0
+            wantsToPlay = true
+            startCurrent(at: 0)
+            onTransition?(.resumed)
+            return
+        }
+        var needsReload = deck == nil || loadedEntryId != entry.id
+        if case .failed = state {
+            consecutiveFailures = 0
+            serverRetries = 0
+            reloadedAt = nil
+            didRefreshSignIn = false
             needsReload = true
         }
-
+        // Play during a stall asks for sound now: a fresh connection is the way to get it.
+        if state == .stalled, network.status.isOnline || loadedURL?.isFileURL == true {
+            needsReload = true
+        }
+        wantsToPlay = true
         if needsReload {
-            if queue.currentTrack != nil {
-                startCurrentTrack(seekTo: currentTime)
-            }
-            return
-        }
-
-        pausedAt = nil
-        player?.play()
-        isPlaying = true
-        updateNowPlayingInfo()
-        notifyPersistSession(force: true)
-        #else
-        if queue.currentTrack != nil {
-            pausedAt = nil
-            isPlaying = true
-            notifyPersistSession(force: true)
-        }
-        #endif
-    }
-
-    public func togglePlayPause() {
-        if activeAccount?.isDemo == true {
-            if isPlaying {
-                pause()
+            startCurrent(at: currentTime)
+        } else {
+            system?.activate()
+            if state == .stalled {
+                // Offline there is nothing to load from; `networkChanged` does that later.
+                startIfWanted()
+            } else if deckReady {
+                state = .playing
+                startIfWanted()
             } else {
-                resume()
+                state = .loading
+                armLoadWatchdog()
             }
-            return
+            publishNowPlaying()
+            persist(force: true)
         }
-        #if canImport(AVFoundation)
-        guard let player else {
-            if queue.currentTrack != nil {
-                startCurrentTrack()
-            }
-            return
-        }
-        let activelyPlaying = player.timeControlStatus != .paused
-        if activelyPlaying {
-            pause()
-        } else {
-            resume()
-        }
-        #else
-        if isPlaying {
-            pause()
-        } else {
-            resume()
-        }
-        #endif
-    }
-
-    public func next() {
-        let outgoingTrack = queue.currentTrack
-        let outgoingElapsed = currentTime
-        let outgoingDuration = duration
-        let alreadyCompleted = outgoingTrack != nil && completionSubmittedForId == outgoingTrack?.id
-        playbackGeneration &+= 1
-        cancelCrossfadeAndStandby()
-        let wasRepeatOne = queue.repeatMode == .one
-        guard queue.advance() != nil else {
-            pause()
-            return
-        }
-        if let outgoingTrack, !alreadyCompleted, outgoingElapsed >= 2.0 {
-            let ratio = outgoingDuration > 0 ? outgoingElapsed / outgoingDuration : 0
-            if ratio >= 0.75 {
-                completionSubmittedForId = outgoingTrack.id
-                Task { await self.onPlaybackEvent?(outgoingTrack, .playComplete, outgoingElapsed, outgoingDuration) }
-            } else if ratio < 0.30 {
-                Task { await self.onPlaybackEvent?(outgoingTrack, .skip, outgoingElapsed, outgoingDuration) }
-            }
-        }
-        #if canImport(AVFoundation)
-        if wasRepeatOne,
-           activeAccount?.isDemo != true,
-           let player,
-           player.currentItem?.status == .readyToPlay {
-            seek(to: 0)
-            pausedAt = nil
-            player.play()
-            isPlaying = true
-            updateNowPlayingInfo()
-            return
-        }
-        #endif
-        startCurrentTrack()
-        if queue.shouldFetchMoreRadio() {
-            prefetchRadioInBackground()
-        }
-    }
-
-    public func previous() {
-        if currentTime > 4 {
-            seek(to: 0)
-            return
-        }
-        playbackGeneration &+= 1
-        cancelCrossfadeAndStandby()
-        guard queue.previous() != nil else { return }
-        startCurrentTrack()
-    }
-
-    public func jump(to index: Int) {
-        playbackGeneration &+= 1
-        cancelCrossfadeAndStandby()
-        guard queue.jump(to: index) != nil else { return }
-        startCurrentTrack()
-        if queue.shouldFetchMoreRadio() {
-            prefetchRadioInBackground()
-        }
-    }
-
-    public func seek(to seconds: TimeInterval) {
-        cancelCrossfadeAndStandby()
-        let clamped = max(0, seconds)
-        #if canImport(AVFoundation)
-        let target = CMTime(seconds: clamped, preferredTimescale: 600)
-        player?.seek(to: target)
-        #endif
-        currentTime = clamped
-        updateNowPlayingInfo()
-        notifyPersistSession(force: true)
+        onTransition?(.resumed)
     }
 
     public func pause() {
-        playbackGeneration &+= 1
-        cancelCrossfadeAndStandby()
-        #if canImport(AVFoundation)
-        player?.pause()
-        #endif
-        pausedAt = Date()
-        isPlaying = false
-        isBuffering = false
-        updateNowPlayingInfo()
-        notifyPersistSession(force: true)
+        guard queue.currentEntry != nil else { return }
+        resumeAfterInterruption = false
+        systemPausedAt = nil
+        pauseNow()
     }
 
-    private func notifyPersistSession(force: Bool = false) {
-        if !force, Date().timeIntervalSince(lastPersistSync) < 10.0 {
+    public func togglePlayPause() {
+        if wantsToPlay {
+            pause()
+        } else {
+            resume()
+        }
+    }
+
+    private func pauseNow() {
+        wantsToPlay = false
+        completeFade()
+        cancelLoadWork()
+        deck?.pause()
+        switch state {
+        case .ended, .failed, .idle: break
+        default: state = .paused
+        }
+        finishBackground()
+        publishNowPlaying()
+        persist(force: true)
+        onTransition?(.paused)
+    }
+
+    /// Goes to the next song, also in repeat-one. At the end of a radio or autoplay queue it
+    /// asks for more songs.
+    public func next() {
+        guard queue.currentEntry != nil else { return }
+        consecutiveFailures = 0
+        completeFade()
+        finishPlay()
+        loadedEntryId = nil
+        if queue.hasNext {
+            queue.advance(userInitiated: true)
+            wantsToPlay = true
+            startCurrent(at: 0)
+            checkQueueRunningLow()
+        } else if canExtend {
+            waitForMore()
+        } else {
+            endQueue()
+        }
+    }
+
+    /// Restarts the song after its first four seconds, otherwise goes back one.
+    public func previous() {
+        guard queue.currentEntry != nil else { return }
+        if currentTime > 4 || (queue.currentIndex == 0 && queue.repeatMode != .all) {
+            seek(to: 0)
             return
         }
-        lastPersistSync = Date()
-        onPersistSession?()
+        consecutiveFailures = 0
+        completeFade()
+        finishPlay()
+        loadedEntryId = nil
+        queue.previous()
+        wantsToPlay = true
+        startCurrent(at: 0)
     }
 
-    private func runWithBackgroundTask(name: String, _ operation: @escaping @MainActor () async -> Void) {
-        #if os(iOS)
-        final class TokenBox: @unchecked Sendable {
-            var id: UIBackgroundTaskIdentifier = .invalid
+    public func seek(to seconds: TimeInterval) {
+        guard let entry = queue.currentEntry else { return }
+        let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
+        completeFade()
+        if isAwaitingMore {
+            // The listener went back into the song instead of waiting for more.
+            startCurrent(at: target)
+            return
         }
-        let box = TokenBox()
-        box.id = UIApplication.shared.beginBackgroundTask(withName: name) {
-            DispatchQueue.main.async {
-                if box.id != .invalid {
-                    UIApplication.shared.endBackgroundTask(box.id)
-                    box.id = .invalid
-                }
-            }
+        if state == .ended { state = .paused }
+        if deckReady, loadedEntryId == entry.id {
+            performSeek(target)
+        } else {
+            currentTime = target
+            pendingSeek = target > 0.5 ? target : nil
+            tracker.didSeek(to: target)
         }
-        Task { @MainActor in
-            defer {
-                if box.id != .invalid {
-                    UIApplication.shared.endBackgroundTask(box.id)
-                    box.id = .invalid
-                }
-            }
-            await operation()
-        }
-        #else
-        Task { await operation() }
-        #endif
+        publishNowPlaying()
+        persist(force: true)
     }
 
-    private func prefetchRadioInBackground() {
-        runWithBackgroundTask(name: "CadenceRadioPrefetch") { [weak self] in
-            await self?.onRequestMoreRadio?()
+    public func jump(toEntryId entryId: String) {
+        jump { $0.jump(toEntryId: entryId) }
+    }
+
+    public func jump(toTrackId trackId: String) {
+        jump { $0.jump(toTrackId: trackId) }
+    }
+
+    private func jump(_ move: (inout QueueEngine) -> Track?) {
+        var moved = queue
+        guard move(&moved) != nil else { return }
+        completeFade()
+        finishPlay()
+        loadedEntryId = nil
+        queue = moved
+        consecutiveFailures = 0
+        wantsToPlay = true
+        startCurrent(at: 0)
+        checkQueueRunningLow()
+    }
+
+    /// Ends playback and forgets the queue. Used on sign-out.
+    public func stop() {
+        completeFade()
+        finishPlay()
+        releaseDeck()
+        discardStandby()
+        cancelLoadWork()
+        setSleepTimer(nil)
+        queueGeneration &+= 1
+        loadSerial += 1
+        queue = QueueEngine()
+        context = nil
+        currentTime = 0
+        duration = 0
+        state = .idle
+        wantsToPlay = false
+        resumeAfterInterruption = false
+        isWaitingForNetwork = false
+        isAwaitingMore = false
+        consecutiveFailures = 0
+        announcedEntryId = nil
+        finishBackground()
+        system?.publish(nil)
+        onTransition?(.stopped)
+    }
+
+    // MARK: - Queue editing
+
+    public var canUndoQueueChange: Bool { queue.canUndo }
+
+    /// Starts playing when nothing is queued yet.
+    public func playNext(_ tracks: [Track]) {
+        insert(tracks) { $0.playNext(tracks) }
+    }
+
+    public func addToQueue(_ tracks: [Track]) {
+        insert(tracks) { $0.addToEnd(tracks) }
+    }
+
+    private func insert(_ tracks: [Track], _ change: (inout QueueEngine) -> Void) {
+        guard !tracks.isEmpty else { return }
+        if queue.entries.isEmpty {
+            play(tracks: tracks)
+        } else {
+            change(&queue)
+            queueEdited()
+        }
+    }
+
+    public func moveUpcoming(from source: IndexSet, to destination: Int) {
+        queue.moveUpcoming(from: source, to: destination)
+        queueEdited()
+    }
+
+    public func move(entryId: String, toUpcomingOffset offset: Int) {
+        queue.move(entryId: entryId, toUpcomingOffset: offset)
+        queueEdited()
+    }
+
+    public func removeUpcoming(atOffsets offsets: IndexSet) {
+        queue.removeUpcoming(atOffsets: offsets)
+        queueEdited()
+    }
+
+    public func remove(entryId: String) {
+        remove { $0.remove(entryId: entryId) }
+    }
+
+    /// Removes a song everywhere, for example after it was deleted from the library.
+    public func removeTrack(id: String) {
+        remove { $0.removeTrack(id: id) }
+    }
+
+    private func remove(_ change: (inout QueueEngine) -> Void) {
+        var changed = queue
+        change(&changed)
+        guard changed.currentEntry?.id != queue.currentEntry?.id else {
+            queue = changed
+            queueEdited()
+            return
+        }
+        // The current song goes away.
+        let hadNext = !queue.upNext.isEmpty
+        completeFade()
+        finishPlay()
+        releaseDeck()
+        queue = changed
+        if queue.entries.isEmpty {
+            queueGeneration &+= 1
+            wantsToPlay = false
+            state = .idle
+            currentTime = 0
+            duration = 0
+            finishBackground()
+        } else {
+            if !hadNext { wantsToPlay = false }
+            startCurrent(at: 0)
+        }
+        queueEdited()
+    }
+
+    public func clearUpcoming() {
+        queue.clearUpcoming()
+        queueEdited()
+    }
+
+    @discardableResult
+    public func undoLastQueueChange() -> Bool {
+        guard queue.undo() else { return false }
+        queueEdited()
+        return true
+    }
+
+    public func setShuffled(_ shuffled: Bool) {
+        queue.setShuffled(shuffled)
+        queueEdited()
+    }
+
+    public func toggleShuffle() {
+        setShuffled(!queue.isShuffled)
+    }
+
+    public func setRepeatMode(_ mode: RepeatMode) {
+        queue.setRepeatMode(mode)
+        queueEdited()
+    }
+
+    /// Off, all, one.
+    public func cycleRepeatMode() {
+        switch queue.repeatMode {
+        case .off: setRepeatMode(.all)
+        case .all: setRepeatMode(.one)
+        case .one: setRepeatMode(.off)
+        }
+    }
+
+    public func setStarred(trackId: String, starred: Bool) {
+        queue.setStarred(trackId: trackId, starred: starred)
+        publishNowPlaying()
+        persist(force: true)
+    }
+
+    public func markTrackSaved(extId: String, navidromeId: String) {
+        queue.markTrackSaved(extId: extId, navidromeId: navidromeId)
+        persist(force: true)
+    }
+
+    public func toggleLikeCurrent() {
+        guard let track = queue.currentTrack, let handler = onToggleLike else { return }
+        run { await handler(track) }
+    }
+
+    private func queueEdited() {
+        refreshStandby()
+        publishNowPlaying()
+        persist(force: true)
+        onTransition?(.queueChanged)
+    }
+
+    // MARK: - Radio hooks (only the RadioCoordinator writes radio state)
+
+    func attachRadio(sessionId: String, mode: RadioMode, tracks: [Track], title: String?) {
+        queue.attachRadio(sessionId: sessionId, mode: mode, upcomingTracks: tracks, contextTitle: title)
+        context = .radio(title ?? queue.contextTitle ?? "Radio")
+        queueEdited()
+        prefetchUpcoming()
+    }
+
+    /// Adds radio songs after everything already queued. Returns how many were new.
+    func continueWithRadio(sessionId: String, mode: RadioMode, tracks: [Track]) -> Int {
+        let added = queue.appendRadioTracks(tracks)
+        if added > 0 {
+            queue.radioSessionId = sessionId
+            queue.radioMode = mode
+            queue.isRadioActive = true
+            queueEdited()
+            prefetchUpcoming()
+        }
+        return added
+    }
+
+    func replaceUpcomingRadio(tracks: [Track], mode: RadioMode) {
+        queue.replaceUpcoming(with: tracks, mode: mode)
+        queueEdited()
+        prefetchUpcoming()
+    }
+
+    func setRadioMode(_ mode: RadioMode) {
+        queue.radioMode = mode
+        persist(force: true)
+    }
+
+    private var canExtend: Bool {
+        guard let queueExtender, queue.repeatMode != .all else { return false }
+        return queueExtender.isStartingRadio
+            || queue.isRadioActive
+            || (settings.autoplay && context?.kind.continuesWithAutoplay == true)
+    }
+
+    private func checkQueueRunningLow() {
+        guard canExtend, let queueExtender, !queueExtender.isStartingRadio else { return }
+        let remaining = queue.entries.count - 1 - queue.currentIndex
+        guard remaining <= (queue.isRadioActive ? 4 : 0) else { return }
+        run {
+            _ = await queueExtender.extendQueue()
+        }
+    }
+
+    private func waitForMore() {
+        isAwaitingMore = true
+        wantsToPlay = true
+        state = .loading
+        deck?.pause()
+        beginBackground()
+        publishNowPlaying()
+        let generation = queueGeneration
+        run { [weak self] in
+            guard let self, let extender = self.queueExtender else { return }
+            let added = await extender.extendQueue()
+            guard generation == self.queueGeneration, self.isAwaitingMore else { return }
+            self.isAwaitingMore = false
+            if (added || !self.queue.upNext.isEmpty), self.queue.advance(userInitiated: true) != nil {
+                self.startCurrent(at: 0)
+                self.checkQueueRunningLow()
+            } else {
+                self.endQueue()
+            }
         }
     }
 
     public func prefetchUpcoming(limit: Int = 3) {
-        guard let account = activeAccount else { return }
+        guard let account else { return }
         let ids = Array(
             queue.upNextTracks
                 .filter { !$0.inLibrary && $0.id.hasPrefix("ext:") }
@@ -397,668 +660,904 @@ public final class AudioPlaybackController {
                 .map(\.id)
         )
         guard !ids.isEmpty else { return }
-        Task {
-            await apiClient.prefetchStreams(account: account, trackIds: ids)
+        let client = apiClient
+        run { await client.prefetchStreams(account: account, trackIds: ids) }
+    }
+
+    // MARK: - Loading
+
+    private func sourceURL(for track: Track) -> URL? {
+        if let local = offline?.localFileURL(for: track.id) { return local }
+        guard let account else { return track.previewURL.flatMap(URL.init(string:)) }
+        let quality = network.status.isExpensive ? settings.mobileQuality : settings.wifiQuality
+        return apiClient.streamURL(account: account, track: track, subsonic: subsonicClient, quality: quality)
+    }
+
+    private func newDeck() -> AudioDeck {
+        let created = makeDeck()
+        observe(created)
+        return created
+    }
+
+    private func observe(_ target: AudioDeck) {
+        target.onEvent = { [weak self, weak target] event in
+            guard let self, let target else { return }
+            self.deck(target, sent: event)
         }
     }
 
-    private func startCurrentTrack(seekTo initialSeek: TimeInterval = 0) {
-        guard let track = queue.currentTrack else { return }
-        let startSeconds = max(0, initialSeek)
-        currentTime = startSeconds
+    private func startCurrent(at position: TimeInterval) {
+        completeFade()
+        cancelLoadWork()
+        isAwaitingMore = false
+        isWaitingForNetwork = false
+        loadSerial += 1
+        guard let entry = queue.currentEntry else {
+            releaseDeck()
+            state = .idle
+            return
+        }
+        let track = entry.track
+        if tracker.entryId != entry.id {
+            finishPlay()
+            tracker.begin(entryId: entry.id, track: track, at: position, now: scheduler.now)
+            serverRetries = 0
+            reloadedAt = nil
+            didRefreshSignIn = false
+        }
+        currentTime = position
         duration = TimeInterval(max(track.durationSec, 1))
-        completionSubmittedForId = nil
-        #if canImport(AVFoundation)
-        scrobbleSubmittedForId = nil
-        #endif
-        pausedAt = nil
-        notifyPersistSession(force: true)
 
-        if initialSeek < 1.0 {
-            Task { await self.onPlaybackEvent?(track, .playStart, 0, self.duration) }
-        }
-
-        if activeAccount?.isDemo == true {
-            isPlaying = true
-            isBuffering = false
+        if account?.isDemo == true {
+            state = wantsToPlay ? .playing : .paused
+            announceTrack()
+            publishNowPlaying()
             return
         }
-
-        isBuffering = true
-        let generation = playbackGeneration
-        prefetchUpcoming(limit: 3)
-        runWithBackgroundTask(name: "CadenceTrackTransition") { [weak self] in
-            guard let self else { return }
-            guard let streamURL = await self.resolveStreamURL(for: track) else {
-                if self.playbackGeneration == generation {
-                    self.isBuffering = false
-                    self.isPlaying = false
-                }
-                return
-            }
-            guard self.playbackGeneration == generation,
-                  self.queue.currentTrack?.id == track.id else {
-                return
-            }
-
-            await self.loadAndPlay(url: streamURL, track: track, seekTo: startSeconds)
-        }
-    }
-
-    private func resolveStreamURL(for track: Track) async -> URL? {
-        if let localURL = await cacheManager.localFileURL(for: track.id) {
-            return localURL
-        }
-        if let account = activeAccount {
-            return apiClient.streamURL(account: account, track: track, subsonic: subsonicClient)
-        }
-        if let preview = track.previewURL {
-            return URL(string: preview)
-        }
-        return nil
-    }
-
-    private func cancelCrossfadeAndStandby() {
-        #if canImport(AVFoundation)
-        crossfadeTimer?.invalidate()
-        crossfadeTimer = nil
-        outgoingPlayer?.pause()
-        outgoingPlayer?.volume = 1.0
-        outgoingPlayer = nil
-        isCrossfading = false
-        player?.volume = 1.0
-        nextPlayer?.pause()
-        nextPlayer = nil
-        nextTrackId = nil
-        isPreparingNext = false
-        #endif
-    }
-
-    private func peekNextTrack() -> Track? {
-        guard queue.repeatMode != .one else { return nil }
-        let nextIndex = queue.currentIndex + 1
-        if nextIndex < queue.tracks.count {
-            return queue.tracks[nextIndex]
-        }
-        if queue.repeatMode == .all, !queue.tracks.isEmpty, !queue.isShuffled {
-            return queue.tracks[0]
-        }
-        return nil
-    }
-
-    private func prepareUpcomingTrack() {
-        #if canImport(AVFoundation)
-        guard !isPreparingNext, !isCrossfading, let next = peekNextTrack(), nextTrackId != next.id else {
+        guard let url = sourceURL(for: track) else {
+            unplayable("This song has no audio source.")
             return
         }
-        isPreparingNext = true
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.isPreparingNext = false }
-            guard let url = await self.resolveStreamURL(for: next) else { return }
-            guard self.peekNextTrack()?.id == next.id, !self.isCrossfading else { return }
-            let item = AVPlayerItem(url: url)
-            item.preferredForwardBufferDuration = 15.0
-            let upcoming = AVPlayer(playerItem: item)
-            upcoming.automaticallyWaitsToMinimizeStalling = true
-            upcoming.allowsExternalPlayback = true
-            #if os(iOS)
-            upcoming.usesExternalPlaybackWhileExternalScreenIsActive = false
-            #endif
-            upcoming.volume = 0
-            self.nextPlayer?.pause()
-            self.nextPlayer = upcoming
-            self.nextTrackId = next.id
+        if !url.isFileURL && !network.status.isOnline {
+            announceTrack()
+            waitForNetwork()
+            return
         }
-        #endif
-    }
+        if wantsToPlay {
+            system?.activate()
+            beginBackground()
+        }
+        state = wantsToPlay ? .loading : .paused
 
-    private func loadAndPlay(url: URL, track: Track, seekTo initialSeek: TimeInterval = 0) async {
-        #if canImport(AVFoundation)
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
-        try? AVAudioSession.sharedInstance().setActive(true)
-        #endif
-
-        cleanupItemObservers()
-        let item = AVPlayerItem(url: url)
-        let activePlayer: AVPlayer
-        if let existing = player {
-            existing.replaceCurrentItem(with: item)
-            activePlayer = existing
+        // The addresses are not compared: a plain Navidrome server gets a new salt in each one.
+        // Changes of network or quality have already thrown the prepared song away.
+        if let prepared = standby, prepared.entryId == entry.id, position < 0.5 {
+            standby = nil
+            releaseDeck()
+            deck = prepared.deck
+            deckReady = prepared.isReady
+            loadedEntryId = entry.id
+            loadedURL = prepared.url
+            applyVolumes()
+            if wantsToPlay { armLoadWatchdog() }
+            startIfWanted()
         } else {
-            let created = AVPlayer(playerItem: item)
-            created.automaticallyWaitsToMinimizeStalling = true
-            created.allowsExternalPlayback = true
-            #if os(iOS)
-            created.usesExternalPlaybackWhileExternalScreenIsActive = false
-            #endif
-            player = created
-            attachPlayerStatusObserver(created)
-            activePlayer = created
+            discardStandby()
+            let target = deck ?? newDeck()
+            deck = target
+            deckReady = false
+            isSeeking = false
+            seekSerial += 1
+            pendingSeek = position > 0.5 ? position : nil
+            loadedEntryId = entry.id
+            loadedURL = url
+            applyVolumes()
+            if wantsToPlay { armLoadWatchdog() }
+            target.load(url)
         }
-        activePlayer.volume = 1.0
-        if initialSeek > 0.5 {
-            activePlayer.seek(to: CMTime(seconds: initialSeek, preferredTimescale: 600), completionHandler: { _ in })
-        }
-
-        attachItemAndTimeObservers(player: activePlayer, item: item, track: track)
-
-        activePlayer.play()
-        isPlaying = true
-        isBuffering = false
-        updateNowPlayingInfo()
-        await onScrobble?(track, false)
-        #endif
+        prefetchUpcoming()
+        announceTrack()
+        publishNowPlaying()
+        persist(force: true)
     }
 
-    #if canImport(AVFoundation)
-    private func promotePreparedNext(_ upcoming: AVPlayer, fadeDuration: TimeInterval?) {
-        guard queue.advance() != nil, let newTrack = queue.currentTrack else { return }
-        playbackGeneration &+= 1
-        let oldPlayer = self.player
-        cleanupItemObservers()
-        nextPlayer = nil
-        nextTrackId = nil
-        isPreparingNext = false
+    private func announceTrack() {
+        guard let id = queue.currentEntry?.id, id != announcedEntryId else { return }
+        announcedEntryId = id
+        onTransition?(.trackChanged)
+    }
 
-        player = upcoming
-        attachPlayerStatusObserver(upcoming)
+    private func startIfWanted() {
+        guard wantsToPlay else {
+            finishBackground()
+            return
+        }
+        guard deckReady, !isSeeking else { return }
+        deck?.play()
+    }
+
+    private func performSeek(_ target: TimeInterval) {
+        // The "paused" an item sends as it ends must not be checked against the new position.
+        pauseCheck?.cancel()
+        isSeeking = true
+        seekSerial += 1
+        let serial = seekSerial
+        currentTime = target
+        tracker.didSeek(to: target)
+        deck?.seek(to: target) { [weak self] in
+            guard let self, serial == self.seekSerial else { return }
+            self.isSeeking = false
+            self.startIfWanted()
+        }
+    }
+
+    private func releaseDeck() {
+        deck?.invalidate()
+        deck = nil
+        deckReady = false
+        loadedEntryId = nil
+        loadedURL = nil
+        pendingSeek = nil
+        isSeeking = false
+        seekSerial += 1
+    }
+
+    // MARK: - Deck events
+
+    private func deck(_ source: AudioDeck, sent event: AudioDeckEvent) {
+        if let prepared = standby, prepared.deck === source {
+            switch event {
+            case .ready:
+                standby?.isReady = true
+            case .failed:
+                failedStandbyEntryId = prepared.entryId
+                discardStandby()
+            default:
+                break
+            }
+            return
+        }
+        guard source === deck else { return }
+        switch event {
+        case .ready(let length):
+            deckBecameReady(length)
+        case .playing:
+            pauseCheck?.cancel()
+            guard wantsToPlay else {
+                deck?.pause()
+                return
+            }
+            guard deckReady, !isSeeking else { return }
+            becamePlaying()
+        case .waiting:
+            // Before the first sound this is still loading.
+            guard wantsToPlay, deckReady, !isSeeking, state == .playing else { return }
+            enterStalled()
+        case .stalled:
+            guard wantsToPlay, deckReady else { return }
+            system?.activate()
+            enterStalled()
+            deck?.play()
+        case .paused:
+            checkForSystemPause()
+        case .time(let seconds):
+            tick(seconds)
+        case .ended:
+            trackEnded()
+        case .failed:
+            deckFailed()
+        }
+    }
+
+    private func deckBecameReady(_ length: TimeInterval?) {
+        guard !deckReady else { return }
+        deckReady = true
+        if let length, length.isFinite, length > 0 { duration = length }
+        if let position = pendingSeek {
+            pendingSeek = nil
+            performSeek(position)
+        } else {
+            startIfWanted()
+        }
+        publishNowPlaying()
+    }
+
+    private func becamePlaying() {
+        loadWork?.cancel()
+        loadWork = nil
+        stallWork?.cancel()
+        stallWork = nil
+        finishBackground()
+        isWaitingForNetwork = false
+        if state != .playing {
+            state = .playing
+            publishNowPlaying()
+        }
+    }
+
+    private func tick(_ seconds: TimeInterval) {
+        guard deckReady, !isSeeking, seconds.isFinite else { return }
+        let previous = currentTime
+        currentTime = max(0, seconds)
+        if let length = deck?.duration, length.isFinite, length > 0 { duration = length }
+        guard wantsToPlay else { return }
+        if seconds > previous {
+            // A report from before the network dropped may still be on its way. Only the player
+            // saying that it plays ends the wait.
+            if !isWaitingForNetwork { becamePlaying() }
+            emit(tracker.progress(to: seconds, duration: duration, now: scheduler.now))
+            consecutiveFailures = 0
+            serverRetries = 0
+            if let reloadedAt, seconds > reloadedAt + Self.reloadProvenAfter { self.reloadedAt = nil }
+        }
+        guard state == .playing else { return }
+        let remaining = duration - currentTime
+        prepareStandby(remaining: remaining)
+        startCrossfadeIfDue(remaining: remaining)
+        persist()
+        publishElapsed()
+    }
+
+    private func trackEnded() {
+        guard let entry = queue.currentEntry, entry.id == loadedEntryId else { return }
+        if wantsToPlay {
+            emit(tracker.progress(to: duration, duration: duration, now: scheduler.now))
+        }
+        currentTime = duration
+        if sleepTimer?.mode == .endOfTrack {
+            setSleepTimer(nil)
+            finishPlay()
+            wantsToPlay = false
+            releaseDeck()
+            if queue.advance() != nil {
+                startCurrent(at: 0)
+            } else {
+                endQueue()
+            }
+            onTransition?(.paused)
+            return
+        }
+        finishPlay()
+        if queue.repeatMode == .one {
+            tracker.begin(entryId: entry.id, track: entry.track, at: 0, now: scheduler.now)
+            performSeek(0)
+            return
+        }
+        loadedEntryId = nil
+        if queue.advance() != nil {
+            startCurrent(at: 0)
+            checkQueueRunningLow()
+        } else if canExtend {
+            waitForMore()
+        } else {
+            endQueue()
+        }
+    }
+
+    private func endQueue() {
+        wantsToPlay = false
+        resumeAfterInterruption = false
+        isAwaitingMore = false
+        deck?.pause()
+        cancelLoadWork()
+        currentTime = duration
+        state = .ended
+        finishBackground()
+        publishNowPlaying()
+        persist(force: true)
+        onTransition?(.ended)
+    }
+
+    /// Something outside the app paused the player. An ending or failing item also reports
+    /// "paused" first, so wait a moment before believing it.
+    private func checkForSystemPause() {
+        guard wantsToPlay, state == .playing, !isSeeking else { return }
+        let serial = loadSerial
+        pauseCheck?.cancel()
+        pauseCheck = scheduler.after(0.5) { [weak self] in
+            guard let self, serial == self.loadSerial, self.wantsToPlay, self.state == .playing,
+                  !self.isSeeking, self.currentTime < self.duration - 1.5 else { return }
+            self.systemPausedAt = self.scheduler.now
+            self.pauseNow()
+        }
+    }
+
+    // MARK: - Stalls and failures
+
+    private func armLoadWatchdog() {
+        loadWork?.cancel()
+        let serial = loadSerial
+        loadWork = scheduler.after(Self.loadTimeout) { [weak self] in
+            guard let self, serial == self.loadSerial, self.wantsToPlay, self.state == .loading else { return }
+            self.loadWork = nil
+            if self.deckReady {
+                // Ready but silent: treat it like a stall, which reloads once.
+                self.enterStalled()
+            } else {
+                self.deckFailed()
+            }
+        }
+    }
+
+    private func cancelLoadWork() {
+        loadWork?.cancel()
+        loadWork = nil
+        stallWork?.cancel()
+        stallWork = nil
+        retryWork?.cancel()
+        retryWork = nil
+        pauseCheck?.cancel()
+        pauseCheck = nil
+    }
+
+    /// The player keeps its item and waits: a silent app without a player is soon suspended.
+    private func enterStalled() {
+        isWaitingForNetwork = !network.status.isOnline && loadedURL?.isFileURL == false
+        state = .stalled
+        beginBackground()
+        publishNowPlaying()
+        if isWaitingForNetwork {
+            // Nothing to reload from; `networkChanged` does it when the network is back.
+            stallWork?.cancel()
+            stallWork = nil
+            persist(force: true)
+            return
+        }
+        guard stallWork == nil else { return }
+        let serial = loadSerial
+        stallWork = scheduler.after(Self.stallTimeout) { [weak self] in
+            guard let self, serial == self.loadSerial else { return }
+            self.stallWork = nil
+            guard self.state == .stalled, self.wantsToPlay else { return }
+            // A dead connection can stall forever; a fresh one usually works. When that one dies
+            // too, wait longer each time, as with a failing server.
+            let position = self.currentTime
+            let reloadNow = self.reloadedAt == nil
+            self.cancelLoadWork()
+            self.releaseDeck()
+            if reloadNow {
+                self.reloadedAt = position
+                self.startCurrent(at: position)
+            } else {
+                self.retryLater("Your music server isn't answering.", position: position)
+            }
+        }
+    }
+
+    private func waitForNetwork() {
+        let position = pendingSeek ?? currentTime
+        cancelLoadWork()
+        releaseDeck()
+        discardStandby()
+        currentTime = position
+        isWaitingForNetwork = true
+        state = wantsToPlay ? .stalled : .paused
+        holdBackgroundIfWanted()
+        publishNowPlaying()
+        persist(force: true)
+    }
+
+    private func networkChanged(_ status: NetworkStatus) {
+        discardStandby()
+        guard status.isOnline else {
+            guard wantsToPlay, loadedURL?.isFileURL == false else { return }
+            // Before the first sound there is nothing to keep; mid-song the player stays.
+            if state == .loading {
+                waitForNetwork()
+            } else if state == .stalled {
+                enterStalled()
+            }
+            return
+        }
+        if isWaitingForNetwork {
+            isWaitingForNetwork = false
+            // Its connection is likely dead by now, so the next start loads afresh.
+            if wantsToPlay { startCurrent(at: currentTime) } else { releaseDeck() }
+        } else if wantsToPlay, state == .stalled {
+            releaseDeck()
+            startCurrent(at: currentTime)
+        }
+    }
+
+    private func deckFailed() {
+        guard let entry = queue.currentEntry, loadedEntryId == entry.id, let url = loadedURL else { return }
+        let position = pendingSeek ?? currentTime
+        cancelLoadWork()
+        releaseDeck()
+        currentTime = position
+        if !url.isFileURL && !network.status.isOnline {
+            waitForNetwork()
+            return
+        }
+        if wantsToPlay {
+            state = .loading
+            beginBackground()
+        }
+        loadSerial += 1
+        let serial = loadSerial
+        let client = apiClient
+        run { [weak self] in
+            let problem = await client.diagnoseStream(url)
+            guard let self, serial == self.loadSerial, self.queue.currentEntry?.id == entry.id else { return }
+            self.recover(from: problem, url: url, position: position)
+        }
+    }
+
+    private func recover(from problem: StreamProblem, url: URL, position: TimeInterval) {
+        guard let entry = queue.currentEntry else { return }
+        // A song outside the library comes from an outside source. When that keeps refusing or
+        // failing, the song is the problem, not the listener's sign-in or their server.
+        let isOutside = entry.track.navidromeId == nil && !entry.track.inLibrary
+        let notAvailable = "This song isn't available right now."
+        switch problem {
+        case .unauthorized:
+            if isOutside, didRefreshSignIn {
+                unplayable(notAvailable)
+            } else {
+                refreshSignIn(position: position)
+            }
+        case .offline:
+            if network.status.isOnline {
+                retryLater("Your music server isn't reachable.", position: position)
+            } else {
+                waitForNetwork()
+            }
+        case .sourceFailed(let message):
+            if isOutside, serverRetries > 0 {
+                unplayable(notAvailable)
+            } else {
+                retryLater(message, position: position)
+            }
+        case .serverUnavailable(let message):
+            retryLater(message, position: position)
+        case .trackUnavailable(let message):
+            unplayable(message)
+        case .playable:
+            if reloadedAt == nil {
+                reloadedAt = position
+                startCurrent(at: position)
+            } else if url.isFileURL {
+                // The stored copy is broken; stream the song instead.
+                offline?.discardUnreadableFile(trackId: entry.track.id)
+                startCurrent(at: position)
+            } else {
+                unplayable("This song can't be played right now.")
+            }
+        }
+    }
+
+    private func refreshSignIn(position: TimeInterval) {
+        let message = "Sign in again to keep listening."
+        guard !didRefreshSignIn, let account, account.bearerToken != nil else {
+            stopWithError(message)
+            return
+        }
+        didRefreshSignIn = true
+        let serial = loadSerial
+        let client = apiClient
+        run { [weak self] in
+            let token = try? await client.refreshToken(for: account)
+            guard let self, serial == self.loadSerial else { return }
+            if token == nil {
+                self.stopWithError(message)
+            } else {
+                self.startCurrent(at: position)
+            }
+        }
+    }
+
+    private func retryLater(_ message: String, position: TimeInterval) {
+        guard serverRetries < Self.serverRetryDelays.count else {
+            stopWithError(message)
+            return
+        }
+        let delay = Self.serverRetryDelays[serverRetries]
+        serverRetries += 1
+        currentTime = position
+        state = wantsToPlay ? .stalled : .paused
+        holdBackgroundIfWanted()
+        publishNowPlaying()
+        let serial = loadSerial
+        retryWork = scheduler.after(delay) { [weak self] in
+            guard let self, serial == self.loadSerial, self.wantsToPlay else { return }
+            self.startCurrent(at: self.currentTime)
+        }
+    }
+
+    private func unplayable(_ message: String) {
+        guard let entry = queue.currentEntry else { return }
+        consecutiveFailures += 1
+        emit(tracker.abandon())
+        releaseDeck()
+        onTrackUnplayable?(entry.track, message)
+        if consecutiveFailures >= Self.maxFailuresInARow {
+            consecutiveFailures = 0
+            stopWithError("Playback stopped after \(Self.maxFailuresInARow) songs in a row couldn't be played.")
+        } else if queue.advance(userInitiated: true) != nil {
+            startCurrent(at: 0)
+        } else if canExtend, wantsToPlay {
+            waitForMore()
+        } else {
+            stopWithError(message)
+        }
+    }
+
+    private func stopWithError(_ message: String) {
+        wantsToPlay = false
+        cancelLoadWork()
+        releaseDeck()
+        state = .failed(message)
+        finishBackground()
+        publishNowPlaying()
+        persist(force: true)
+        onTransition?(.paused)
+    }
+
+    // MARK: - Gapless and crossfade
+
+    static func effectiveFade(duration: TimeInterval, setting: TimeInterval) -> TimeInterval {
+        guard setting > 0.25, duration > setting * 2.5 else { return 0 }
+        return min(setting, max(0, (duration - 6) / 3))
+    }
+
+    private func prepareStandby(remaining: TimeInterval) {
+        guard standby == nil, fading == nil, remaining > 0.5,
+              remaining <= max(18, settings.crossfadeDuration + 10),
+              sleepTimer?.mode != .endOfTrack,
+              let next = queue.peekNext(), next.id != loadedEntryId, next.id != failedStandbyEntryId,
+              let url = sourceURL(for: next.track), url.isFileURL || network.status.isOnline
+        else { return }
+        let prepared = newDeck()
+        prepared.volume = 0
+        standby = Standby(entryId: next.id, url: url, deck: prepared)
+        prepared.load(url)
+    }
+
+    private func discardStandby() {
+        standby?.deck.invalidate()
+        standby = nil
+    }
+
+    private func refreshStandby() {
+        if let prepared = standby, prepared.entryId != queue.peekNext()?.id {
+            discardStandby()
+        }
+    }
+
+    private func startCrossfadeIfDue(remaining: TimeInterval) {
+        let length = Self.effectiveFade(duration: duration, setting: settings.crossfadeDuration)
+        guard length > 0.25, remaining <= length, remaining > 0.2, fading == nil,
+              let prepared = standby, prepared.isReady, prepared.entryId == queue.peekNext()?.id,
+              let outgoing = deck, let outgoingTrack = queue.currentTrack
+        else { return }
+        outgoing.onEvent = nil
+        finishPlay()
+        queue.advance()
+        guard let entry = queue.currentEntry else { return }
+        standby = nil
+        deck = prepared.deck
+        deckReady = true
+        isSeeking = false
+        seekSerial += 1
+        pendingSeek = nil
+        loadedEntryId = entry.id
+        loadedURL = prepared.url
+        loadSerial += 1
+        tracker.begin(entryId: entry.id, track: entry.track, at: 0, now: scheduler.now)
+        serverRetries = 0
+        reloadedAt = nil
+        didRefreshSignIn = false
         currentTime = 0
-        duration = TimeInterval(max(newTrack.durationSec, 1))
-        scrobbleSubmittedForId = nil
-        completionSubmittedForId = nil
-        pausedAt = nil
+        let nextLength = prepared.deck.duration ?? 0
+        duration = nextLength > 0 ? nextLength : TimeInterval(max(entry.track.durationSec, 1))
 
-        if let item = upcoming.currentItem {
-            attachItemAndTimeObservers(player: upcoming, item: item, track: newTrack)
+        fading = Fading(deck: outgoing, track: outgoingTrack, start: scheduler.now, length: length)
+        fadeProgress = 0
+        applyVolumes()
+        prepared.deck.play()
+        fadeWork = scheduler.every(1.0 / 30.0) { [weak self] in
+            self?.stepFade()
         }
+        announceTrack()
+        prefetchUpcoming()
+        publishNowPlaying()
+        persist(force: true)
+        checkQueueRunningLow()
+    }
 
-        if let fadeDuration, fadeDuration > 0.2, let oldPlayer {
-            outgoingPlayer?.pause()
-            outgoingPlayer = oldPlayer
-            isCrossfading = true
-            upcoming.volume = 0
-            upcoming.play()
-            crossfadeTimer?.invalidate()
-            let startDate = Date()
-            crossfadeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] timer in
-                Task { @MainActor [weak self] in
-                    guard let self else {
-                        timer.invalidate()
-                        return
-                    }
-                    self.stepCrossfade(timer: timer, startDate: startDate, duration: fadeDuration)
-                }
+    private func stepFade() {
+        guard let fading else { return }
+        let progress = scheduler.now.timeIntervalSince(fading.start) / fading.length
+        fadeProgress = min(1, progress)
+        applyVolumes()
+        if progress >= 1 { completeFade() }
+    }
+
+    private func completeFade() {
+        fadeWork?.cancel()
+        fadeWork = nil
+        guard let finished = fading else { return }
+        finished.deck.invalidate()
+        fading = nil
+        fadeProgress = nil
+        applyVolumes()
+    }
+
+    private func level(_ track: Track?) -> Float {
+        LoudnessLeveller.volume(
+            gainDb: track?.gainDb,
+            enabled: settings.loudnessLevelling && capabilities.has(.loudness)
+        )
+    }
+
+    private func applyVolumes() {
+        let gains = fadeProgress.map { CrossfadeCurve.gains(progress: $0) }
+        deck?.volume = level(queue.currentTrack) * (gains?.incoming ?? 1) * sleepGain
+        if let fading {
+            fading.deck.volume = level(fading.track) * (gains?.outgoing ?? 0) * sleepGain
+        }
+    }
+
+    // MARK: - Sleep timer
+
+    /// Nil turns the timer off. The last ten seconds fade out.
+    public func setSleepTimer(_ mode: SleepTimerMode?) {
+        sleepWork?.cancel()
+        sleepWork = nil
+        sleepGain = 1
+        guard let mode else {
+            sleepTimer = nil
+            applyVolumes()
+            return
+        }
+        switch mode {
+        case .minutes(let minutes):
+            let endsAt = scheduler.now.addingTimeInterval(TimeInterval(max(1, minutes) * 60))
+            sleepTimer = SleepTimerStatus(mode: mode, endsAt: endsAt)
+        case .endOfTrack:
+            completeFade()
+            discardStandby()
+            sleepTimer = SleepTimerStatus(mode: mode, endsAt: nil)
+        }
+        applyVolumes()
+        sleepWork = scheduler.every(0.25) { [weak self] in
+            self?.sleepTick()
+        }
+    }
+
+    private func sleepTick() {
+        guard let timer = sleepTimer else { return }
+        let remaining: TimeInterval
+        if let endsAt = timer.endsAt {
+            remaining = endsAt.timeIntervalSince(scheduler.now)
+            if remaining <= 0 {
+                resumeAfterInterruption = false
+                if wantsToPlay { pauseNow() }
+                setSleepTimer(nil)
+                return
             }
         } else {
-            oldPlayer?.pause()
-            outgoingPlayer?.pause()
-            outgoingPlayer = nil
-            isCrossfading = false
-            upcoming.volume = 1.0
-            upcoming.play()
+            guard state == .playing else { return }
+            remaining = duration - (deck?.currentTime ?? currentTime)
         }
+        let fade = Self.sleepFadeLength
+        sleepGain = remaining >= fade ? 1 : CrossfadeCurve.gains(progress: 1 - remaining / fade).outgoing
+        applyVolumes()
+    }
 
-        isPlaying = true
-        isBuffering = false
-        updateNowPlayingInfo()
-        prefetchUpcoming(limit: 3)
-        if queue.shouldFetchMoreRadio() {
-            prefetchRadioInBackground()
-        }
-        notifyPersistSession(force: true)
-        Task {
-            await self.onScrobble?(newTrack, false)
-            await self.onPlaybackEvent?(newTrack, .playStart, 0, self.duration)
+    // MARK: - The system around us
+
+    /// A call or another app took the audio.
+    public func handleInterruptionBegan() {
+        // The system may have paused the player just before telling us why.
+        let justPaused = systemPausedAt.map { scheduler.now.timeIntervalSince($0) < 2 } ?? false
+        systemPausedAt = nil
+        resumeAfterInterruption = resumeAfterInterruption || wantsToPlay || justPaused
+        if wantsToPlay { pauseNow() }
+    }
+
+    /// Resumes only if music was playing when the interruption began.
+    public func handleInterruptionEnded(shouldResume: Bool) {
+        let resumeNow = resumeAfterInterruption && shouldResume
+        resumeAfterInterruption = false
+        if resumeNow { resume() }
+    }
+
+    /// Pauses when headphones or the car disconnect.
+    public func handleRouteChange(
+        reason: AudioRouteChangeKind,
+        previousOutputs: [String],
+        currentOutputs: [String]
+    ) {
+        guard AudioRoutePolicy.shouldPause(
+            reason: reason,
+            previousOutputs: previousOutputs,
+            currentOutputs: currentOutputs
+        ) else { return }
+        resumeAfterInterruption = false
+        if wantsToPlay { pause() }
+    }
+
+    /// The system restarted its audio services; every player object is dead.
+    public func handleMediaServicesReset() {
+        let position = pendingSeek ?? currentTime
+        completeFade()
+        discardStandby()
+        releaseDeck()
+        guard queue.currentEntry != nil else { return }
+        if wantsToPlay {
+            startCurrent(at: position)
+        } else {
+            currentTime = position
+            if state != .ended { state = .paused }
+            publishNowPlaying()
         }
     }
 
-    private func stepCrossfade(timer: Timer, startDate: Date, duration fadeDuration: TimeInterval) {
-        guard isCrossfading else {
-            timer.invalidate()
-            return
+    /// Call when the app comes back to the front.
+    public func handleForeground() {
+        if deckReady, !isSeeking, let seconds = deck?.currentTime, seconds.isFinite {
+            currentTime = seconds
         }
-        let elapsed = Date().timeIntervalSince(startDate)
-        let progress = fadeDuration > 0 ? min(1.0, elapsed / fadeDuration) : 1.0
-        let gains = CrossfadeCurve.gains(progress: progress)
-        outgoingPlayer?.volume = gains.outgoing
-        player?.volume = gains.incoming
-        if progress >= 1.0 {
-            timer.invalidate()
-            crossfadeTimer = nil
-            outgoingPlayer?.pause()
-            outgoingPlayer?.volume = 1.0
-            outgoingPlayer = nil
-            player?.volume = 1.0
-            isCrossfading = false
+        publishNowPlaying()
+    }
+
+    public func handleBackground() {
+        persist(force: true)
+    }
+
+    private func beginBackground() {
+        guard endBackground == nil else { return }
+        // iOS may end the task itself; the next call then has to take a new one.
+        endBackground = system?.beginBackgroundWork("CadenceTrackTransition") { [weak self] in
+            self?.endBackground = nil
         }
     }
 
-    private func attachItemAndTimeObservers(player targetPlayer: AVPlayer, item: AVPlayerItem, track _: Track) {
-        endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let finished = self.queue.currentTrack, self.completionSubmittedForId != finished.id {
-                    self.completionSubmittedForId = finished.id
-                    await self.onPlaybackEvent?(finished, .playComplete, self.duration, self.duration)
-                }
-                if let upcoming = self.nextPlayer,
-                   self.nextTrackId == self.peekNextTrack()?.id,
-                   upcoming.currentItem?.status != .failed {
-                    self.promotePreparedNext(upcoming, fadeDuration: nil)
-                } else {
-                    self.next()
-                }
-            }
-        }
-
-        failedObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemFailedToPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.isBuffering = false
-                if self.queue.currentIndex + 1 < self.queue.tracks.count {
-                    self.next()
-                } else {
-                    self.isPlaying = false
-                    self.updateNowPlayingInfo()
-                }
-            }
-        }
-
-        stalledObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemPlaybackStalled,
-            object: item,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                #if os(iOS)
-                try? AVAudioSession.sharedInstance().setActive(true)
-                #endif
-                self.isBuffering = true
-                if self.isPlaying {
-                    self.player?.play()
-                }
-                self.updateNowPlayingInfo()
-            }
-        }
-
-        let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
-        timeObserver = targetPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let sec = time.seconds
-                if sec.isFinite {
-                    self.currentTime = sec
-                }
-                if let itemDur = self.player?.currentItem?.duration.seconds, itemDur.isFinite, itemDur > 0 {
-                    self.duration = itemDur
-                    let remaining = itemDur - sec
-                    if remaining > 0.5 && remaining <= max(18.0, self.crossfadeDuration + 10.0) {
-                        self.prepareUpcomingTrack()
-                    }
-                    let effectiveFade = self.crossfadeDuration > 0.25 && itemDur > self.crossfadeDuration * 2.5
-                        ? min(self.crossfadeDuration, max(0, (itemDur - 6.0) / 3.0))
-                        : 0.0
-                    if effectiveFade > 0.25,
-                       self.isPlaying,
-                       !self.isCrossfading,
-                       remaining <= effectiveFade,
-                       remaining > 0.2,
-                       let upcoming = self.nextPlayer,
-                       self.nextTrackId == self.peekNextTrack()?.id,
-                       upcoming.currentItem?.status == .readyToPlay {
-                        self.promotePreparedNext(upcoming, fadeDuration: effectiveFade)
-                        return
-                    }
-                }
-                self.isBuffering = self.player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
-                if Date().timeIntervalSince(self.lastNowPlayingSync) >= 5.0 {
-                    self.updateNowPlayingElapsedOnly()
-                }
-                self.notifyPersistSession()
-                if let cur = self.queue.currentTrack,
-                   self.scrobbleSubmittedForId != cur.id,
-                   sec >= min(30, max(10, self.duration * 0.45)) {
-                    self.scrobbleSubmittedForId = cur.id
-                    await self.onScrobble?(cur, true)
-                }
-                if let cur = self.queue.currentTrack,
-                   self.completionSubmittedForId != cur.id,
-                   self.duration > 10,
-                   sec >= max(15, self.duration * 0.75) {
-                    self.completionSubmittedForId = cur.id
-                    await self.onPlaybackEvent?(cur, .playComplete, sec, self.duration)
-                }
-            }
-        }
-    }
-    #endif
-
-    #if canImport(AVFoundation)
-    private func attachPlayerStatusObserver(_ avPlayer: AVPlayer) {
-        statusObserver?.invalidate()
-        statusObserver = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
-            Task { @MainActor [weak self] in
-                guard let self, player === self.player else { return }
-                switch player.timeControlStatus {
-                case .playing:
-                    self.isPlaying = true
-                    self.isBuffering = false
-                case .paused:
-                    self.isPlaying = false
-                    self.isBuffering = false
-                case .waitingToPlayAtSpecifiedRate:
-                    self.isBuffering = true
-                @unknown default:
-                    break
-                }
-                self.updateNowPlayingElapsedOnly()
-            }
-        }
-    }
-    #endif
-
-    private func cleanupItemObservers() {
-        #if canImport(AVFoundation)
-        if let timeObserver, let player {
-            player.removeTimeObserver(timeObserver)
-            self.timeObserver = nil
-        }
-        if let endObserver {
-            NotificationCenter.default.removeObserver(endObserver)
-            self.endObserver = nil
-        }
-        if let failedObserver {
-            NotificationCenter.default.removeObserver(failedObserver)
-            self.failedObserver = nil
-        }
-        if let stalledObserver {
-            NotificationCenter.default.removeObserver(stalledObserver)
-            self.stalledObserver = nil
-        }
-        #endif
+    /// While sound is wanted but none is coming, iOS must not suspend the app.
+    private func holdBackgroundIfWanted() {
+        if wantsToPlay { beginBackground() } else { finishBackground() }
     }
 
-    #if os(iOS)
-    private func configureAudioSession() {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+    private func finishBackground() {
+        endBackground?()
+        endBackground = nil
+    }
 
-        if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
-        interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: session,
-            queue: .main
-        ) { [weak self] notification in
-            guard
-                let info = notification.userInfo,
-                let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
-                let type = AVAudioSession.InterruptionType(rawValue: rawType)
-            else { return }
-            let optionsRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if type == .began {
-                    self.cancelCrossfadeAndStandby()
-                    self.player?.pause()
-                    self.pausedAt = Date()
-                    self.isPlaying = false
-                    self.updateNowPlayingInfo()
-                    self.notifyPersistSession(force: true)
-                } else if type == .ended, options.contains(.shouldResume) {
-                    self.resume()
-                }
-            }
-        }
+    public var nowPlaying: NowPlayingSnapshot? {
+        guard let track = queue.currentTrack else { return nil }
+        let artwork = offline?.localArtworkURL(for: track.id)
+            ?? account.flatMap { apiClient.resolveURL(account: $0, rawPathOrURL: track.artworkURL) }
+        return NowPlayingSnapshot(
+            trackId: track.id,
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            duration: duration,
+            elapsed: currentTime,
+            isPlaying: state == .playing,
+            artworkKey: track.artworkURL,
+            artworkURL: artwork,
+            isLiked: track.isStarred,
+            isShuffled: queue.isShuffled,
+            repeatMode: queue.repeatMode
+        )
+    }
 
-        if let routeChangeObserver { NotificationCenter.default.removeObserver(routeChangeObserver) }
-        routeChangeObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.routeChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            let info = notification.userInfo
-            let rawReason = info?[AVAudioSessionRouteChangeReasonKey] as? UInt
-            let prevRoute = info?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
-            let previousOutputs = prevRoute?.outputs.map(\.portType.rawValue) ?? []
-            MainActor.assumeIsolated {
-                guard let self,
-                      let rawReason,
-                      let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason) else {
-                    return
-                }
-                let currentOutputs = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue)
-                let kind = AudioRouteChangeKind(avReason: reason)
-                if AudioRoutePolicy.shouldPause(
-                    reason: kind,
-                    previousOutputs: previousOutputs,
-                    currentOutputs: currentOutputs
-                ), (self.isPlaying || self.player?.timeControlStatus != .paused) {
-                    self.pause()
-                }
-            }
-        }
+    private func publishNowPlaying() {
+        guard let system else { return }
+        lastPublish = scheduler.now
+        system.publish(nowPlaying)
+    }
 
-        if let mediaResetObserver { NotificationCenter.default.removeObserver(mediaResetObserver) }
-        mediaResetObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.mediaServicesWereResetNotification,
-            object: session,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let wasPlaying = self.isPlaying
-                self.configureAudioSession()
-                self.configureRemoteCommands()
-                UIApplication.shared.beginReceivingRemoteControlEvents()
-                if wasPlaying {
-                    self.resume()
-                } else {
-                    self.updateNowPlayingInfo()
-                }
-            }
-        }
+    private func publishElapsed() {
+        if scheduler.now.timeIntervalSince(lastPublish) >= 5 { publishNowPlaying() }
+    }
 
-        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
-        foregroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.willEnterForegroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let player = self.player {
-                    self.isPlaying = player.timeControlStatus == .playing
-                    self.isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
-                    let sec = player.currentTime().seconds
-                    if sec.isFinite {
-                        self.currentTime = sec
-                    }
-                }
-                self.updateNowPlayingInfo()
-            }
-        }
+    // MARK: - Listening events
 
-        if let resignActiveObserver { NotificationCenter.default.removeObserver(resignActiveObserver) }
-        resignActiveObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.willResignActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.notifyPersistSession(force: true)
-            }
-        }
+    private func emit(_ signals: [ListeningSignal]) {
+        for signal in signals { emit(signal) }
+    }
 
-        if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
-        backgroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.notifyPersistSession(force: true)
-            }
-        }
+    private func emit(_ signal: ListeningSignal?) {
+        guard let signal, account?.isDemo != true else { return }
+        if case .started(let play) = signal { offline?.markPlayed(trackId: play.track.id) }
+        onListeningSignal?(signal)
+    }
 
-        if let terminateObserver { NotificationCenter.default.removeObserver(terminateObserver) }
-        terminateObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.willTerminateNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.notifyPersistSession(force: true)
-            }
+    private func finishPlay() {
+        emit(tracker.finish())
+    }
+
+    // MARK: - Session
+
+    private func persist(force: Bool = false) {
+        if !force, scheduler.now.timeIntervalSince(lastPersist) < 10 { return }
+        lastPersist = scheduler.now
+        onPersistSession?()
+    }
+
+    public func sessionSnapshot(selectedMood: String = "All") -> PlaybackSessionSnapshot? {
+        guard !queue.entries.isEmpty else { return nil }
+        // A finished queue starts over after a relaunch.
+        let finished = state == .ended && queue.upNext.isEmpty
+        return PlaybackSessionSnapshot(
+            tracks: queue.tracks,
+            currentIndex: finished ? 0 : queue.currentIndex,
+            currentTime: finished ? 0 : (pendingSeek ?? currentTime),
+            duration: duration,
+            contextTitle: queue.contextTitle,
+            radioSessionId: queue.radioSessionId,
+            radioMode: queue.radioMode,
+            isRadioActive: queue.isRadioActive,
+            isShuffled: queue.isShuffled,
+            repeatMode: queue.repeatMode,
+            selectedMood: selectedMood,
+            savedAt: scheduler.now,
+            context: context,
+            openPlay: tracker.record.flatMap { $0.started ? $0 : nil },
+            unshuffledOrder: queue.unshuffledOrder,
+            listenerAdded: queue.entries.indices.filter { queue.entries[$0].addedByListener }
+        )
+    }
+
+    /// Carries on the queue another device was playing, from its position.
+    public func continuePlaying(from report: PlaybackStateReport) {
+        guard report.queue.indices.contains(report.index) else { return }
+        let title = report.contextLabel
+        replaceQueue(context: PlaybackContext(kind: .tracks, title: title), at: report.positionSec) { queue in
+            queue.load(
+                tracks: report.queue,
+                startAt: report.index,
+                radioSessionId: report.radioSessionId,
+                contextTitle: title
+            )
         }
     }
 
-    private func configureRemoteCommands() {
-        let cc = MPRemoteCommandCenter.shared()
-        for cmd in [
-            cc.playCommand,
-            cc.pauseCommand,
-            cc.togglePlayPauseCommand,
-            cc.nextTrackCommand,
-            cc.previousTrackCommand,
-            cc.changePlaybackPositionCommand,
-        ] {
-            cmd.removeTarget(nil)
-            cmd.isEnabled = true
-        }
-
-        cc.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.runWithBackgroundTask(name: "CadenceRemotePlay") { [weak self] in
-                    self?.resume()
-                }
+    /// Shows a saved queue, paused at its saved position. Nothing is loaded until Play.
+    public func restoreSession(_ snapshot: PlaybackSessionSnapshot) {
+        guard snapshot.tracks.indices.contains(snapshot.currentIndex) else { return }
+        completeFade()
+        finishPlay()
+        releaseDeck()
+        discardStandby()
+        cancelLoadWork()
+        finishBackground()
+        queueGeneration &+= 1
+        loadSerial += 1
+        var restored = queue
+        restored.load(
+            tracks: snapshot.tracks,
+            startAt: snapshot.currentIndex,
+            radioSessionId: snapshot.radioSessionId,
+            radioMode: snapshot.radioMode,
+            contextTitle: snapshot.contextTitle
+        )
+        restored.isRadioActive = snapshot.isRadioActive
+        restored.repeatMode = snapshot.repeatMode
+        restored.restore(
+            shuffled: snapshot.isShuffled,
+            order: snapshot.unshuffledOrder,
+            listenerAdded: snapshot.listenerAdded
+        )
+        queue = restored
+        context = snapshot.context
+        currentTime = max(0, snapshot.currentTime)
+        duration = max(1, snapshot.duration)
+        wantsToPlay = false
+        isAwaitingMore = false
+        isWaitingForNetwork = false
+        state = .paused
+        announcedEntryId = queue.currentEntry?.id
+        if let play = snapshot.openPlay {
+            if play.track.id == queue.currentTrack?.id {
+                tracker.adopt(play, entryId: queue.currentEntry?.id)
+            } else {
+                emit(.ended(play, play.isComplete ? .playComplete : .skip))
             }
-            return .success
         }
-        cc.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.runWithBackgroundTask(name: "CadenceRemotePause") { [weak self] in
-                    self?.pause()
-                }
-            }
-            return .success
-        }
-        cc.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.runWithBackgroundTask(name: "CadenceRemoteToggle") { [weak self] in
-                    self?.togglePlayPause()
-                }
-            }
-            return .success
-        }
-        cc.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.runWithBackgroundTask(name: "CadenceRemoteNext") { [weak self] in
-                    self?.next()
-                }
-            }
-            return .success
-        }
-        cc.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.runWithBackgroundTask(name: "CadenceRemotePrevious") { [weak self] in
-                    self?.previous()
-                }
-            }
-            return .success
-        }
-        cc.changePlaybackPositionCommand.addTarget { [weak self] event in
-            guard let pos = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else {
-                return .commandFailed
-            }
-            Task { @MainActor [weak self] in
-                self?.seek(to: pos)
-            }
-            return .success
-        }
+        publishNowPlaying()
     }
-    #endif
-
-    private func updateNowPlayingElapsedOnly() {
-        #if os(iOS)
-        lastNowPlayingSync = Date()
-        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
-        info[MPMediaItemPropertyPlaybackDuration] = duration
-        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
-        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
-        #endif
-    }
-
-    private func updateNowPlayingInfo() {
-        #if os(iOS)
-        lastNowPlayingSync = Date()
-        guard let track = queue.currentTrack else {
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-            MPNowPlayingInfoCenter.default().playbackState = .stopped
-            return
-        }
-        let info: [String: Any] = [
-            MPMediaItemPropertyTitle: track.title,
-            MPMediaItemPropertyArtist: track.artist,
-            MPMediaItemPropertyAlbumTitle: track.album,
-            MPMediaItemPropertyPlaybackDuration: duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
-        ]
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
-
-        if let account = activeAccount,
-           let artURL = apiClient.resolveURL(account: account, rawPathOrURL: track.artworkURL) {
-            let trackId = track.id
-            Task { @MainActor [weak self] in
-                guard let self,
-                      let (data, _) = try? await URLSession.shared.data(from: artURL),
-                      let rawImage = UIImage(data: data),
-                      self.queue.currentTrack?.id == trackId else { return }
-                let square = self.squareArtworkImage(rawImage)
-                var updated = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-                updated[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: square.size) { _ in square }
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = updated
-            }
-        }
-        #endif
-    }
-
-    #if os(iOS)
-    private func squareArtworkImage(_ image: UIImage) -> UIImage {
-        let w = image.size.width
-        let h = image.size.height
-        guard w > 0, h > 0 else { return image }
-        let minDim = min(w, h)
-        let targetSide = min(minDim, 600)
-        guard abs(w - h) > 2 || minDim > 600 else { return image }
-        let scaleFactor = targetSide / minDim
-        let drawW = w * scaleFactor
-        let drawH = h * scaleFactor
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1.0
-        format.opaque = true
-        return UIGraphicsImageRenderer(size: CGSize(width: targetSide, height: targetSide), format: format).image { _ in
-            let x = (targetSide - drawW) / 2.0
-            let y = (targetSide - drawH) / 2.0
-            image.draw(in: CGRect(x: x, y: y, width: drawW, height: drawH))
-        }
-    }
-    #endif
 }

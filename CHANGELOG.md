@@ -2,7 +2,67 @@
 
 All notable changes to Cadence will be documented in this file.
 
-## Unreleased
+## [0.6.0] - 2026-12-26
+
+The server and both apps were rebuilt from the inside, with one design and the same words everywhere.
+
+### New
+
+- **Discover plays new artists.** About four in five songs come from artists you have never played. Every artist you like votes for the artists their fans also play, and those with the most votes come first.
+- **New releases:** albums and singles of the last months from the artists you play, and a New Release Mix that contains only those.
+- **Artist and album pages** for your library and for music you don't own yet.
+- **Statistics:** minutes, plays, streaks, top songs, artists, albums and genres for a week, a month, a year or all time, compared with the time before.
+- **Carry on from another device:** the queue and the exact position move between iPhone and PC.
+- **Don't play again:** hide a song or an artist from everything Cadence suggests. Settings lists what is hidden.
+- **Even volume:** the server measures how loud songs are and the apps play them at one level. Needs ffmpeg in the image (`WITH_FFMPEG=true`).
+- **Playlists:** create, rename and delete them, change their order, and add songs from any menu.
+- **Agents:** 27 tools instead of 14, on `/mcp` and as commands. `cadence login` stores a sign-in, `cadence mcp` uses it.
+
+### iPhone and CarPlay
+
+- Four places, Home, Discover, Library and Search, with stats, settings and lyrics one tap away.
+- A new player with a scrubber, sleep timer, AirPlay and queue. Swipe the cover to change songs. It also works in landscape and with very large text.
+- The queue can be reordered, cleared and undone.
+- Downloads run in the background, wait for Wi-Fi if you want, and stay under a limit you set.
+- Sound quality for Wi-Fi and mobile data is chosen separately.
+- CarPlay updates its lists in place, and shows Home, Discover, Library and what you downloaded.
+
+### Windows
+
+- New pages for Discover, artists, new releases and stats, and full-screen Now Playing with lyrics.
+- Queue, lyrics and details sit in a side panel that no longer blocks the rest of the app.
+- Song lists that sort, select several songs, drag into playlists and the queue, and work from the keyboard. Settings lists the shortcuts.
+- Pages use the whole window, from 960 pixels up to a wide monitor.
+- Choose the output device, keep liked songs on the computer, and get told when a new version is out.
+- Only one Cadence runs at a time, and it opens where you left it.
+- The password moved from the app's storage to the Windows Credential Manager.
+
+### Changed
+
+- **`/mcp` needs a sign-in** for everything except the health check. Use a Cadence session or the new `CADENCE_MCP_TOKEN`. `CADENCE_MCP_USERNAME` and `CADENCE_MCP_PASSWORD` alone no longer open it.
+- **Mixes stay the same all day** and change every morning, or with New version. Before, every visit shuffled them.
+- **Radio keeps to its song or artist,** never repeats a song in a session, and reacts to skips and finished songs.
+- **Plays are counted once.** Repeated, late or missing reports from the apps no longer change the numbers, and unknown values stay empty instead of being made up.
+- **Worth saving** shows songs you finished twice or liked. Nothing is saved on its own. In the Windows app, saving songs you like is a setting that is now off.
+- **Deep purple** is the only accent in both apps.
+
+### Fixed
+
+- Home and radio failed with an error when a request was cancelled while another one waited for the same result.
+- Songs that failed to load fell back to expired previews. The apps now hear why a song cannot play and skip it.
+- Passwords and tokens in addresses reached the access log.
+- Genres stayed empty for most songs.
+- Saving the same song twice at the same time downloaded it twice.
+- When the music catalog was down for a moment, a thin Discover Mix or an artist without a genre stayed for the whole day or longer. Cadence now keeps the last good answer and asks again. While the catalog hangs, pages stop waiting for it after a few seconds.
+- Saving and deleting failed for family members who may not start a library scan. The song is saved or deleted, and Navidrome notices it by itself.
+- A new download with an old date could be thrown out of the cache before it was played, and one that broke off could be played as if it were complete.
+- Removing a song from a playlist could remove a different one when the playlist had changed on another device. The apps now check first, and load the list again instead of writing over it.
+- "Song [Live]" and "Song [Remix]" counted as the studio version, so they could not be saved, and deleting one could delete the other.
+- One failed request left the whole library empty in the Windows app.
+- When a connection died without an error, for example on a weak mobile network, the music stayed silent. Both apps now load the song again at the same place.
+- Days and hours were wrong for listeners in New Zealand.
+- The first Home of a day took up to 15 seconds, because background lookups used up the catalog's request limit. They now let a waiting page go first, and songs prepared for a day without listening are used at the next visit.
+- Navidrome no longer receives sign-ins and trusted headers that were meant for Cadence.
 
 ## [0.5.1] - 2026-12-25
 

@@ -90,7 +90,8 @@ def verify_session_token(secret_key: str, token: str) -> str | None:
         session_id.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
-    if not hmac.compare_digest(sig, expected):
+    # As bytes: comparing text raises on a signature with other than ASCII characters
+    if not hmac.compare_digest(sig.encode("utf-8"), expected.encode("utf-8")):
         return None
     return session_id
 
@@ -102,56 +103,43 @@ async def create_user_session(
     password: str,
 ) -> tuple[str, int]:
     """Persist an authenticated session and return (bearer_token, expires_at)."""
-    session_id = secrets.token_urlsafe(24)
+    # Letters and digits only: a command would take a token with a leading "-" for an option
+    session_id = secrets.token_hex(24)
     expires_at = int(time.time()) + settings.session_ttl_seconds
     blob = seal_password(settings.cadence_secret_key, password)
     await db.store_auth_session(session_id, username, blob, expires_at)
     return sign_session_token(settings.cadence_secret_key, session_id), expires_at
 
 
-async def require_session(request: Request) -> UserSession:
-    """FastAPI dependency validating Bearer token or query ?token= (for AVPlayer streams)."""
-    settings: Settings = request.app.state.settings
-    auth_header = request.headers.get("Authorization", "")
-    token = ""
-    scheme, _, creds = auth_header.partition(" ")
-    if scheme.lower() == "bearer" and creds.strip():
-        token = creds.strip()
-    elif "token" in request.query_params:
-        token = request.query_params["token"].strip()
+async def session_for_token(db: Database, settings: Settings, token: str) -> UserSession:
+    """The signed-in user behind a session token. Raises 401 when it is not valid any more."""
+
+    def _refuse(reason: str) -> HTTPException:
+        return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=reason)
 
     if not token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing Cadence session token",
-        )
-
+        raise _refuse("Missing Cadence session token")
     session_id = verify_session_token(settings.cadence_secret_key, token)
     if not session_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid Cadence session token",
-        )
-
-    db: Database = request.app.state.db
+        raise _refuse("Invalid Cadence session token")
     row = await db.get_auth_session(session_id)
     if row is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Session expired or unknown",
-        )
-
+        raise _refuse("Session expired or unknown")
     try:
         password = unseal_password(settings.cadence_secret_key, row["secret_blob"])
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Session signature mismatch",
-        ) from exc
-
+        raise _refuse("Session signature mismatch") from exc
     return UserSession(
         session_id=session_id,
         username=row["username"],
         password=password,
         expires_at=row["expires_at"],
     )
+
+
+async def require_session(request: Request) -> UserSession:
+    """The signed-in user, from the Bearer header or `?token=` for players without headers."""
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        token = request.query_params.get("token", "")
+    return await session_for_token(request.app.state.db, request.app.state.settings, token.strip())

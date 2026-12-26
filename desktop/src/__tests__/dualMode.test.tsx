@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import {
@@ -271,8 +271,6 @@ describe("CrossfadeAudioEngine reset()", () => {
       peekNextTrack: () => null,
       onAdvanceFromAuto: () => null,
       onStatusChange: (s) => statuses.push({ isPlaying: s.isPlaying, duration: s.duration }),
-      onScrobble: () => {},
-      onRequestMoreRadio: () => {},
       onEndedNoNext: () => {},
       onControlNext: () => {},
       onControlPrev: () => {},
@@ -288,22 +286,14 @@ describe("CrossfadeAudioEngine reset()", () => {
   });
 });
 
-describe("Dual-mode UI flows (LoginScreen & Direct Navidrome isolation)", () => {
+describe("Sign-in and a plain Navidrome server", () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
     localStorage.clear();
-    if (!HTMLDialogElement.prototype.showModal) {
-      HTMLDialogElement.prototype.showModal = function showModal() {
-        this.setAttribute("open", "");
-      };
-    }
-    if (!HTMLDialogElement.prototype.close) {
-      HTMLDialogElement.prototype.close = function close() {
-        this.removeAttribute("open");
-        this.dispatchEvent(new Event("close"));
-      };
-    }
+    HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    };
   });
 
   afterEach(() => {
@@ -313,198 +303,103 @@ describe("Dual-mode UI flows (LoginScreen & Direct Navidrome isolation)", () => 
     vi.restoreAllMocks();
   });
 
-  it("shows live probe feedback, dual-mode guide, password toggle, and Demo CTA on LoginScreen", async () => {
+  const fillIn = (url: string, password = "pass123") => {
+    fireEvent.change(screen.getByLabelText("Server address"), { target: { value: url } });
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "alice" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: password } });
+  };
+
+  it("says which server answers, shows the password on request and offers demo mode", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith("/api/v1/capabilities")) {
-        return new Response("Not Found", { status: 404 });
-      }
       if (url.includes("/rest/ping.view")) {
         return jsonResponse({
-          "subsonic-response": {
-            status: "failed",
-            version: "1.16.1",
-            type: "navidrome",
-            openSubsonic: true,
-          },
+          "subsonic-response": { status: "failed", version: "1.16.1", type: "navidrome", openSubsonic: true },
         });
       }
       return new Response("Not Found", { status: 404 });
     }) as unknown as typeof fetch;
 
     render(<App />);
+    expect(screen.getByRole("button", { name: "Try demo mode" })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Server address"), { target: { value: "192.168.1.50:4533" } });
+    await waitFor(() => expect(screen.getByText("Navidrome server found, version 1.16.1")).toBeTruthy());
 
-    expect(screen.getByText("Direct Navidrome")).toBeTruthy();
-    expect(screen.getByText("Cadence Companion (Optional)")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Try Demo Mode/i })).toBeTruthy();
-
-    const urlInput = screen.getByLabelText(/Server URL/i) as HTMLInputElement;
-    fireEvent.change(urlInput, { target: { value: "192.168.1.50:4533" } });
-    fireEvent.blur(urlInput);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Direct Navidrome \/ OpenSubsonic server detected/i)).toBeTruthy();
-    });
-
-    const pwdInput = screen.getByLabelText("Password") as HTMLInputElement;
-    expect(pwdInput.type).toBe("password");
+    const password = screen.getByLabelText("Password") as HTMLInputElement;
+    expect(password.type).toBe("password");
     fireEvent.click(screen.getByRole("button", { name: "Show password" }));
-    expect(pwdInput.type).toBe("text");
+    expect(password.type).toBe("text");
   });
 
-  it("connects in Standalone Direct Navidrome mode with zero /api/v1/* calls after login", async () => {
-    const apiV1CallsAfterLogin: string[] = [];
-    let loggedIn = false;
-
+  it("stays on the sign-in screen and says why when the server refuses", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (loggedIn && url.includes("/api/v1/")) {
-        apiV1CallsAfterLogin.push(url);
-      }
-      if (url.endsWith("/api/v1/capabilities")) {
-        return new Response("Not Found", { status: 404 });
-      }
-      if (url.includes("/rest/ping.view")) {
+      if (String(input).includes("/rest/")) {
         return jsonResponse({
-          "subsonic-response": { status: "ok", version: "1.16.1", type: "navidrome" },
+          "subsonic-response": { status: "failed", error: { code: 40, message: "Wrong username or password" } },
         });
       }
-      if (url.includes("/rest/getAlbumList2.view")) {
-        return jsonResponse({
-          "subsonic-response": {
-            status: "ok",
-            albumList2: {
-              album: [{ id: "alb-9", name: "Obsidian Nights", artist: "Zaho", songCount: 10 }],
-            },
-          },
-        });
-      }
-      if (url.includes("/rest/getRandomSongs.view")) {
-        return jsonResponse({
-          "subsonic-response": {
-            status: "ok",
-            randomSongs: {
-              song: [{ id: "song-9", title: "Night Drive", artist: "Zaho", duration: 205 }],
-            },
-          },
-        });
-      }
-      if (url.includes("/rest/getPlaylists.view")) {
-        return jsonResponse({ "subsonic-response": { status: "ok", playlists: { playlist: [] } } });
-      }
-      if (url.includes("/rest/getArtists.view")) {
-        return jsonResponse({ "subsonic-response": { status: "ok", artists: { index: [] } } });
-      }
-      if (url.includes("/rest/getStarred2.view")) {
-        return jsonResponse({ "subsonic-response": { status: "ok", starred2: { song: [] } } });
-      }
-      if (url.includes("/rest/search3.view")) {
-        return jsonResponse({
-          "subsonic-response": {
-            status: "ok",
-            searchResult3: {
-              song: [{ id: "song-9", title: "Night Drive", artist: "Zaho", duration: 205 }],
-              album: [],
-              artist: [],
-            },
-          },
-        });
-      }
-      return jsonResponse({ "subsonic-response": { status: "ok" } });
+      return new Response("Not Found", { status: 404 });
     }) as unknown as typeof fetch;
 
     render(<App />);
-
-    fireEvent.change(screen.getByLabelText(/Server URL/i), {
-      target: { value: "http://192.168.1.50:4533" },
-    });
-    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "alice" } });
-    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "pass123" } });
-
-    fireEvent.click(screen.getByRole("button", { name: "Connect to Server" }));
-
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Play Library Radio/i })).toBeTruthy();
-    });
-
-    loggedIn = true;
-
-    expect(screen.getAllByText("Library Shuffle").length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/Direct Navidrome/i).length).toBeGreaterThan(0);
-    expect(screen.getByText("Night Drive")).toBeTruthy();
-
-    // Trigger Library Radio and Refresh in Direct Navidrome mode to prove zero /api/v1/* calls
-    fireEvent.click(screen.getByRole("button", { name: /Play Library Radio/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-
-    // Open Settings via interactive Crossfade button and verify Companion Only badge & app version
-    fireEvent.click(screen.getByRole("button", { name: "Open crossfade settings" }));
-    expect(screen.getByText("Companion Only")).toBeTruthy();
-    expect(screen.getAllByText(/^v\d+\.\d+\.\d+$/).length).toBeGreaterThanOrEqual(2);
-    const autoSaveToggle = screen.getByLabelText(
-      /Auto-save liked discovery songs to Navidrome/i
-    ) as HTMLInputElement;
-    expect(autoSaveToggle.disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
-
-    // Search in Direct Navidrome mode uses search3.view, never demo tracks or /api/v1/*
-    fireEvent.click(screen.getByRole("button", { name: /Search music/i }));
-    const searchInput = screen.getByLabelText("Search music");
-    fireEvent.change(searchInput, { target: { value: "Night" } });
-
-    await waitFor(() => {
-      expect(screen.getByText("From your library")).toBeTruthy();
-    });
-    expect(apiV1CallsAfterLogin).toEqual([]);
+    fillIn("http://192.168.1.50:4533", "wrong");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/password/i));
+    expect(screen.getByRole("heading", { name: "Sign in to Cadence" })).toBeTruthy();
   });
 
-  it("renders v0.4.0 adaptive Home, Listening Pulse, Smart Search Hub, and Mixes in Demo Mode", async () => {
+  it("hides what a plain Navidrome cannot do and never calls /api/v1 after sign-in", async () => {
+    const apiCalls: string[] = [];
+    let signedIn = false;
+    const song = { id: "song-9", title: "Night Drive", artist: "Marlowe Vale", album: "Night Kitchen", albumId: "alb-9", duration: 205 };
+    const ok = (body: object) => jsonResponse({ "subsonic-response": { status: "ok", ...body } });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v1/")) {
+        if (signedIn) apiCalls.push(url);
+        return new Response("Not Found", { status: 404 });
+      }
+      if (url.includes("/rest/ping.view")) return ok({ version: "1.16.1", type: "navidrome" });
+      if (url.includes("/rest/getAlbumList2.view")) {
+        return ok({ albumList2: { album: [{ id: "alb-9", name: "Night Kitchen", artist: "Marlowe Vale", songCount: 10 }] } });
+      }
+      if (url.includes("/rest/getRandomSongs.view")) return ok({ randomSongs: { song: [song] } });
+      if (url.includes("/rest/search3.view")) return ok({ searchResult3: { song: [song], album: [], artist: [] } });
+      if (url.includes("/rest/getPlaylists.view")) return ok({ playlists: { playlist: [] } });
+      if (url.includes("/rest/getArtists.view")) return ok({ artists: { index: [] } });
+      if (url.includes("/rest/getStarred2.view")) return ok({ starred2: { song: [] } });
+      return ok({});
+    }) as unknown as typeof fetch;
+
     render(<App />);
-    fireEvent.click(screen.getByRole("button", { name: /Try Demo Mode/i }));
+    fillIn("http://192.168.1.50:4533");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(screen.getByRole("navigation", { name: "Main" })).toBeTruthy());
+    signedIn = true;
 
-    await waitFor(() => {
-      expect(screen.getByText("Speed dial")).toBeTruthy();
-    });
+    const nav = screen.getByRole("navigation", { name: "Main" });
+    expect(within(nav).queryByRole("button", { name: "Discover" })).toBeNull();
+    expect(within(nav).queryByRole("button", { name: "Stats" })).toBeNull();
+    await waitFor(() => expect(screen.getAllByText("Night Drive").length).toBeGreaterThan(0));
+    expect(screen.queryByText(/Continue from/)).toBeNull();
 
-    // Live 2-page Speed Dial pagination
-    expect(screen.getByText("1 / 2")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Next Speed dial page" }));
-    expect(screen.getByText("2 / 2")).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "More for Night Drive" })[0]);
+    const actions = screen.getAllByRole("menuitem").map((item) => item.textContent);
+    expect(actions).toContain("Play next");
+    for (const missing of ["Don't play again", "Save to library", "Delete from library"]) {
+      expect(actions).not.toContain(missing);
+    }
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
 
-    // Worth Saving shelf and Listening Pulse card
-    expect(screen.getByText("Ready for your library")).toBeTruthy();
-    expect(screen.getByText("Evening R&B & Rap pulse")).toBeTruthy();
+    fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+    expect(screen.queryByText("Hidden songs and artists")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save songs I like" })).toBeNull();
 
-    // Open Listening Pulse dialog
-    fireEvent.click(screen.getByRole("button", { name: /View insights/i }));
-    expect(screen.getByText("MOST REPLAYED")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Close Listening Pulse" }));
+    fireEvent.click(within(nav).getByRole("button", { name: "Search" }));
+    fireEvent.change(screen.getByLabelText("Search songs, artists and albums"), { target: { value: "Night" } });
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Best match" })).toBeTruthy());
 
-    // Mixes & Radio view shows editorial and adaptive Time/Artist mixes
-    fireEvent.click(screen.getByRole("button", { name: /Mixes & Radio/i }));
-    expect(screen.getByText("Built around your artists & time")).toBeTruthy();
-    expect(screen.getAllByText("Evening Unwind").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Zaho Mix").length).toBeGreaterThan(0);
-
-    // Open My Supermix and verify Mix Tuner controls & Remix flow
-    fireEvent.click(screen.getAllByText("My Supermix")[0]);
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Deep Cuts" })).toBeTruthy();
-    });
-    expect(screen.getByRole("button", { name: "Familiar" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Balanced" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Discover" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "High Energy" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Remix" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Deep Cuts" }));
-    await waitFor(() => {
-      expect(screen.getByText(/Deep cuts/i)).toBeTruthy();
-    });
-
-    // Smart Search Hub replaces empty idle screen
-    fireEvent.click(screen.getByRole("button", { name: /Search music/i }));
-    expect(screen.getByText("Recent searches")).toBeTruthy();
-    expect(screen.getByText("Picked from your listening")).toBeTruthy();
-    expect(screen.getByText("Browse vibes")).toBeTruthy();
+    expect(apiCalls).toEqual([]);
   });
 });

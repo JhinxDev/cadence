@@ -6,21 +6,18 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from cadence import __version__
 from cadence.api.subsonic_proxy import router as subsonic_router
 from cadence.api.v1 import router as v1_router
-from cadence.clients.catalog import ExternalCatalogClient
-from cadence.clients.navidrome import NavidromeClient
+from cadence.clients.navidrome import NavidromeError
 from cadence.config import Settings, get_settings
-from cadence.db import Database
-from cadence.engine.mixes import DiscoveryEngine
+from cadence.logs import install_access_log_filter
 from cadence.mcp import router as mcp_router
-from cadence.providers.base import AudioProvider
-from cadence.providers.command import CommandAudioProvider
-from cadence.providers.preview import PreviewAudioProvider
+from cadence.services import CadenceService, ServiceError, explain_error, open_service
 
 logger = logging.getLogger("cadence")
 
@@ -52,17 +49,12 @@ class _SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
-def _build_provider(settings: Settings) -> AudioProvider:
-    if (
-        settings.cadence_provider.strip().lower() == "command"
-        and settings.cadence_provider_script.strip()
-    ):
-        return CommandAudioProvider(
-            script_path=settings.cadence_provider_script.strip(),
-            cache_dir=settings.stream_cache_dir,
-            max_cache_mb=settings.cadence_cache_max_mb,
-        )
-    return PreviewAudioProvider()
+async def _known_error(request: Request, exc: Exception) -> JSONResponse:
+    error = explain_error(exc)
+    if error is None:
+        raise exc
+    content = {"detail": error.message, **({"code": error.code} if error.code else {})}
+    return JSONResponse(content, status_code=error.status)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -70,6 +62,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        install_access_log_filter()
         if cfg.is_insecure_secret_key:
             logger.warning(
                 "CADENCE_SECRET_KEY is using a weak or placeholder value. "
@@ -83,32 +76,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "CADENCE_PROVIDER=command is set without CADENCE_PROVIDER_SCRIPT; "
                 "falling back to the default preview provider."
             )
-
-        db = Database(cfg.db_path)
-        await db.connect()
-        http_client = httpx.AsyncClient(
-            timeout=httpx.Timeout(12.0, read=30.0),
-            limits=httpx.Limits(max_connections=64, max_keepalive_connections=24),
-            follow_redirects=True,
-        )
-        navidrome = NavidromeClient(cfg.navidrome_url, http_client=http_client)
-        catalog = ExternalCatalogClient(db=db, http_client=http_client)
-        engine = DiscoveryEngine(db=db, navidrome=navidrome, catalog=catalog)
-        provider = _build_provider(cfg)
-
-        app.state.settings = cfg
-        app.state.db = db
-        app.state.http_client = http_client
-        app.state.navidrome = navidrome
-        app.state.catalog = catalog
-        app.state.engine = engine
-        app.state.provider = provider
-        try:
+        async with open_service(cfg) as service:
+            app.state.settings = cfg
+            app.state.db = service.db
+            app.state.http_client = service.http
+            app.state.service = service
             yield
-        finally:
-            await engine.aclose()
-            await http_client.aclose()
-            await db.close()
 
     app = FastAPI(
         title="Cadence Discovery Companion",
@@ -122,30 +95,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["Content-Range", "Accept-Ranges", "Content-Length"],
+        expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "X-Cadence-Preview"],
     )
+    for kind in (ServiceError, NavidromeError, httpx.HTTPError):
+        app.add_exception_handler(kind, _known_error)
     app.include_router(v1_router)
     app.include_router(subsonic_router)
     app.include_router(mcp_router)
 
     @app.get("/health")
     @app.get("/api/health")
-    async def health() -> dict[str, object]:
-        provider = getattr(app.state, "provider", None)
-        provider_name = str(getattr(provider, "name", cfg.effective_provider))
-        full_streaming = bool(getattr(provider, "supports_full_save", False))
-        nav_ok = await app.state.navidrome.server_reachable()
-        return {
-            "status": "ok",
-            "service": "cadence",
-            "version": __version__,
-            "mode": "companion",
-            "provider": provider_name,
-            "discovery_enabled": True,
-            "full_discovery_streaming": full_streaming,
-            "navidrome_reachable": nav_ok,
-            "mcp_enabled": True,
-        }
+    async def health(request: Request) -> dict[str, object]:
+        service: CadenceService = request.app.state.service
+        return await service.health()
 
     return app
 

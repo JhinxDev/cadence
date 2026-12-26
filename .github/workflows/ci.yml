@@ -44,4 +44,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t cadence-server:ci ./server
+      - run: docker build --build-arg WITH_FFMPEG=true -t cadence-server:ci ./server
+      - name: Measure a tone with the ffmpeg of the image
+        run: |
+          docker run --rm -i cadence-server:ci python - <<'PY'
+          import asyncio
+          import subprocess
+          from pathlib import Path
+
+          from cadence.loudness import LoudnessMeter
+
+          tone = Path("/tmp/tone.flac")
+          make = ["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=5", str(tone)]
+          subprocess.run(make, check=True)
+          found = asyncio.run(LoudnessMeter(None, Path("/tmp"))._measure(tone))
+          print(found)
+          assert found and -40 < found[0] < -5
+          PY
