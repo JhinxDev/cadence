@@ -127,6 +127,8 @@ struct SongRow: View {
     /// Replaces the artist line.
     var detail: String?
     var extra: [SongAction] = []
+    /// Shows a one-tap Save button.
+    var offersSave = false
     let play: () -> Void
 
     @Environment(AppModel.self) private var app
@@ -166,6 +168,7 @@ struct SongRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            if offersSave { saveButton }
             SongMenuButton(track: track, extra: extra)
                 .buttonStyle(.borderless)
         }
@@ -193,6 +196,29 @@ struct SongRow: View {
         .accessibilityAction(.default, play)
         .accessibilityActions { SongActionButtons(actions: actions) }
         .accessibilityIdentifier("song.row.\(track.id)")
+    }
+
+    @ViewBuilder
+    private var saveButton: some View {
+        if app.actions.savingIds.contains(track.id) {
+            ProgressView().frame(width: 44, height: 44)
+        } else if app.actions.isInLibrary(track) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.title3)
+                .foregroundStyle(Theme.success)
+                .frame(width: 44, height: 44)
+        } else {
+            Button {
+                Task { await app.actions.save([track]) }
+            } label: {
+                Image(systemName: "plus.circle")
+                    .font(.title3)
+                    .foregroundStyle(Theme.accentInk)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+        }
     }
 
     @ViewBuilder
@@ -258,11 +284,16 @@ extension View {
             ))
     }
 
-    /// The look of every full-screen list.
-    func pageList() -> some View {
+    /// The look of every full-screen list, with the wash of a cover behind it when given.
+    func pageList(wash: String? = nil) -> some View {
         listStyle(.plain)
             .scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, 0)
-            .pageBackground()
+            .background {
+                ZStack {
+                    Theme.canvas.ignoresSafeArea()
+                    if let wash { CoverWash(url: wash) }
+                }
+            }
     }
 }

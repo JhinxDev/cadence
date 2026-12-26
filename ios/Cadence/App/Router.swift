@@ -23,6 +23,7 @@ enum Route: Hashable {
     case playlist(PlaylistSummary)
     case mix(id: String, title: String)
     case genre(String)
+    case songs(title: String, tracks: [Track])
     case likedSongs
     case releases
     case searchResults(SearchCategory)

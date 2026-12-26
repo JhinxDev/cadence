@@ -76,6 +76,7 @@ struct RouteView: View {
         case .playlist(let playlist): PlaylistView(playlist: playlist)
         case .mix(let id, let title): MixView(id: id, title: title)
         case .genre(let name): GenreView(genre: name)
+        case .songs(let title, let tracks): SongListView(title: title, tracks: tracks)
         case .likedSongs: LikedSongsView()
         case .releases: ReleasesView()
         case .searchResults(let category): SearchResultsView(category: category)

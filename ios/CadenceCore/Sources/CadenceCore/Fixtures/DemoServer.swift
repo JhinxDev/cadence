@@ -228,9 +228,9 @@ public final class DemoServer: HTTPTransport {
         case .familiar:
             tracks = Array(known.prefix(14))
         case .discover:
-            tracks = fresh + library.filter { ($0.playCount ?? 0) == 0 }.prefix(4)
+            tracks = fresh + Array(library.filter { ($0.playCount ?? 0) == 0 }.prefix(4))
         case .balanced:
-            tracks = zip(known, fresh).flatMap { [$0, $1] } + known.dropFirst(fresh.count).prefix(4)
+            tracks = zip(known, fresh).flatMap { [$0, $1] } + Array(known.dropFirst(fresh.count).prefix(4))
         }
         if version > 0, !tracks.isEmpty {
             let shift = (version * 3) % tracks.count
@@ -352,7 +352,7 @@ public final class DemoServer: HTTPTransport {
     private func artist(_ name: String, _ state: State) -> Reply {
         let own = librarySongs(state).filter { $0.artist == name }
         let fresh = visible(DemoCatalog.allDiscoverySongs, in: state).filter { $0.artist == name }
-        let top = (own.sorted { ($0.playCount ?? 0) > ($1.playCount ?? 0) }.prefix(5)) + fresh
+        let top = Array(own.sorted { ($0.playCount ?? 0) > ($1.playCount ?? 0) }.prefix(5)) + fresh
         let albums = DemoCatalog.albums.filter { $0.artist == name }.map {
             Release(
                 id: $0.id, title: $0.title, artist: $0.artist, releaseDate: $0.year.map { "\($0)-03-01" } ?? "",

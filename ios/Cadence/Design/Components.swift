@@ -99,6 +99,32 @@ struct LoadState: View {
     }
 }
 
+/// The top of an album, mix, playlist or artist: large cover, title and a few lines.
+struct CollectionHeader<Lines: View>: View {
+    let title: String
+    let url: String?
+    var round = false
+    @ViewBuilder var lines: Lines
+
+    var body: some View {
+        VStack(spacing: Theme.Space.s) {
+            Artwork(url, side: 220, corner: Theme.Radius.large, round: round)
+                .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
+                .padding(.bottom, Theme.Space.s)
+            Text(title)
+                .font(.title2.bold())
+                .foregroundStyle(Theme.ink)
+                .accessibilityAddTraits(.isHeader)
+            lines
+                .font(.subheadline)
+                .foregroundStyle(Theme.inkSecondary)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, Theme.Space.s)
+    }
+}
+
 /// Play and Shuffle for a list, with room for one more button.
 struct PlayButtons<Extra: View>: View {
     let tracks: [Track]

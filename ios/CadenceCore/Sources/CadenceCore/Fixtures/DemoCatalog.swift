@@ -362,14 +362,14 @@ public enum DemoCatalog {
         switch mood {
         case "Chill":
             picks = Array(library.filter { ["R&B", "Acoustic", "Soul"].contains($0.genre ?? "") }.prefix(14))
-                + discovery.suffix(2)
+                + Array(discovery.suffix(2))
         case "Energize":
             picks = Array(library.filter { ["Hip-Hop", "Rock", "Electronic"].contains($0.genre ?? "") }.prefix(14))
-                + discovery.prefix(2)
+                + Array(discovery.prefix(2))
         case "Discover":
-            picks = allDiscoverySongs + library.prefix(4)
+            picks = allDiscoverySongs + Array(library.prefix(4))
         default:
-            picks = Array(libraryTracks + discovery + library.dropFirst(5).prefix(8))
+            picks = libraryTracks + discovery + Array(library.dropFirst(5).prefix(8))
         }
         return HomeFeed(
             mood: mood,
