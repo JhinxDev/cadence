@@ -115,15 +115,21 @@ final class CadenceUITests: XCTestCase {
         let original = songRowOrder()
         firstSongRow().press(forDuration: 1.2)
         app.buttons["Remove from playlist"].tap()
-        XCTAssertTrue(element("message.undo").waitForExistence(timeout: 5))
+        // Straight away: the message closes by itself after a few seconds.
+        tap("message.undo")
+        wait(for: "identifier == %@", original[0], on: firstSongRow())
+        XCTAssertEqual(songRowOrder(), original)
+
+        // Once more, to look at the message.
+        firstSongRow().press(forDuration: 1.2)
+        app.buttons["Remove from playlist"].tap()
+        XCTAssertTrue(element("message.bar").waitForExistence(timeout: 5))
         XCTAssertLessThanOrEqual(
             element("message.bar").frame.maxY, app.tabBars.buttons["Library"].frame.minY,
             "The message sits above the tab bar"
         )
         wait(for: "identifier != %@", original[0], on: firstSongRow())
         capture("playlist-removed")
-        tap("message.undo")
-        wait(for: "identifier == %@", original[0], on: firstSongRow())
 
         tap("playlist.add")
         XCTAssertTrue(app.navigationBars["Add songs"].waitForExistence(timeout: 5))
