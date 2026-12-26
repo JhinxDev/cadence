@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 1 || "$(uname -s)" != "Darwin" ]]; then
-  echo "Usage on macOS: bash scripts/qualify-ios.sh NEW_EVIDENCE_DIRECTORY" >&2
+# Which iPhone to test: the large one (with the core tests and the icon check), the small one,
+# or both when nothing is given.
+phone="${2:-both}"
+if [[ $# -lt 1 || $# -gt 2 || ! "$phone" =~ ^(large|small|both)$ || "$(uname -s)" != "Darwin" ]]; then
+  echo "Usage on macOS: bash scripts/qualify-ios.sh NEW_EVIDENCE_DIRECTORY [large|small]" >&2
   exit 2
 fi
 
-mkdir -p "$1" "$1/screenshots" "$1/screenshots-small"
+mkdir -p "$1"
 evidence="$(cd -- "$1" && pwd -P)"
 cd -- "$(dirname "$0")/.."
 root="$PWD"
@@ -34,8 +37,10 @@ trap cleanup EXIT
 } > "$evidence/toolchain.txt"
 
 # Verify iOS + CarPlay opaque RGB icons before building
-python3 "$root/scripts/verify_app_icons.py" "$root/ios/Cadence/Resources/Assets.xcassets/AppIcon.appiconset" \
-  2>&1 | tee "$evidence/appicon-check.log"
+if [[ "$phone" != small ]]; then
+  python3 "$root/scripts/verify_app_icons.py" "$root/ios/Cadence/Resources/Assets.xcassets/AppIcon.appiconset" \
+    2>&1 | tee "$evidence/appicon-check.log"
+fi
 
 # Generate Cadence.xcodeproj cleanly from ios/project.yml
 (cd "$root/ios" && xcodegen generate)
@@ -70,7 +75,16 @@ IFS=$'\t' read -r device_type runtime small_type <<< "$template"
 printf 'Device type: %s\nRuntime: %s\nSmall device type: %s\n' "$device_type" "$runtime" "$small_type" \
   > "$evidence/simulator.txt"
 
-device="$(xcrun simctl create "Cadence Qualification" "$device_type" "$runtime")"
+if [[ "$phone" != small ]]; then
+  device="$(xcrun simctl create "Cadence Qualification" "$device_type" "$runtime")"
+fi
+if [[ "$phone" != large && -n "$small_type" ]]; then
+  small="$(xcrun simctl create "Cadence Small" "$small_type" "$runtime")"
+fi
+if [[ -z "$device$small" ]]; then
+  echo "The newest iOS runtime has no small iPhone." >&2
+  exit 1
+fi
 
 xcodebuild_args=(
   -project "$root/ios/Cadence.xcodeproj"
@@ -81,11 +95,13 @@ xcodebuild_args=(
 )
 
 # Build the app and its UI tests first, so that compile errors show within minutes
-xcodebuild build-for-testing "${xcodebuild_args[@]}" -destination "platform=iOS Simulator,id=$device" \
+xcodebuild build-for-testing "${xcodebuild_args[@]}" -destination "platform=iOS Simulator,id=${device:-$small}" \
   2>&1 | tee "$evidence/ios-build.log"
 
-swift test --package-path "$root/ios/CadenceCore" --scratch-path "$scratch/core" \
-  2>&1 | tee "$evidence/core-tests.log"
+if [[ "$phone" != small ]]; then
+  swift test --package-path "$root/ios/CadenceCore" --scratch-path "$scratch/core" \
+    2>&1 | tee "$evidence/core-tests.log"
+fi
 
 # Boots a simulator with the clock, signal and battery that store pictures show
 boot() {
@@ -97,20 +113,28 @@ boot() {
 # A failed test must not stop the second phone or the export of the evidence
 failed=0
 
-boot "$device"
-export TEST_RUNNER_CADENCE_SCREENSHOT_DIR="$evidence/screenshots"
-xcodebuild test-without-building "${xcodebuild_args[@]}" \
-  -destination "platform=iOS Simulator,id=$device" \
-  -resultBundlePath "$evidence/CadenceUI.xcresult" \
-  -parallel-testing-enabled NO \
-  2>&1 | tee "$evidence/ios-tests.log" || failed=1
+if [[ -n "$device" ]]; then
+  mkdir -p "$evidence/screenshots"
+  boot "$device"
+  export TEST_RUNNER_CADENCE_SCREENSHOT_DIR="$evidence/screenshots"
+  xcodebuild test-without-building "${xcodebuild_args[@]}" \
+    -destination "platform=iOS Simulator,id=$device" \
+    -resultBundlePath "$evidence/CadenceUI.xcresult" \
+    -parallel-testing-enabled NO \
+    2>&1 | tee "$evidence/ios-tests.log" || failed=1
 
-xcrun xcresulttool get test-results summary --path "$evidence/CadenceUI.xcresult" \
-  > "$evidence/test-summary.json" || true
+  xcrun xcresulttool get test-results summary --path "$evidence/CadenceUI.xcresult" \
+    > "$evidence/test-summary.json" || true
+
+  # Export PNG attachments from xcresult as guaranteed fallback
+  xcrun xcresulttool export attachments \
+    --path "$evidence/CadenceUI.xcresult" \
+    --output-path "$evidence/screenshots-xcresult" || true
+fi
 
 # The crowded screens once more on a small phone without a home indicator
-if [[ -n "$small_type" ]]; then
-  small="$(xcrun simctl create "Cadence Small" "$small_type" "$runtime")"
+if [[ -n "$small" ]]; then
+  mkdir -p "$evidence/screenshots-small"
   boot "$small"
   export TEST_RUNNER_CADENCE_SCREENSHOT_DIR="$evidence/screenshots-small"
   only=()
@@ -124,10 +148,5 @@ if [[ -n "$small_type" ]]; then
     -parallel-testing-enabled NO \
     2>&1 | tee "$evidence/ios-small-tests.log" || failed=1
 fi
-
-# Export PNG attachments from xcresult as guaranteed fallback
-xcrun xcresulttool export attachments \
-  --path "$evidence/CadenceUI.xcresult" \
-  --output-path "$evidence/screenshots-xcresult" || true
 
 exit "$failed"
