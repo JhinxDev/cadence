@@ -42,7 +42,11 @@ final class SearchModel {
             problem = nil
             return
         }
-        guard text != results?.query else { return }
+        guard text != results?.query else {
+            isSearching = false
+            problem = nil
+            return
+        }
         isSearching = true
         try? await Task.sleep(for: .milliseconds(250))
         guard mine == generation, !Task.isCancelled else { return }
