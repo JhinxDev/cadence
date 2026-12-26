@@ -38,10 +38,6 @@ python3 "$root/scripts/verify_app_icons.py" "$root/ios/Cadence/Resources/Assets.
 # Generate Cadence.xcodeproj cleanly from ios/project.yml
 (cd "$root/ios" && xcodegen generate)
 
-# Run pure SwiftPM unit tests first
-swift test --package-path "$root/ios/CadenceCore" --scratch-path "$scratch/core" \
-  2>&1 | tee "$evidence/core-tests.log"
-
 # Select newest available iPhone simulator runtime
 xcrun simctl list runtimes -j > "$scratch/runtimes.json"
 template="$(python3 - "$scratch/runtimes.json" <<'PY'
@@ -67,19 +63,29 @@ IFS=$'\t' read -r device_type runtime <<< "$template"
 printf 'Device type: %s\nRuntime: %s\n' "$device_type" "$runtime" > "$evidence/simulator.txt"
 
 device="$(xcrun simctl create "Cadence Qualification" "$device_type" "$runtime")"
+
+xcodebuild_args=(
+  -project "$root/ios/Cadence.xcodeproj"
+  -scheme Cadence
+  -configuration Debug
+  -destination "platform=iOS Simulator,id=$device"
+  -derivedDataPath "$scratch/derived"
+  CODE_SIGNING_ALLOWED=NO
+)
+
+# Build the app and its UI tests first, so that compile errors show within minutes
+xcodebuild build-for-testing "${xcodebuild_args[@]}" 2>&1 | tee "$evidence/ios-build.log"
+
+swift test --package-path "$root/ios/CadenceCore" --scratch-path "$scratch/core" \
+  2>&1 | tee "$evidence/core-tests.log"
+
 xcrun simctl bootstatus "$device" -b > "$evidence/boot.log" 2>&1
 
 export TEST_RUNNER_CADENCE_SCREENSHOT_DIR="$evidence/screenshots"
 
-xcodebuild test \
-  -project "$root/ios/Cadence.xcodeproj" \
-  -scheme Cadence \
-  -configuration Debug \
-  -destination "platform=iOS Simulator,id=$device" \
-  -derivedDataPath "$scratch/derived" \
+xcodebuild test-without-building "${xcodebuild_args[@]}" \
   -resultBundlePath "$evidence/CadenceUI.xcresult" \
   -parallel-testing-enabled NO \
-  CODE_SIGNING_ALLOWED=NO \
   2>&1 | tee "$evidence/ios-tests.log"
 
 xcrun xcresulttool get test-results summary --path "$evidence/CadenceUI.xcresult" \

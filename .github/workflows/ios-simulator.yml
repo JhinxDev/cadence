@@ -26,7 +26,7 @@ concurrency:
 jobs:
   ios-simulator:
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
@@ -40,7 +40,7 @@ jobs:
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
-      - name: Run CadenceCore tests and iPhone Simulator UI snapshots
+      - name: Build the app, run CadenceCore tests and the iPhone UI tests
         run: bash scripts/qualify-ios.sh "$RUNNER_TEMP/cadence-ios-evidence"
       - name: Upload iOS Simulator evidence & screenshots
         if: always()
