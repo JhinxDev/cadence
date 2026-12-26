@@ -13,6 +13,11 @@ public struct PlaybackSessionSnapshot: Codable, Sendable, Equatable {
     public let repeatMode: RepeatMode
     public let selectedMood: String
     public let savedAt: Date
+    public let context: PlaybackContext?
+    /// The play that was under way, so that a relaunch does not count it twice.
+    public let openPlay: PlayRecord?
+    public let unshuffledOrder: [Int]?
+    public let listenerAdded: [Int]?
 
     public init(
         tracks: [Track],
@@ -26,7 +31,11 @@ public struct PlaybackSessionSnapshot: Codable, Sendable, Equatable {
         isShuffled: Bool = false,
         repeatMode: RepeatMode = .off,
         selectedMood: String = "All",
-        savedAt: Date = Date()
+        savedAt: Date = Date(),
+        context: PlaybackContext? = nil,
+        openPlay: PlayRecord? = nil,
+        unshuffledOrder: [Int]? = nil,
+        listenerAdded: [Int]? = nil
     ) {
         self.tracks = tracks
         self.currentIndex = currentIndex
@@ -40,71 +49,68 @@ public struct PlaybackSessionSnapshot: Codable, Sendable, Equatable {
         self.repeatMode = repeatMode
         self.selectedMood = selectedMood
         self.savedAt = savedAt
+        self.context = context
+        self.openPlay = openPlay
+        self.unshuffledOrder = unshuffledOrder
+        self.listenerAdded = listenerAdded
+    }
+
+    /// At most `limit` songs around the current one.
+    func windowed(limit: Int) -> PlaybackSessionSnapshot {
+        var start = 0
+        var kept = tracks
+        if tracks.count > limit {
+            start = max(0, min(currentIndex - 30, tracks.count - limit))
+            kept = Array(tracks[start..<min(tracks.count, start + limit)])
+        }
+        func shifted(_ positions: [Int]?) -> [Int]? {
+            positions?.map { $0 - start }.filter { kept.indices.contains($0) }
+        }
+        return PlaybackSessionSnapshot(
+            tracks: kept,
+            currentIndex: currentIndex - start,
+            currentTime: max(0, currentTime),
+            duration: max(1, duration),
+            contextTitle: contextTitle,
+            radioSessionId: radioSessionId,
+            radioMode: radioMode,
+            isRadioActive: isRadioActive,
+            isShuffled: isShuffled,
+            repeatMode: repeatMode,
+            selectedMood: selectedMood,
+            savedAt: savedAt,
+            context: context,
+            openPlay: openPlay,
+            unshuffledOrder: shifted(unshuffledOrder),
+            listenerAdded: shifted(listenerAdded)
+        )
     }
 }
 
 public final class PlaybackSessionStore: Sendable {
     private static let maxPersistedTracks = 150
     private let fileURL: URL
+    private let disk = DiskWriter(label: "dev.jhinx.cadence.session")
 
     public init(fileURL: URL? = nil) {
-        if let fileURL {
-            self.fileURL = fileURL
-        } else {
-            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("Cadence", isDirectory: true)
-            self.fileURL = appSupport.appendingPathComponent("playback-session.json")
-        }
+        self.fileURL = fileURL ?? AccountStorage.defaultRoot().appendingPathComponent("playback-session.json")
     }
 
+    /// Encodes and writes in the background.
     public func save(_ snapshot: PlaybackSessionSnapshot) {
-        guard !snapshot.tracks.isEmpty, snapshot.tracks.indices.contains(snapshot.currentIndex) else {
-            return
+        guard !snapshot.tracks.isEmpty, snapshot.tracks.indices.contains(snapshot.currentIndex) else { return }
+        disk.write(to: fileURL) {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            return try? encoder.encode(snapshot.windowed(limit: Self.maxPersistedTracks))
         }
-
-        let windowedTracks: [Track]
-        let adjustedIndex: Int
-        if snapshot.tracks.count > Self.maxPersistedTracks {
-            let halfBefore = 30
-            let start = max(0, min(snapshot.currentIndex - halfBefore, snapshot.tracks.count - Self.maxPersistedTracks))
-            let end = min(snapshot.tracks.count, start + Self.maxPersistedTracks)
-            windowedTracks = Array(snapshot.tracks[start..<end])
-            adjustedIndex = snapshot.currentIndex - start
-        } else {
-            windowedTracks = snapshot.tracks
-            adjustedIndex = snapshot.currentIndex
-        }
-
-        let compact = PlaybackSessionSnapshot(
-            tracks: windowedTracks,
-            currentIndex: adjustedIndex,
-            currentTime: max(0, snapshot.currentTime),
-            duration: max(1, snapshot.duration),
-            contextTitle: snapshot.contextTitle,
-            radioSessionId: snapshot.radioSessionId,
-            radioMode: snapshot.radioMode,
-            isRadioActive: snapshot.isRadioActive,
-            isShuffled: snapshot.isShuffled,
-            repeatMode: snapshot.repeatMode,
-            selectedMood: snapshot.selectedMood,
-            savedAt: snapshot.savedAt
-        )
-
-        let dir = fileURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(compact) else { return }
-        try? data.write(to: fileURL, options: .atomic)
     }
 
     public func load() -> PlaybackSessionSnapshot? {
-        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        guard let data = disk.read(fileURL) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let decoded = try? decoder.decode(PlaybackSessionSnapshot.self, from: data),
-              !decoded.tracks.isEmpty,
               decoded.tracks.indices.contains(decoded.currentIndex) else {
             return nil
         }
@@ -112,6 +118,10 @@ public final class PlaybackSessionStore: Sendable {
     }
 
     public func clear() {
-        try? FileManager.default.removeItem(at: fileURL)
+        disk.remove(fileURL)
+    }
+
+    public func flush() {
+        disk.flush()
     }
 }

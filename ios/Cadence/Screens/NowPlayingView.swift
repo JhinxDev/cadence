@@ -1,608 +1,426 @@
 import AVKit
-import SwiftUI
 import CadenceCore
-
-enum NowPlayingDrawerTab: String, CaseIterable {
-    case upNext = "Up Next"
-    case lyrics = "Lyrics"
-    case related = "Related"
-}
+import SwiftUI
 
 struct NowPlayingView: View {
-    @Environment(AppState.self) private var appState
+    private enum Panel: Identifiable {
+        case lyrics, queue
+        var id: Self { self }
+    }
+
+    @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var drawerTab: NowPlayingDrawerTab = .upNext
-    @State private var lyrics: LyricsResult?
-    @State private var relatedTracks: [Track] = []
-    @Namespace private var radioModeNamespace
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var panel: Panel?
 
     var body: some View {
-        let track = appState.player.queue.currentTrack
-        let heroTint = track?.inLibrary == false ? CadencePalette.accentDiscovery : CadencePalette.accentPrimary
+        let track = app.services.player.currentTrack
         ZStack {
-            AmbientObsidianBackdrop(tint: heroTint)
-
-            VStack(spacing: 12) {
-                HStack {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(CadencePalette.inkPrimary)
-                            .frame(width: 40, height: 40)
-                            .cadenceGlassCircle()
-                    }
-                    .buttonStyle(CadencePressStyle(pressedScale: 0.92))
-                    .accessibilityLabel("Minimize player")
-
-                    Spacer()
-
-                    Text((appState.player.queue.contextTitle ?? (appState.player.queue.isRadioActive ? "Cadence Mix" : "Now Playing")).uppercased())
-                        .font(.system(size: 11, weight: .bold))
-                        .tracking(1.2)
-                        .foregroundStyle(CadencePalette.inkSecondary)
-                        .lineLimit(1)
-
-                    Spacer()
-
-                    if let track {
-                        Menu {
-                            Button("Start Mix from This Song", systemImage: "dot.radiowaves.left.and.right") {
-                                Task {
-                                    await appState.playTrackAndStartRadio(track)
-                                    appState.showToast("Started mix from \(track.title)")
-                                }
-                            }
-
-                            if !track.inLibrary && appState.canSaveToLibrary {
-                                Button("Save to Navidrome", systemImage: "plus.circle") {
-                                    Task { await appState.saveToLibrary(track, star: false) }
-                                }
-                            }
-
-                            Button(
-                                track.isStarred ? "Remove Like" : "Like Song",
-                                systemImage: track.isStarred ? "heart.slash" : "heart"
-                            ) {
-                                Task { await appState.toggleStar(track) }
-                            }
-
-                            if appState.isDownloaded(track.id) {
-                                Button("Remove Offline Download", systemImage: "icloud.slash", role: .destructive) {
-                                    Task { await appState.removeOfflineDownload(track) }
-                                }
-                            } else {
-                                Button("Download Offline", systemImage: "arrow.down.circle") {
-                                    Task { await appState.downloadOffline([track]) }
-                                }
-                            }
-
-                            if track.inLibrary && appState.canDeleteFromLibrary {
-                                Button("Delete from Navidrome", systemImage: "trash", role: .destructive) {
-                                    appState.requestDeleteFromNavidrome(track)
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(CadencePalette.inkPrimary)
-                                .frame(width: 40, height: 40)
-                                .cadenceGlassCircle()
-                        }
-                        .accessibilityLabel("Song actions")
-                    } else {
-                        Color.clear.frame(width: 40, height: 40)
-                    }
+            Theme.canvas.ignoresSafeArea()
+            CoverWash(url: track?.artworkURL)
+            if let track {
+                layout(app.actions.current(track))
+                    .padding(.horizontal, Theme.Space.xl)
+                    .padding(.bottom, Theme.Space.s)
+            }
+        }
+        .foregroundStyle(Theme.ink)
+        .presentationDragIndicator(.visible)
+        .sheet(item: $panel) { panel in
+            Group {
+                switch panel {
+                case .lyrics: LyricsView()
+                case .queue: QueueView()
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
+            }
+            .environment(app)
+        }
+        .onChange(of: track == nil) { _, gone in
+            if gone { dismiss() }
+        }
+        .appLayer()
+    }
 
-                if let track {
+    @ViewBuilder
+    private func layout(_ track: Track) -> some View {
+        if verticalSize == .compact {
+            VStack(spacing: Theme.Space.s) {
+                topBar
+                HStack(spacing: Theme.Space.xl) {
+                    SwipeableCover(track: track)
                     ScrollView {
-                        VStack(spacing: 18) {
-                            ArtworkView(
-                                url: appState.artworkURL(for: track.artworkURL),
-                                title: track.title,
-                                subtitle: track.artist,
-                                cornerRadius: 22,
-                                accent: heroTint
-                            )
-                            .frame(width: 264, height: 264)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
-                            )
-                            .shadow(color: heroTint.opacity(appState.player.isPlaying ? 0.34 : 0.14), radius: 32, y: 16)
-                            .scaleEffect(appState.player.isPlaying ? 1.0 : 0.93)
-                            .animation(
-                                reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.42, bounce: 0.12),
-                                value: appState.player.isPlaying
-                            )
-                            .padding(.top, 4)
-
-                            // Title + Artist + Like bar
-                            HStack(alignment: .center, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 8) {
-                                        Text(track.title)
-                                            .font(.system(size: 22, weight: .bold))
-                                            .tracking(-0.3)
-                                            .foregroundStyle(CadencePalette.inkPrimary)
-                                            .lineLimit(1)
-                                        if !track.inLibrary {
-                                            Text("DISCOVERY")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .fixedSize(horizontal: true, vertical: false)
-                                                .layoutPriority(1)
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 3)
-                                                .background(CadencePalette.accentDiscovery.opacity(0.28), in: Capsule())
-                                                .foregroundStyle(CadencePalette.accentDiscovery)
-                                        }
-                                    }
-                                    Text(track.artist)
-                                        .font(.system(size: 15))
-                                        .foregroundStyle(CadencePalette.inkSecondary)
-                                        .lineLimit(1)
-                                }
-
-                                Spacer()
-
-                                Button {
-                                    Task { await appState.toggleStar(track) }
-                                } label: {
-                                    Image(systemName: track.isStarred ? "heart.fill" : "heart")
-                                        .font(.system(size: 22))
-                                        .foregroundStyle(track.isStarred ? CadencePalette.accentPrimary : CadencePalette.inkSecondary)
-                                        .frame(width: 44, height: 44)
-                                }
-                                .buttonStyle(CadencePressStyle(pressedScale: 0.88))
-                                .accessibilityLabel(track.isStarred ? "Unlike song" : "Like song")
-                                .sensoryFeedback(.impact(weight: .medium), trigger: track.isStarred)
-                            }
-                            .padding(.horizontal, 22)
-
-                            // Instant Save-to-Library pill for discovery tracks
-                            if !track.inLibrary && appState.canSaveToLibrary {
-                                Button {
-                                    Task { await appState.saveToLibrary(track, star: true) }
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        if appState.savingTrackIds.contains(track.id) {
-                                            ProgressView().tint(.white)
-                                        } else {
-                                            Image(systemName: "plus.circle.fill")
-                                        }
-                                        Text("Save permanently to Navidrome")
-                                            .font(.system(size: 14, weight: .bold))
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 44)
-                                    .foregroundStyle(CadencePalette.inkPrimary)
-                                    .cadenceGlassCapsule(tint: CadencePalette.accentDiscovery.opacity(0.45))
-                                }
-                                .buttonStyle(CadencePressStyle(pressedScale: 0.97))
-                                .sensoryFeedback(.success, trigger: track.inLibrary)
-                                .padding(.horizontal, 22)
-                            }
-
-                            // Scrubber isolated into child struct so 0.5s ticks don't re-render artwork/drawer
-                            NowPlayingScrubberView()
-                                .padding(.horizontal, 22)
-
-                            // Transport Controls
-                            HStack(spacing: 24) {
-                                Button {
-                                    appState.player.queue.toggleShuffle()
-                                    appState.persistPlaybackSession()
-                                } label: {
-                                    Image(systemName: "shuffle")
-                                        .font(.system(size: 18, weight: .semibold))
-                                        .foregroundStyle(appState.player.queue.isShuffled ? CadencePalette.accentPrimary : CadencePalette.inkSecondary)
-                                        .frame(width: 44, height: 44)
-                                }
-                                .buttonStyle(CadencePressStyle(pressedScale: 0.9))
-                                .accessibilityLabel("Toggle shuffle")
-                                .sensoryFeedback(.selection, trigger: appState.player.queue.isShuffled)
-
-                                Button {
-                                    appState.player.previous()
-                                } label: {
-                                    Image(systemName: "backward.fill")
-                                        .font(.system(size: 26))
-                                        .foregroundStyle(CadencePalette.inkPrimary)
-                                        .frame(width: 48, height: 48)
-                                }
-                                .buttonStyle(CadencePressStyle(pressedScale: 0.9))
-                                .accessibilityLabel("Previous track")
-
-                                Button {
-                                    appState.player.togglePlayPause()
-                                } label: {
-                                    if appState.player.isBuffering {
-                                        ZStack {
-                                            Circle()
-                                                .fill(CadencePalette.inkPrimary)
-                                                .frame(width: 66, height: 66)
-                                            ProgressView()
-                                                .tint(CadencePalette.canvasBase)
-                                        }
-                                    } else {
-                                        Image(systemName: appState.player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                            .font(.system(size: 66))
-                                            .foregroundStyle(CadencePalette.inkPrimary)
-                                    }
-                                }
-                                .buttonStyle(CadencePressStyle(pressedScale: 0.92))
-                                .accessibilityLabel(appState.player.isPlaying ? "Pause" : "Play")
-                                .sensoryFeedback(.impact(weight: .light), trigger: appState.player.isPlaying)
-
-                                Button {
-                                    appState.player.next()
-                                } label: {
-                                    Image(systemName: "forward.fill")
-                                        .font(.system(size: 26))
-                                        .foregroundStyle(CadencePalette.inkPrimary)
-                                        .frame(width: 48, height: 48)
-                                }
-                                .buttonStyle(CadencePressStyle(pressedScale: 0.9))
-                                .accessibilityLabel("Next track")
-
-                                AirPlayRouteButton()
-                                    .frame(width: 44, height: 44)
-                            }
-
-                            // 3-Tab Bottom Drawer: Up Next | Lyrics | Related
-                            VStack(spacing: 14) {
-                                Picker("Drawer", selection: $drawerTab) {
-                                    ForEach(NowPlayingDrawerTab.allCases, id: \.self) { tab in
-                                        Text(tab.rawValue).tag(tab)
-                                    }
-                                }
-                                .pickerStyle(.segmented)
-                                .padding(.horizontal, 20)
-
-                                drawerContent(current: track)
-                            }
-                            .padding(.top, 6)
-                            .padding(.bottom, 32)
-                        }
+                        controls(track)
                     }
-                    .scrollIndicators(.hidden)
-                    .cadenceScrollEdgeEffects()
-                    .task(id: track.id) {
-                        await loadTrackExtras(track)
-                    }
-                    .task(id: drawerTab) {
-                        if drawerTab == .related && relatedTracks.isEmpty {
-                            await loadRelatedTracks(track)
-                        }
-                    }
-                } else {
-                    Text("Nothing playing")
-                        .foregroundStyle(CadencePalette.inkSecondary)
+                    .scrollBounceBehavior(.basedOnSize)
                 }
             }
-        }
-        .alert(
-            "Delete from Navidrome?",
-            isPresented: Binding(
-                get: { appState.trackPendingDeletion != nil && appState.isNowPlayingPresented },
-                set: { if !$0 { appState.trackPendingDeletion = nil } }
-            ),
-            presenting: appState.trackPendingDeletion
-        ) { pendingTrack in
-            Button("Delete File", role: .destructive) {
-                Task { await appState.confirmDeleteFromNavidrome(pendingTrack) }
-            }
-            Button("Cancel", role: .cancel) {
-                appState.trackPendingDeletion = nil
-            }
-        } message: { pendingTrack in
-            Text("This permanently deletes \"\(pendingTrack.title)\" by \(pendingTrack.artist) from your Navidrome music library.")
-        }
-    }
-
-    @ViewBuilder
-    private func drawerContent(current: Track) -> some View {
-        switch drawerTab {
-        case .upNext:
-            VStack(alignment: .leading, spacing: 12) {
-                if appState.player.queue.isRadioActive {
-                    radioModeBar
-                        .padding(.horizontal, 20)
-                }
-
-                let upcoming = appState.player.queue.upNextTracks
-                if upcoming.isEmpty {
-                    Text("Queue ends after this track. Tap ... above to start a mix.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(CadencePalette.inkSecondary)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 8)
-                } else {
-                    LazyVStack(spacing: 10) {
-                        ForEach(Array(upcoming.enumerated()), id: \.element.id) { offset, nextTrack in
-                            TrackRowView(
-                                track: nextTrack,
-                                onTap: {
-                                    appState.player.jump(to: appState.player.queue.currentIndex + 1 + offset)
-                                },
-                                onStartRadio: {
-                                    Task { await appState.playTrackAndStartRadio(nextTrack) }
-                                }
-                            )
-                        }
+        } else if typeSize.isAccessibilitySize {
+            VStack(spacing: Theme.Space.s) {
+                topBar
+                ScrollView {
+                    VStack(spacing: Theme.Space.l) {
+                        SwipeableCover(track: track)
+                            .frame(maxWidth: 240)
+                        controls(track)
                     }
-                    .padding(.horizontal, 20)
                 }
             }
-
-        case .lyrics:
-            NowPlayingSyncedLyricsView(lyrics: lyrics, trackTitle: current.title)
-                .padding(.horizontal, 22)
-
-        case .related:
-            VStack(alignment: .leading, spacing: 12) {
-                Button {
-                    let targetMode: RadioMode = appState.isDiscoveryCompanionActive ? .discover : .balanced
-                    Task { await appState.playTrackAndStartRadio(current, mode: targetMode) }
-                } label: {
-                    Label(
-                        appState.isDiscoveryCompanionActive
-                            ? "Start Discover Mix from \(current.title)"
-                            : "Start Similar Mix from \(current.title)",
-                        systemImage: "dot.radiowaves.left.and.right"
-                    )
-                        .font(.system(size: 14, weight: .bold))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 44)
-                        .foregroundStyle(CadencePalette.inkPrimary)
-                        .cadenceGlassCapsule()
-                }
-                .buttonStyle(CadencePressStyle(pressedScale: 0.97))
-                .padding(.horizontal, 20)
-
-                if relatedTracks.isEmpty {
-                    Text("No related tracks loaded yet. Tap above to start a mix from this song.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(CadencePalette.inkSecondary)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 6)
-                } else {
-                    LazyVStack(spacing: 10) {
-                        ForEach(relatedTracks) { rel in
-                            TrackRowView(track: rel) {
-                                Task { await appState.playTrackAndStartRadio(rel) }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var radioModeBar: some View {
-        if #available(iOS 26, *) {
-            GlassEffectContainer(spacing: 8) {
-                radioModeButtons
-            }
-            .sensoryFeedback(.selection, trigger: appState.player.queue.radioMode)
         } else {
-            radioModeButtons
-                .sensoryFeedback(.selection, trigger: appState.player.queue.radioMode)
+            VStack(spacing: Theme.Space.l) {
+                topBar
+                SwipeableCover(track: track)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                controls(track)
+            }
         }
     }
 
-    private var radioModeButtons: some View {
-        HStack(spacing: 8) {
-            ForEach(RadioMode.allCases, id: \.self) { mode in
-                let active = appState.player.queue.radioMode == mode
-                Button {
-                    Task { await appState.switchRadioMode(mode) }
-                } label: {
-                    Text(mode.displayTitle)
-                        .font(.system(size: 12, weight: .bold))
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 7)
-                        .foregroundStyle(.white)
-                        .cadenceRadioChipSurface(
-                            active: active,
-                            modeId: mode.rawValue,
-                            namespace: radioModeNamespace
-                        )
+    private var topBar: some View {
+        HStack {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Close player")
+            .accessibilityIdentifier("player.close")
+            Text(app.services.player.queue.contextTitle ?? "")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.inkSecondary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+            // Keeps the title centered.
+            Color.clear.frame(width: 44, height: 44)
+        }
+        .padding(.top, Theme.Space.s)
+    }
+
+    private func controls(_ track: Track) -> some View {
+        VStack(spacing: Theme.Space.m) {
+            HStack(spacing: Theme.Space.s) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Button {
+                        if let albumId = track.albumId, !albumId.isEmpty {
+                            app.router.open(.album(id: albumId, title: track.album))
+                        }
+                    } label: {
+                        Text(track.title)
+                            .font(.title2.bold())
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .accessibilityHint("Opens the album")
+                    .accessibilityIdentifier("player.title")
+                    Button {
+                        app.router.open(.artist(name: track.artist, id: track.artistId))
+                    } label: {
+                        Text(track.artist)
+                            .font(.body)
+                            .foregroundStyle(Theme.accentInk)
+                            .lineLimit(1)
+                            .frame(minHeight: 32)
+                    }
+                    .accessibilityHint("Opens the artist")
+                    .accessibilityIdentifier("player.artist")
                 }
-                .buttonStyle(CadencePressStyle(pressedScale: 0.94))
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                likeButton(track)
+                SongMenuButton(track: track)
+                    .accessibilityIdentifier("player.more")
             }
-
-            if appState.isSwitchingRadioMode {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(CadencePalette.accentDiscovery)
-                    .padding(.leading, 4)
+            PlayerStatus()
+            Scrubber()
+            TransportButtons()
+            HStack(spacing: 0) {
+                Button {
+                    panel = .lyrics
+                } label: {
+                    barIcon("quote.bubble")
+                }
+                .accessibilityLabel("Lyrics")
+                .accessibilityIdentifier("player.lyrics")
+                RoutePicker()
+                    .frame(width: 44, height: 44)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("AirPlay")
+                SleepTimerMenu()
+                    .frame(maxWidth: .infinity)
+                Button {
+                    panel = .queue
+                } label: {
+                    barIcon("list.bullet")
+                }
+                .accessibilityLabel("Queue")
+                .accessibilityIdentifier("player.queue")
             }
+            .buttonStyle(.pressable)
+            .padding(.vertical, Theme.Space.xs)
+            .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.large))
         }
     }
 
-    private func loadTrackExtras(_ track: Track) async {
-        let trackId = track.id
-        lyrics = nil
-        relatedTracks = []
-        let fetchedLyrics = await appState.fetchLyrics(for: track)
-        guard appState.player.queue.currentTrack?.id == trackId else { return }
-        lyrics = fetchedLyrics
-        if drawerTab == .related {
-            await loadRelatedTracks(track)
+    private func likeButton(_ track: Track) -> some View {
+        let isLiked = app.actions.isLiked(track)
+        return Button {
+            Task { await app.actions.toggleLike(track) }
+        } label: {
+            Image(systemName: isLiked ? "heart.fill" : "heart")
+                .font(.title2)
+                .foregroundStyle(isLiked ? Theme.accentInk : Theme.ink)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.pressable)
+        .accessibilityLabel(isLiked ? "Remove like" : "Like")
+        .accessibilityAddTraits(isLiked ? .isSelected : [])
+        .accessibilityIdentifier("player.like")
     }
 
-    private func loadRelatedTracks(_ track: Track) async {
-        let trackId = track.id
-        let fetched = await appState.loadRelatedTracks(for: track)
-        guard appState.player.queue.currentTrack?.id == trackId else { return }
-        relatedTracks = fetched
+    private func barIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.title3)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
     }
 }
 
-private extension View {
-    @ViewBuilder
-    func cadenceRadioChipSurface(
-        active: Bool,
-        modeId: String,
-        namespace: Namespace.ID
-    ) -> some View {
-        if #available(iOS 26, *) {
-            self
-                .glassEffect(
-                    active
-                        ? .regular.tint(CadencePalette.accentDiscovery.opacity(0.75)).interactive()
-                        : .regular.interactive(),
-                    in: .capsule
-                )
-                .glassEffectID(active ? "selected-radio-mode" : "radio-\(modeId)", in: namespace)
-        } else {
-            self.background(
-                active ? CadencePalette.accentDiscovery : CadencePalette.surfaceElevated,
-                in: Capsule()
+/// The cover. Swipe it left for the next song, right for the one before.
+private struct SwipeableCover: View {
+    let track: Track
+    @Environment(AppModel.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var offset: CGFloat = 0
+
+    var body: some View {
+        Artwork(track.artworkURL, filling: 360, corner: Theme.Radius.large, trackId: track.id)
+            .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+            .offset(x: reduceMotion ? 0 : offset)
+            .gesture(
+                DragGesture(minimumDistance: 20)
+                    .onChanged { value in
+                        if abs(value.translation.width) > abs(value.translation.height) {
+                            offset = value.translation.width
+                        }
+                    }
+                    .onEnded { value in
+                        if offset < -60 {
+                            app.services.player.next()
+                        } else if offset > 60 {
+                            app.services.player.previous()
+                        }
+                        withAnimation(.easeOut(duration: 0.2)) { offset = 0 }
+                    }
+            )
+    }
+}
+
+/// One line when the song is not simply playing.
+private struct PlayerStatus: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let player = app.services.player
+        if let text = message(player) {
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(Theme.danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func message(_ player: AudioPlaybackController) -> String? {
+        if player.isWaitingForNetwork { return "Waiting for a connection" }
+        if case .failed(let reason) = player.state { return reason }
+        return nil
+    }
+}
+
+/// Only this follows the playback clock.
+private struct Scrubber: View {
+    @Environment(AppModel.self) private var app
+    @State private var dragged: TimeInterval?
+
+    var body: some View {
+        let player = app.services.player
+        let duration = max(player.duration, 1)
+        let position = min(max(dragged ?? player.currentTime, 0), duration)
+        VStack(spacing: -Theme.Space.s) {
+            ScrubLine(share: position / duration, isDragging: dragged != nil) { share in
+                dragged = share * duration
+            } onEnd: {
+                if let target = dragged { player.seek(to: target) }
+                dragged = nil
+            }
+            // VoiceOver gets an ordinary slider.
+            .accessibilityRepresentation {
+                Slider(value: Binding(get: { position }, set: { player.seek(to: $0) }), in: 0...duration)
+                    .accessibilityLabel("Position")
+                    .accessibilityValue("\(Format.time(position)) of \(Format.time(duration))")
+                    .accessibilityIdentifier("player.scrubber")
+            }
+            HStack {
+                Text(Format.time(position))
+                Spacer()
+                Text("-\(Format.time(duration - position))")
+            }
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(Theme.inkMuted)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// A thin line with a knob that grows while it is dragged. A tap jumps there.
+private struct ScrubLine: View {
+    let share: Double
+    let isDragging: Bool
+    let onDrag: (Double) -> Void
+    let onEnd: () -> Void
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = max(proxy.size.width, 1)
+            let filled = width * share
+            let knob: CGFloat = isDragging ? 24 : 12
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.ink.opacity(0.2))
+                Capsule().fill(Theme.accent).frame(width: filled)
+            }
+            .frame(height: 4)
+            .overlay(alignment: .leading) {
+                Circle()
+                    .fill(Theme.ink)
+                    .frame(width: knob, height: knob)
+                    .offset(x: filled - knob / 2)
+                    .animation(.easeOut(duration: 0.15), value: isDragging)
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { onDrag(min(max($0.location.x / width, 0), 1)) }
+                    .onEnded { _ in onEnd() }
             )
         }
+        .frame(height: 44)
     }
 }
 
-private struct NowPlayingScrubberView: View {
-    @Environment(AppState.self) private var appState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isDraggingScrubber = false
-    @State private var scrubPosition: Double = 0
+private struct TransportButtons: View {
+    @Environment(AppModel.self) private var app
 
     var body: some View {
-        let total = max(appState.player.duration, 1)
-        let value = isDraggingScrubber ? scrubPosition : appState.player.currentTime
-        let remaining = max(0, total - value)
-
-        VStack(spacing: 8) {
-            GeometryReader { geo in
-                let ratio = min(max(value / total, 0), 1)
-                let trackHeight: CGFloat = isDraggingScrubber ? 7 : 4
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.18))
-                        .frame(height: trackHeight)
-                    Capsule()
-                        .fill(CadencePalette.inkPrimary)
-                        .frame(width: max(trackHeight, geo.size.width * ratio), height: trackHeight)
-                    Circle()
-                        .fill(CadencePalette.inkPrimary)
-                        .frame(width: isDraggingScrubber ? 15 : 10, height: isDraggingScrubber ? 15 : 10)
-                        .offset(x: max(0, min(geo.size.width - 12, geo.size.width * ratio - 6)))
+        let player = app.services.player
+        let shuffled = player.queue.isShuffled
+        let repeatMode = player.queue.repeatMode
+        HStack {
+            button(
+                "shuffle", label: shuffled ? "Shuffle on" : "Shuffle off",
+                id: "player.shuffle", isOn: shuffled
+            ) { player.toggleShuffle() }
+            Spacer()
+            button("backward.fill", label: "Previous", id: "player.previous", size: .title) { player.previous() }
+            Spacer()
+            Button {
+                player.togglePlayPause()
+            } label: {
+                ZStack {
+                    Circle().fill(Theme.accent)
+                    if player.isBuffering {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
                 }
-                .frame(height: 26)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Playback position")
-            .accessibilityValue("\(formatSeconds(value)) of \(formatSeconds(total))")
-            .accessibilityAdjustableAction { direction in
-                let step = max(10, total * 0.05)
-                switch direction {
-                case .increment:
-                    appState.player.seek(to: min(total, value + step))
-                case .decrement:
-                    appState.player.seek(to: max(0, value - step))
-                @unknown default:
-                    break
-                }
+                .frame(width: 72, height: 72)
             }
+            .buttonStyle(.pressable)
+            .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+            .accessibilityIdentifier("player.playPause")
+            Spacer()
+            button("forward.fill", label: "Next", id: "player.next", size: .title) { player.next() }
+            Spacer()
+            button(
+                repeatMode == .one ? "repeat.1" : "repeat",
+                label: repeatMode == .off ? "Repeat off" : repeatMode == .all ? "Repeat all" : "Repeat one",
+                id: "player.repeat", isOn: repeatMode != .off
+            ) { player.cycleRepeatMode() }
+        }
+    }
+
+    private func button(
+        _ symbol: String, label: String, id: String, size: Font = .title3, isOn: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(size)
+                .foregroundStyle(isOn ? Theme.accentInk : Theme.ink)
+                .frame(minWidth: 48, minHeight: 48)
                 .contentShape(Rectangle())
-                .animation(reduceMotion ? nil : .spring(duration: 0.2, bounce: 0.0), value: isDraggingScrubber)
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { drag in
-                            isDraggingScrubber = true
-                            let pct = min(max(drag.location.x / max(geo.size.width, 1), 0), 1)
-                            scrubPosition = pct * total
-                        }
-                        .onEnded { drag in
-                            let pct = min(max(drag.location.x / max(geo.size.width, 1), 0), 1)
-                            isDraggingScrubber = false
-                            appState.player.seek(to: pct * total)
-                        }
-                )
-            }
-            .frame(height: 26)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Playback position")
-            .accessibilityValue("\(formatSeconds(value)) of \(formatSeconds(total))")
-            .accessibilityAdjustableAction { direction in
-                let step = max(10, total * 0.05)
-                switch direction {
-                case .increment:
-                    appState.player.seek(to: min(total, value + step))
-                case .decrement:
-                    appState.player.seek(to: max(0, value - step))
-                @unknown default:
-                    break
-                }
-            }
-
-            HStack {
-                Text(formatSeconds(value))
-                Spacer()
-                Text("-\(formatSeconds(remaining))")
-            }
-            .font(.system(size: 11, weight: .medium, design: .monospaced))
-            .monospacedDigit()
-            .foregroundStyle(CadencePalette.inkMuted)
         }
-    }
-
-    private func formatSeconds(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds))
-        return String(format: "%d:%02d", total / 60, total % 60)
+        .buttonStyle(.pressable)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+        .accessibilityIdentifier(id)
     }
 }
 
-private struct NowPlayingSyncedLyricsView: View {
-    @Environment(AppState.self) private var appState
-    let lyrics: LyricsResult?
-    let trackTitle: String
+private struct SleepTimerMenu: View {
+    @Environment(AppModel.self) private var app
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let lyrics, !lyrics.lines.isEmpty {
-                let currentMs = Int(appState.player.currentTime * 1000)
-                ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { idx, line in
-                    let isHighlighted = isLineActive(line, index: idx, in: lyrics.lines, currentMs: currentMs)
-                    Text(line.text)
-                        .font(.system(size: isHighlighted ? 19 : 16, weight: isHighlighted ? .bold : .medium))
-                        .foregroundStyle(isHighlighted ? CadencePalette.inkPrimary : CadencePalette.inkSecondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } else {
-                Text("No lyrics found for \(trackTitle).")
-                    .font(.system(size: 14))
-                    .foregroundStyle(CadencePalette.inkSecondary)
+        let player = app.services.player
+        let timer = player.sleepTimer
+        Menu {
+            ForEach([15, 30, 45, 60], id: \.self) { minutes in
+                Button("\(minutes) minutes") { player.setSleepTimer(.minutes(minutes)) }
             }
+            Button("End of song") { player.setSleepTimer(.endOfTrack) }
+            if timer != nil {
+                Button("Off", role: .destructive) { player.setSleepTimer(nil) }
+            }
+        } label: {
+            VStack(spacing: 0) {
+                Image(systemName: timer == nil ? "moon.zzz" : "moon.zzz.fill")
+                    .font(.title3)
+                if let timer {
+                    remaining(until: timer.endsAt)
+                        .font(.caption)
+                        .monospacedDigit()
+                }
+            }
+            .foregroundStyle(timer == nil ? Theme.ink : Theme.accentInk)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .accessibilityLabel(timer == nil ? "Sleep timer" : "Sleep timer on")
+        .accessibilityIdentifier("player.sleep")
     }
 
-    private func isLineActive(_ line: LyricsLine, index: Int, in lines: [LyricsLine], currentMs: Int) -> Bool {
-        guard let timeMs = line.timeMs, currentMs >= timeMs else { return false }
-        if index + 1 < lines.count, let nextMs = lines[index + 1].timeMs {
-            return currentMs < nextMs
-        }
-        return true
+    /// Counts down by itself; no end time means the song's end.
+    private func remaining(until end: Date?) -> Text {
+        let now = Date()
+        guard let end, end > now else { return Text("Song end") }
+        return Text(timerInterval: now...end, countsDown: true)
     }
 }
 
-struct AirPlayRouteButton: UIViewRepresentable {
+private struct RoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
-        let picker = AVRoutePickerView()
-        picker.tintColor = UIColor.white
-        picker.activeTintColor = UIColor(CadencePalette.accentPrimary)
-        return picker
+        let view = AVRoutePickerView()
+        view.tintColor = UIColor(Theme.ink)
+        view.activeTintColor = UIColor(Theme.accentInk)
+        view.prioritizesVideoDevices = false
+        return view
     }
 
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}

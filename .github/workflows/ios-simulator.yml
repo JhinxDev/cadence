@@ -26,7 +26,12 @@ concurrency:
 jobs:
   ios-simulator:
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 60
+    # One job per phone, so that the two test passes run side by side
+    strategy:
+      fail-fast: false
+      matrix:
+        phone: [large, small]
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
@@ -40,12 +45,12 @@ jobs:
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
-      - name: Run CadenceCore tests and iPhone Simulator UI snapshots
-        run: bash scripts/qualify-ios.sh "$RUNNER_TEMP/cadence-ios-evidence"
+      - name: Build the app and run the tests for the ${{ matrix.phone }} iPhone
+        run: bash scripts/qualify-ios.sh "$RUNNER_TEMP/cadence-ios-evidence" ${{ matrix.phone }}
       - name: Upload iOS Simulator evidence & screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cadence-ios-evidence
+          name: cadence-ios-evidence-${{ matrix.phone }}
           path: ${{ runner.temp }}/cadence-ios-evidence/
           retention-days: 7

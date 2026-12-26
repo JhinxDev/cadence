@@ -1,0 +1,261 @@
+/* Queue, lyrics and details: beside the page, over it, or docked below it. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+}
+
+.panel.is-side {
+  width: 360px;
+  border-left: 1px solid var(--stroke);
+}
+
+.panel.is-over {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(360px, calc(100% - 64px));
+  box-shadow: -16px 0 40px rgba(0, 0, 0, 0.5);
+  animation: panel-in 220ms var(--ease-drawer);
+}
+
+@keyframes panel-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+
+.panel.is-below {
+  grid-column: 2;
+  border-top: 1px solid var(--stroke);
+}
+
+.panel-resize {
+  height: 8px;
+  margin-top: -4px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.panel-resize:hover,
+.panel-resize:active {
+  background: var(--accent-soft);
+}
+
+.panel-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 8px 8px 0;
+  border-bottom: 1px solid var(--stroke);
+}
+
+.panel-head .tabs {
+  border-bottom: 0;
+}
+
+.panel-head > .icon-btn {
+  margin-bottom: 2px;
+}
+
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 8px 24px;
+}
+
+.panel-body > .empty,
+.queue > .empty {
+  padding: 24px 8px;
+}
+
+.queue {
+  min-height: 100%;
+}
+
+.queue-now {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 12px 4px 8px;
+}
+
+.queue-now-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.is-current-title {
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+
+.queue-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 8px 0;
+}
+
+.queue-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 20px 0 4px 8px;
+}
+
+.queue-head h3 {
+  flex: 1;
+}
+
+.queue-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+}
+
+/* Lyrics: large, and the sung line in the middle. */
+.lyrics-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.lyrics {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 8px;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+.lyrics.is-synced {
+  padding-block: 40%;
+}
+
+.lyrics.is-plain {
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.7;
+}
+
+.lyric {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--r-control);
+  text-align: left;
+  color: var(--ink-3);
+  transition: color 200ms var(--ease-out);
+}
+
+.lyric:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+
+.lyric.is-past {
+  color: var(--ink-3);
+}
+
+.lyric.is-current {
+  color: var(--ink);
+}
+
+.lyrics-wrap .follow {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  translate: -50% 0;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.lyrics-message {
+  padding: 24px 8px;
+}
+
+.details {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 0 8px;
+}
+
+.details-cover {
+  width: 100%;
+  max-width: 280px;
+  margin-bottom: 12px;
+}
+
+.details .btn {
+  margin-top: 8px;
+}
+
+.details-list {
+  width: 100%;
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+.details-list > div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--stroke);
+}
+
+.details-list dt {
+  color: var(--ink-3);
+}
+
+.details-related {
+  margin-top: 24px;
+}
+
+.details .song-table {
+  align-self: stretch;
+  margin: 0 -8px;
+}
+
+/* Docked below the page the panel is wide and short: cover beside the facts. */
+.panel.is-below .details {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  align-content: start;
+  column-gap: 24px;
+}
+
+.panel.is-below .details > * {
+  grid-column: 2;
+}
+
+.panel.is-below .details-cover {
+  grid-column: 1;
+  grid-row: 1 / span 5;
+  align-self: start;
+}
+
+.panel.is-below .details-list {
+  margin-top: 8px;
+}
+
+.panel.is-below .details > .details-related,
+.panel.is-below .details > .song-table {
+  grid-column: 1 / -1;
+}

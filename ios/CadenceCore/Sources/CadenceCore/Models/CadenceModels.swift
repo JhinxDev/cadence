@@ -79,6 +79,12 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
     public let playCount: Int?
     public let matchScore: Int?
     public let affinityLabel: String?
+    /// Change in dB that brings the track to the shared listening level. Nil: play unchanged.
+    public var gainDb: Double?
+    public let trackNumber: Int?
+    public let discNumber: Int?
+    /// When the library added the song (ISO 8601, Navidrome only).
+    public let addedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case id, title, artist, album, source, reason, year, genre, bpm, isrc
@@ -95,6 +101,10 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         case playCount = "play_count"
         case matchScore = "match_score"
         case affinityLabel = "affinity_label"
+        case gainDb = "gain_db"
+        case trackNumber = "track_number"
+        case discNumber = "disc_number"
+        case addedAt = "added_at"
     }
 
     public init(from decoder: Decoder) throws {
@@ -103,7 +113,8 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         self.title = try c.decode(String.self, forKey: .title)
         self.artist = try c.decode(String.self, forKey: .artist)
         self.album = try c.decodeIfPresent(String.self, forKey: .album) ?? ""
-        self.durationSec = try c.decodeIfPresent(Int.self, forKey: .durationSec) ?? 0
+        // Players report fractional lengths, so accept both.
+        self.durationSec = Int((try c.decodeIfPresent(Double.self, forKey: .durationSec) ?? 0).rounded())
         self.artworkURL = try c.decodeIfPresent(String.self, forKey: .artworkURL)
         self.source = try c.decodeIfPresent(TrackSource.self, forKey: .source) ?? .library
         self.inLibrary = try c.decodeIfPresent(Bool.self, forKey: .inLibrary) ?? true
@@ -122,6 +133,10 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         self.playCount = try c.decodeIfPresent(Int.self, forKey: .playCount)
         self.matchScore = try c.decodeIfPresent(Int.self, forKey: .matchScore)
         self.affinityLabel = try c.decodeIfPresent(String.self, forKey: .affinityLabel)
+        self.gainDb = try c.decodeIfPresent(Double.self, forKey: .gainDb)
+        self.trackNumber = try c.decodeIfPresent(Int.self, forKey: .trackNumber)
+        self.discNumber = try c.decodeIfPresent(Int.self, forKey: .discNumber)
+        self.addedAt = try c.decodeIfPresent(String.self, forKey: .addedAt)
     }
 
     public init(
@@ -147,7 +162,11 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         artistId: String? = nil,
         playCount: Int? = nil,
         matchScore: Int? = nil,
-        affinityLabel: String? = nil
+        affinityLabel: String? = nil,
+        gainDb: Double? = nil,
+        trackNumber: Int? = nil,
+        discNumber: Int? = nil,
+        addedAt: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -172,6 +191,10 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         self.playCount = playCount
         self.matchScore = matchScore
         self.affinityLabel = affinityLabel
+        self.gainDb = gainDb
+        self.trackNumber = trackNumber
+        self.discNumber = discNumber
+        self.addedAt = addedAt
     }
 
     public var formattedDuration: String {
@@ -468,9 +491,11 @@ public struct HomeFeed: Codable, Sendable {
     public let listeningPulse: ListeningPulse?
     public let generatedAt: Int?
     public let timeBucket: String?
+    public let newReleases: [Release]
 
     enum CodingKeys: String, CodingKey {
         case mood, moods
+        case newReleases = "new_releases"
         case speedDial = "speed_dial"
         case quickPicks = "quick_picks"
         case madeForYou = "made_for_you"
@@ -497,6 +522,7 @@ public struct HomeFeed: Codable, Sendable {
         self.listeningPulse = try c.decodeIfPresent(ListeningPulse.self, forKey: .listeningPulse)
         self.generatedAt = try c.decodeIfPresent(Int.self, forKey: .generatedAt)
         self.timeBucket = try c.decodeIfPresent(String.self, forKey: .timeBucket)
+        self.newReleases = try c.decodeIfPresent([Release].self, forKey: .newReleases) ?? []
     }
 
     public init(
@@ -511,7 +537,8 @@ public struct HomeFeed: Codable, Sendable {
         worthSaving: [Track] = [],
         listeningPulse: ListeningPulse? = nil,
         generatedAt: Int? = nil,
-        timeBucket: String? = nil
+        timeBucket: String? = nil,
+        newReleases: [Release] = []
     ) {
         self.mood = mood
         self.moods = moods
@@ -525,6 +552,7 @@ public struct HomeFeed: Codable, Sendable {
         self.listeningPulse = listeningPulse
         self.generatedAt = generatedAt
         self.timeBucket = timeBucket
+        self.newReleases = newReleases
     }
 }
 
@@ -736,7 +764,10 @@ public struct SearchSuggestions: Codable, Sendable {
 }
 
 public struct LyricsLine: Identifiable, Codable, Hashable, Sendable {
-    public var id: String { "\(timeMs ?? -1)-\(text)" }
+    /// Unique within one `LyricsResult`, even when the same words repeat.
+    public var id: String { "\(index)-\(timeMs ?? -1)" }
+    /// Position in the song's lines, set by `LyricsResult`.
+    public private(set) var index: Int
     public let timeMs: Int?
     public let text: String
 
@@ -746,8 +777,24 @@ public struct LyricsLine: Identifiable, Codable, Hashable, Sendable {
     }
 
     public init(timeMs: Int? = nil, text: String) {
+        self.index = 0
         self.timeMs = timeMs
         self.text = text
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.index = 0
+        self.timeMs = try c.decodeIfPresent(Int.self, forKey: .timeMs)
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+    }
+
+    static func numbered(_ lines: [LyricsLine]) -> [LyricsLine] {
+        lines.enumerated().map { offset, line in
+            var copy = line
+            copy.index = offset
+            return copy
+        }
     }
 }
 
@@ -776,8 +823,20 @@ public struct LyricsResult: Codable, Sendable {
         self.artist = artist
         self.synced = synced
         self.source = source
-        self.lines = lines
+        self.lines = LyricsLine.numbered(lines)
         self.plainText = plainText
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            title: try c.decodeIfPresent(String.self, forKey: .title) ?? "",
+            artist: try c.decodeIfPresent(String.self, forKey: .artist) ?? "",
+            synced: try c.decodeIfPresent(Bool.self, forKey: .synced) ?? false,
+            source: try c.decodeIfPresent(String.self, forKey: .source) ?? "none",
+            lines: try c.decodeIfPresent([LyricsLine].self, forKey: .lines) ?? [],
+            plainText: try c.decodeIfPresent(String.self, forKey: .plainText)
+        )
     }
 }
 
@@ -792,9 +851,15 @@ public struct ServerCapabilities: Codable, Sendable, Equatable {
     public let libraryDeleteEnabled: Bool?
     public let lyricsEnabled: Bool
     public let subsonicProxyEnabled: Bool
+    /// Raw feature flags. Use `has(_:)`.
+    public let features: [String]
+
+    public func has(_ feature: ServerFeature) -> Bool {
+        features.contains(feature.rawValue)
+    }
 
     enum CodingKeys: String, CodingKey {
-        case service, version, mode, provider
+        case service, version, mode, provider, features
         case discoveryEnabled = "discovery_enabled"
         case fullDiscoveryStreaming = "full_discovery_streaming"
         case saveToLibraryEnabled = "save_to_library_enabled"
@@ -813,7 +878,8 @@ public struct ServerCapabilities: Codable, Sendable, Equatable {
         saveToLibraryEnabled: Bool = false,
         libraryDeleteEnabled: Bool? = nil,
         lyricsEnabled: Bool = true,
-        subsonicProxyEnabled: Bool = true
+        subsonicProxyEnabled: Bool = true,
+        features: [String] = []
     ) {
         self.service = service
         self.version = version
@@ -825,6 +891,22 @@ public struct ServerCapabilities: Codable, Sendable, Equatable {
         self.libraryDeleteEnabled = libraryDeleteEnabled
         self.lyricsEnabled = lyricsEnabled
         self.subsonicProxyEnabled = subsonicProxyEnabled
+        self.features = features
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        service = try c.decode(String.self, forKey: .service)
+        version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
+        mode = try c.decodeIfPresent(String.self, forKey: .mode)
+        provider = try c.decodeIfPresent(String.self, forKey: .provider)
+        discoveryEnabled = try c.decodeIfPresent(Bool.self, forKey: .discoveryEnabled) ?? false
+        fullDiscoveryStreaming = try c.decodeIfPresent(Bool.self, forKey: .fullDiscoveryStreaming) ?? false
+        saveToLibraryEnabled = try c.decodeIfPresent(Bool.self, forKey: .saveToLibraryEnabled) ?? false
+        libraryDeleteEnabled = try c.decodeIfPresent(Bool.self, forKey: .libraryDeleteEnabled)
+        lyricsEnabled = try c.decodeIfPresent(Bool.self, forKey: .lyricsEnabled) ?? true
+        subsonicProxyEnabled = try c.decodeIfPresent(Bool.self, forKey: .subsonicProxyEnabled) ?? true
+        features = try c.decodeIfPresent([String].self, forKey: .features) ?? []
     }
 
     public static let standaloneSubsonic = ServerCapabilities(
@@ -860,5 +942,12 @@ public struct UserAccount: Codable, Sendable, Equatable {
         self.password = password
         self.bearerToken = bearerToken
         self.isDemo = isDemo
+    }
+
+    /// Stable identity of the signed-in user on one server. Used for per-account storage.
+    public var accountKey: String {
+        let base = CadenceAPIClient.normalizedBaseURL(serverURL).lowercased()
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "\(base)::\(user)"
     }
 }

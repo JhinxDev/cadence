@@ -1,18 +1,7 @@
 import Foundation
-
-public enum CadenceAPIError: LocalizedError {
-    case invalidURL
-    case unauthorized
-    case serverError(String)
-
-    public var errorDescription: String? {
-        switch self {
-        case .invalidURL: return "Invalid server URL"
-        case .unauthorized: return "Session expired or invalid credentials"
-        case .serverError(let msg): return msg
-        }
-    }
-}
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 public struct LoginResult: Codable, Sendable {
     public let token: String
@@ -62,11 +51,36 @@ public struct DeleteTrackResult: Codable, Sendable {
     }
 }
 
+/// Client for the Cadence server's `/api/v1` routes (docs/API.md).
+///
+/// Calls for optional features take the server's capabilities and answer nil, without touching
+/// the network, when the feature flag is missing.
 public final class CadenceAPIClient: Sendable {
-    private let session: URLSession
+    private let transport: HTTPTransport
+    private let accountStore: AccountStoring?
+    private let broker = TokenBroker()
+    private let refreshHandler = Locked<(@Sendable (UserAccount) -> Void)?>(nil)
 
-    public init(session: URLSession = .shared) {
-        self.session = session
+    public static let defaultTimeout: TimeInterval = 20
+    /// Saving discovery tracks while building a playlist can take a minute.
+    private static let slowTimeout: TimeInterval = 180
+
+    public init(transport: HTTPTransport, accountStore: AccountStoring?) {
+        self.transport = transport
+        self.accountStore = accountStore
+    }
+
+    public convenience init(session: URLSession = .shared, accountStore: AccountStoring? = KeychainStore()) {
+        self.init(transport: URLSessionTransport(session: session), accountStore: accountStore)
+    }
+
+    /// Called after an automatic re-login, with the account carrying the new token.
+    public func setAccountRefreshHandler(_ handler: (@Sendable (UserAccount) -> Void)?) {
+        refreshHandler.withValue { $0 = handler }
+    }
+
+    public func resetSession() {
+        broker.reset()
     }
 
     public static func normalizedBaseURL(_ raw: String) -> String {
@@ -79,45 +93,64 @@ public final class CadenceAPIClient: Sendable {
         return trimmed
     }
 
+    // MARK: - Sign-in
+
     public func probeCapabilities(serverURL: String) async -> ServerCapabilities? {
-        let base = Self.normalizedBaseURL(serverURL)
-        guard !base.isEmpty,
-              let url = URL(string: "\(base)/api/v1/capabilities"),
-              let host = url.host,
-              !host.isEmpty else {
-            return nil
-        }
-        do {
-            var req = URLRequest(url: url)
-            req.timeoutInterval = 4
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
-            let caps = try JSONDecoder().decode(ServerCapabilities.self, from: data)
-            return caps.service == "cadence" ? caps : nil
-        } catch {
-            return nil
-        }
+        guard let data = try? await send(
+            serverURL: serverURL, method: "GET", path: "/api/v1/capabilities",
+            query: [], body: nil, token: nil, timeout: 6
+        ) else { return nil }
+        guard let caps = try? JSONDecoder().decode(ServerCapabilities.self, from: data) else { return nil }
+        return caps.service == "cadence" ? caps : nil
     }
 
     public func login(serverURL: String, username: String, password: String) async throws -> LoginResult {
-        let base = Self.normalizedBaseURL(serverURL)
-        guard !base.isEmpty,
-              let url = URL(string: "\(base)/api/v1/auth/login"),
-              url.host != nil else {
-            throw CadenceAPIError.invalidURL
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["username": username, "password": password])
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse else { throw CadenceAPIError.serverError("No HTTP response") }
-        if http.statusCode == 401 { throw CadenceAPIError.unauthorized }
-        guard http.statusCode == 200 else {
-            throw CadenceAPIError.serverError(Self.extractErrorDetail(from: data) ?? "Login failed (\(http.statusCode))")
-        }
-        return try JSONDecoder().decode(LoginResult.self, from: data)
+        let body = try JSONSerialization.data(withJSONObject: ["username": username, "password": password])
+        let data = try await send(
+            serverURL: serverURL, method: "POST", path: "/api/v1/auth/login",
+            query: [], body: body, token: nil, timeout: Self.defaultTimeout
+        )
+        return try decode(data)
     }
+
+    /// Logs in again after the token stopped working. Returns the new token, or nil when there
+    /// is no stored account to log in with.
+    @discardableResult
+    public func refreshToken(for account: UserAccount) async throws -> String? {
+        guard let stale = broker.current(account.bearerToken) else { return nil }
+        return try await refreshToken(for: account, stale: stale)
+    }
+
+    private func refreshToken(for account: UserAccount, stale: String) async throws -> String? {
+        let store = accountStore
+        let credentials: UserAccount
+        if let store {
+            // A signed-out or switched account must not be logged back in.
+            guard let stored = store.loadAccount(), stored.accountKey == account.accountKey else { return nil }
+            credentials = stored
+        } else {
+            credentials = account
+        }
+        return try await broker.refresh(stale: stale) { [self] in
+            let result = try await login(
+                serverURL: credentials.serverURL,
+                username: credentials.username,
+                password: credentials.password
+            )
+            var updated = credentials
+            updated.bearerToken = result.token
+            if let store {
+                guard store.loadAccount()?.accountKey == credentials.accountKey else {
+                    throw CadenceAPIError.unauthorized
+                }
+                store.saveAccount(updated)
+            }
+            refreshHandler.current?(updated)
+            return result.token
+        }
+    }
+
+    // MARK: - Home, mixes, search
 
     public func fetchHome(
         account: UserAccount,
@@ -125,10 +158,9 @@ public final class CadenceAPIClient: Sendable {
         refresh: Bool = false,
         localHour: Int? = nil
     ) async throws -> HomeFeed {
-        let encodedMood = mood.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "All"
-        let hour = localHour ?? Calendar.current.component(.hour, from: Date())
-        let suffix = refresh ? "&refresh=true" : ""
-        return try await get(account: account, path: "/api/v1/home?mood=\(encodedMood)&local_hour=\(hour)\(suffix)")
+        var query = [item("mood", mood), item("local_hour", hour(localHour))]
+        if refresh { query.append(item("refresh", "true")) }
+        return try await get(account, "/api/v1/home", query)
     }
 
     public func fetchMix(
@@ -140,63 +172,18 @@ public final class CadenceAPIClient: Sendable {
         refresh: Bool = false,
         localHour: Int? = nil
     ) async throws -> MixDetail {
-        let encodedMood = mood.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "All"
-        let hour = localHour ?? Calendar.current.component(.hour, from: Date())
-        var query = "/api/v1/mixes/\(mixId)?mood=\(encodedMood)&style=\(style.rawValue)&local_hour=\(hour)"
-        if let mode {
-            query += "&mode=\(mode.rawValue)"
-        }
-        if refresh {
-            query += "&refresh=true"
-        }
-        return try await get(account: account, path: query)
-    }
-
-    public func recordPlaybackEvent(
-        account: UserAccount,
-        track: Track,
-        eventType: PlaybackEventKind,
-        listenedSec: TimeInterval = 0,
-        durationSec: Int = 0,
-        localHour: Int? = nil,
-        mood: String? = nil
-    ) async {
-        guard !account.isDemo, account.bearerToken != nil else { return }
-        struct Payload: Encodable {
-            let track: Track
-            let event_type: PlaybackEventKind
-            let listened_sec: Double
-            let duration_sec: Int
-            let local_hour: Int
-            let mood: String?
-        }
-        struct EventAck: Decodable {
-            let status: String
-            let event_id: Int
-        }
-        let hour = localHour ?? Calendar.current.component(.hour, from: Date())
-        let _: EventAck? = try? await post(
-            account: account,
-            path: "/api/v1/events/play",
-            body: Payload(
-                track: track,
-                event_type: eventType,
-                listened_sec: max(0, listenedSec),
-                duration_sec: max(0, durationSec > 0 ? durationSec : track.durationSec),
-                local_hour: hour,
-                mood: mood
-            )
-        )
+        var query = [item("mood", mood), item("style", style.rawValue), item("local_hour", hour(localHour))]
+        if let mode { query.append(item("mode", mode.rawValue)) }
+        if refresh { query.append(item("refresh", "true")) }
+        return try await get(account, "/api/v1/mixes/\(RequestBuilder.pathSegment(mixId))", query)
     }
 
     public func fetchInsights(account: UserAccount, localHour: Int? = nil) async throws -> ListeningPulse {
-        let hour = localHour ?? Calendar.current.component(.hour, from: Date())
-        return try await get(account: account, path: "/api/v1/insights?local_hour=\(hour)")
+        try await get(account, "/api/v1/insights", [item("local_hour", hour(localHour))])
     }
 
     public func fetchSearchHome(account: UserAccount, localHour: Int? = nil) async throws -> SearchHome {
-        let hour = localHour ?? Calendar.current.component(.hour, from: Date())
-        return try await get(account: account, path: "/api/v1/search/home?local_hour=\(hour)")
+        try await get(account, "/api/v1/search/home", [item("local_hour", hour(localHour))])
     }
 
     public func recordSearchHistory(
@@ -206,32 +193,42 @@ public final class CadenceAPIClient: Sendable {
         artworkURL: String? = nil,
         subtitle: String? = nil
     ) async {
-        guard !account.isDemo, account.bearerToken != nil else { return }
+        guard account.bearerToken != nil else { return }
         struct Payload: Encodable {
             let query: String
             let kind: String
             let artwork_url: String?
             let subtitle: String?
         }
-        struct Ack: Decodable { let status: String }
-        let _: Ack? = try? await post(
-            account: account,
-            path: "/api/v1/search/history",
+        _ = try? await perform(
+            account, "POST", "/api/v1/search/history",
             body: Payload(query: query, kind: kind, artwork_url: artworkURL, subtitle: subtitle)
         )
     }
 
     public func clearSearchHistory(account: UserAccount, query: String? = nil) async {
-        guard !account.isDemo, account.bearerToken != nil else { return }
-        struct Ack: Decodable { let deleted: Int }
-        let suffix: String
-        if let query, let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            suffix = "?q=\(encoded)"
-        } else {
-            suffix = ""
-        }
-        let _: Ack? = try? await delete(account: account, path: "/api/v1/search/history\(suffix)")
+        guard account.bearerToken != nil else { return }
+        let items = query.map { [item("q", $0)] } ?? []
+        _ = try? await perform(account, "DELETE", "/api/v1/search/history", query: items)
     }
+
+    public func search(account: UserAccount, query: String) async throws -> SearchResults {
+        try await get(account, "/api/v1/search", [item("q", query)])
+    }
+
+    public func searchSuggest(account: UserAccount, query: String) async throws -> SearchSuggestions {
+        try await get(account, "/api/v1/search/suggest", [item("q", query)])
+    }
+
+    public func fetchLyrics(account: UserAccount, track: Track) async throws -> LyricsResult {
+        try await get(account, "/api/v1/lyrics", [
+            item("artist", track.artist),
+            item("title", track.title),
+            item("duration_sec", "\(track.durationSec)"),
+        ])
+    }
+
+    // MARK: - Radio
 
     public func startRadio(
         account: UserAccount,
@@ -248,9 +245,9 @@ public final class CadenceAPIClient: Sendable {
             let count: Int
         }
         return try await post(
-            account: account,
-            path: "/api/v1/radio/start",
-            body: Payload(seed_track: seedTrack, seed_artist: seedArtist, mood: mood, mode: mode, count: 20)
+            account, "/api/v1/radio/start",
+            Payload(seed_track: seedTrack, seed_artist: seedArtist, mood: mood, mode: mode, count: 20),
+            timeout: 45
         )
     }
 
@@ -267,46 +264,13 @@ public final class CadenceAPIClient: Sendable {
             let replace: Bool
         }
         return try await post(
-            account: account,
-            path: "/api/v1/radio/next",
-            body: Payload(session_id: sessionId, mode: mode, count: 15, replace: replace)
+            account, "/api/v1/radio/next",
+            Payload(session_id: sessionId, mode: mode, count: 15, replace: replace),
+            timeout: 45
         )
     }
 
-    public func search(account: UserAccount, query: String) async throws -> SearchResults {
-        let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        return try await get(account: account, path: "/api/v1/search?q=\(q)")
-    }
-
-    public func searchSuggest(account: UserAccount, query: String) async throws -> SearchSuggestions {
-        let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        return try await get(account: account, path: "/api/v1/search/suggest?q=\(q)")
-    }
-
-    public func prefetchStreams(account: UserAccount, trackIds: [String]) async {
-        let extIds = Array(trackIds.filter { $0.hasPrefix("ext:") }.prefix(6))
-        guard !extIds.isEmpty, !account.isDemo, account.bearerToken != nil else { return }
-        struct Payload: Encodable {
-            let track_ids: [String]
-        }
-        struct PrefetchAck: Decodable {
-            let queued: Int
-        }
-        let _: PrefetchAck? = try? await post(
-            account: account,
-            path: "/api/v1/stream/prefetch",
-            body: Payload(track_ids: extIds)
-        )
-    }
-
-    public func fetchLyrics(account: UserAccount, track: Track) async throws -> LyricsResult {
-        let artist = track.artist.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? track.artist
-        let title = track.title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? track.title
-        return try await get(
-            account: account,
-            path: "/api/v1/lyrics?artist=\(artist)&title=\(title)&duration_sec=\(track.durationSec)"
-        )
-    }
+    // MARK: - Library actions
 
     public func saveTrack(account: UserAccount, trackId: String, star: Bool = false) async throws -> SaveTrackResult {
         struct Payload: Encodable {
@@ -314,9 +278,8 @@ public final class CadenceAPIClient: Sendable {
             let star: Bool
         }
         return try await post(
-            account: account,
-            path: "/api/v1/library/save",
-            body: Payload(track_id: trackId, star: star)
+            account, "/api/v1/library/save",
+            Payload(track_id: trackId, star: star), timeout: Self.slowTimeout
         )
     }
 
@@ -332,15 +295,223 @@ public final class CadenceAPIClient: Sendable {
             let auto_save: Bool
         }
         return try await post(
-            account: account,
-            path: "/api/v1/library/star",
-            body: Payload(track_id: trackId, starred: starred, auto_save: autoSave)
+            account, "/api/v1/library/star",
+            Payload(track_id: trackId, starred: starred, auto_save: autoSave), timeout: Self.slowTimeout
         )
     }
 
     public func deleteTrack(account: UserAccount, trackId: String) async throws -> DeleteTrackResult {
-        let encodedId = trackId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trackId
-        return try await delete(account: account, path: "/api/v1/library/tracks/\(encodedId)")
+        let data = try await perform(account, "DELETE", "/api/v1/library/tracks/\(RequestBuilder.pathSegment(trackId))")
+        return try decode(data)
+    }
+
+    // MARK: - Releases, albums, artists
+
+    public func fetchReleases(
+        account: UserAccount,
+        capabilities: ServerCapabilities,
+        days: Int = 120
+    ) async throws -> [Release]? {
+        guard supports(.releases, account, capabilities) else { return nil }
+        let list: ReleaseList = try await get(account, "/api/v1/releases", [item("days", "\(days)")])
+        return list.releases
+    }
+
+    /// Takes a library album id or `ext:deezer-album:<id>`.
+    public func fetchAlbumDetail(
+        account: UserAccount,
+        capabilities: ServerCapabilities,
+        albumId: String
+    ) async throws -> AlbumDetail? {
+        guard supports(.releases, account, capabilities) else { return nil }
+        return try await get(account, "/api/v1/albums/\(RequestBuilder.pathSegment(albumId))", [])
+    }
+
+    public func fetchArtistProfile(
+        account: UserAccount,
+        capabilities: ServerCapabilities,
+        name: String
+    ) async throws -> ArtistProfile? {
+        guard supports(.artistPages, account, capabilities) else { return nil }
+        return try await get(account, "/api/v1/artists/profile", [item("name", name)])
+    }
+
+    // MARK: - "Don't play this again"
+
+    public func fetchFeedback(account: UserAccount, capabilities: ServerCapabilities) async throws -> [FeedbackItem]? {
+        guard supports(.feedback, account, capabilities) else { return nil }
+        let list: FeedbackList = try await get(account, "/api/v1/feedback", [])
+        return list.items
+    }
+
+    public func block(
+        account: UserAccount,
+        capabilities: ServerCapabilities,
+        track: Track
+    ) async throws -> [FeedbackItem]? {
+        guard supports(.feedback, account, capabilities) else { return nil }
+        struct Payload: Encodable {
+            let kind = FeedbackKind.track
+            let track: Track
+        }
+        let list: FeedbackList = try await post(account, "/api/v1/feedback", Payload(track: track))
+        return list.items
+    }
+
+    public func block(
+        account: UserAccount,
+        capabilities: ServerCapabilities,
+        artist: String
+    ) async throws -> [FeedbackItem]? {
+        guard supports(.feedback, account, capabilities) else { return nil }
+        struct Payload: Encodable {
+            let kind = FeedbackKind.artist
+            let artist: String
+        }
+        let list: FeedbackList = try await post(account, "/api/v1/feedback", Payload(artist: artist))
+        return list.items
+    }
+
+    public func unblock(
+        account: UserAccount,
+        capabilities: ServerCapabilities,
+        kind: FeedbackKind,
+        key: String
+    ) async throws -> [FeedbackItem]? {
+        guard supports(.feedback, account, capabilities) else { return nil }
+        let data = try await perform(
+            account, "DELETE", "/api/v1/feedback/\(kind.rawValue)", query: [item("key", key)]
+        )
+        let list: FeedbackList = try decode(data)
+        return list.items
+    }
+
+    // MARK: - Playlists (library and discovery tracks)
+
+    public func createPlaylist(
+        account: UserAccount,
+        capabilities: ServerCapabilities,
+        name: String,
+        trackIds: [String]
+    ) async throws -> PlaylistChange? {
+        guard supports(.playlists, account, capabilities) else { return nil }
+        struct Payload: Encodable {
+            let name: String
+            let track_ids: [String]
+        }
+        let first = Array(trackIds.prefix(500))
+        let created: PlaylistChange = try await post(
+            account, "/api/v1/playlists", Payload(name: name, track_ids: first), timeout: Self.slowTimeout
+        )
+        guard trackIds.count > first.count else { return created }
+        guard let rest = try await addToPlaylist(
+            account: account, capabilities: capabilities,
+            playlistId: created.playlistId, trackIds: Array(trackIds.dropFirst(first.count))
+        ) else { return created }
+        return PlaylistChange(
+            playlistId: created.playlistId,
+            added: created.added + rest.added,
+            alreadyThere: created.alreadyThere + rest.alreadyThere,
+            failed: created.failed + rest.failed
+        )
+    }
+
+    public func addToPlaylist(
+        account: UserAccount,
+        capabilities: ServerCapabilities,
+        playlistId: String,
+        trackIds: [String]
+    ) async throws -> PlaylistChange? {
+        guard supports(.playlists, account, capabilities) else { return nil }
+        struct Payload: Encodable {
+            let track_ids: [String]
+        }
+        var added = 0, alreadyThere = 0
+        var failed: [String] = []
+        for start in stride(from: 0, to: trackIds.count, by: 500) {
+            let chunk = Array(trackIds[start..<min(start + 500, trackIds.count)])
+            let change: PlaylistChange = try await post(
+                account, "/api/v1/playlists/\(RequestBuilder.pathSegment(playlistId))/tracks",
+                Payload(track_ids: chunk), timeout: Self.slowTimeout
+            )
+            added += change.added
+            alreadyThere += change.alreadyThere
+            failed += change.failed
+        }
+        return PlaylistChange(playlistId: playlistId, added: added, alreadyThere: alreadyThere, failed: failed)
+    }
+
+    // MARK: - Stats, playback state, events
+
+    public func fetchStats(
+        account: UserAccount,
+        capabilities: ServerCapabilities,
+        range: StatsRange
+    ) async throws -> ListeningStats? {
+        guard supports(.stats, account, capabilities) else { return nil }
+        return try await get(account, "/api/v1/stats", [item("range", range.rawValue)])
+    }
+
+    @discardableResult
+    public func savePlaybackState(
+        account: UserAccount,
+        capabilities: ServerCapabilities,
+        report: PlaybackStateReport
+    ) async throws -> Bool {
+        guard supports(.playbackState, account, capabilities) else { return false }
+        _ = try await perform(account, "PUT", "/api/v1/playback/state", body: report)
+        return true
+    }
+
+    /// Nil when nothing is stored or the server has no playback state.
+    public func fetchPlaybackState(
+        account: UserAccount,
+        capabilities: ServerCapabilities
+    ) async throws -> PlaybackStateReport? {
+        guard supports(.playbackState, account, capabilities) else { return nil }
+        let envelope: PlaybackStateEnvelope = try await get(account, "/api/v1/playback/state", [])
+        return envelope.state
+    }
+
+    /// Sends one listening event. Older servers get the fields they know.
+    public func sendEvent(
+        account: UserAccount,
+        capabilities: ServerCapabilities,
+        event: ListeningEvent,
+        device: String
+    ) async throws {
+        let payload = EventPayload(event, device: device, extended: capabilities.has(.eventsBatch))
+        _ = try await perform(account, "POST", "/api/v1/events/play", body: payload)
+    }
+
+    /// Sends up to 200 events, oldest first. Returns nil when the server has no batch route.
+    public func sendEvents(
+        account: UserAccount,
+        capabilities: ServerCapabilities,
+        events: [ListeningEvent],
+        device: String
+    ) async throws -> Int? {
+        guard supports(.eventsBatch, account, capabilities) else { return nil }
+        struct Payload: Encodable {
+            let events: [EventPayload]
+        }
+        struct Ack: Decodable { let recorded: Int }
+        let ack: Ack = try await post(
+            account, "/api/v1/events/batch",
+            Payload(events: events.prefix(200).map { EventPayload($0, device: device, extended: true) })
+        )
+        return ack.recorded
+    }
+
+    // MARK: - Streams and artwork
+
+    public func prefetchStreams(account: UserAccount, trackIds: [String]) async {
+        let extIds = Array(trackIds.filter { $0.hasPrefix("ext:") }.prefix(6))
+        guard !extIds.isEmpty, !account.isDemo, account.bearerToken != nil else { return }
+        struct Payload: Encodable {
+            let track_ids: [String]
+        }
+        _ = try? await perform(account, "POST", "/api/v1/stream/prefetch", body: Payload(track_ids: extIds))
     }
 
     public func resolveURL(account: UserAccount, rawPathOrURL: String?) -> URL? {
@@ -349,33 +520,36 @@ public final class CadenceAPIClient: Sendable {
             return URL(string: rawPathOrURL)
         }
         let base = Self.normalizedBaseURL(account.serverURL)
-        guard !base.isEmpty else { return nil }
-        var components = URLComponents(string: "\(base)\(rawPathOrURL)")
-        if let token = account.bearerToken, rawPathOrURL.hasPrefix("/api/v1/") {
-            var items = components?.queryItems ?? []
-            items.append(URLQueryItem(name: "token", value: token))
-            components?.queryItems = items
+        guard !base.isEmpty, var components = URLComponents(string: "\(base)\(rawPathOrURL)") else { return nil }
+        if let token = broker.current(account.bearerToken), rawPathOrURL.hasPrefix("/api/v1/") {
+            let extra = RequestBuilder.encodedQuery([item("token", token)])
+            components.percentEncodedQuery = [components.percentEncodedQuery, extra]
+                .compactMap { $0 }
+                .joined(separator: "&")
         }
-        return components?.url
+        return components.url
     }
 
-    public func streamURL(account: UserAccount, track: Track, subsonic: OpenSubsonicClient) -> URL? {
-        if let token = account.bearerToken {
-            let base = Self.normalizedBaseURL(account.serverURL)
-            guard !base.isEmpty else { return nil }
-            let encodedId = track.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? track.id
-            var components = URLComponents(string: "\(base)/api/v1/stream/\(encodedId)")
-            components?.queryItems = [URLQueryItem(name: "token", value: token)]
-            return components?.url
-        }
-        if let navId = track.navidromeId ?? (track.source == .library ? track.id : nil) {
-            return try? subsonic.buildURL(
-                serverURL: account.serverURL,
-                endpoint: "stream.view",
-                username: account.username,
-                password: account.password,
-                extra: ["id": navId]
+    public func streamURL(
+        account: UserAccount,
+        track: Track,
+        subsonic: OpenSubsonicClient,
+        quality: StreamQuality = .original
+    ) -> URL? {
+        if let token = broker.current(account.bearerToken) {
+            var query = [item("token", token)]
+            let isLibrary = !track.id.hasPrefix("ext:") || track.navidromeId != nil
+            if isLibrary, let kbps = quality.maxBitrate {
+                query.append(item("max_bitrate", "\(kbps)"))
+            }
+            return try? RequestBuilder.url(
+                base: Self.normalizedBaseURL(account.serverURL),
+                path: "/api/v1/stream/\(RequestBuilder.pathSegment(track.id))",
+                query: query
             )
+        }
+        if let songId = track.navidromeId ?? (track.source == .library ? track.id : nil) {
+            return subsonic.streamURL(account: account, songId: songId, quality: quality)
         }
         if let preview = track.previewURL {
             return URL(string: preview)
@@ -383,64 +557,152 @@ public final class CadenceAPIClient: Sendable {
         return nil
     }
 
-    private func get<T: Decodable>(account: UserAccount, path: String) async throws -> T {
-        let base = Self.normalizedBaseURL(account.serverURL)
-        guard !base.isEmpty, let url = URL(string: "\(base)\(path)") else { throw CadenceAPIError.invalidURL }
-        var req = URLRequest(url: url)
-        if let token = account.bearerToken {
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    /// Asks for the first bytes of a failed stream to learn why it did not play.
+    public func diagnoseStream(_ url: URL) async -> StreamProblem {
+        guard !url.isFileURL else { return .playable }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        do {
+            let (data, response) = try await transport.send(request)
+            return StreamProblem.classify(
+                status: response.statusCode,
+                contentType: response.value(forHTTPHeaderField: "Content-Type"),
+                body: data
+            )
+        } catch {
+            if (CadenceAPIError.from(error) as? CadenceAPIError) == .offline { return .offline }
+            return .serverUnavailable("Your music server isn't answering.")
         }
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse else { throw CadenceAPIError.serverError("No response") }
-        if http.statusCode == 401 { throw CadenceAPIError.unauthorized }
-        guard http.statusCode < 400 else {
-            throw CadenceAPIError.serverError(Self.extractErrorDetail(from: data) ?? "HTTP \(http.statusCode)")
-        }
-        return try JSONDecoder().decode(T.self, from: data)
     }
 
-    private func post<B: Encodable, T: Decodable>(account: UserAccount, path: String, body: B) async throws -> T {
-        let base = Self.normalizedBaseURL(account.serverURL)
-        guard !base.isEmpty, let url = URL(string: "\(base)\(path)") else { throw CadenceAPIError.invalidURL }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let token = account.bearerToken {
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-        req.httpBody = try JSONEncoder().encode(body)
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse else { throw CadenceAPIError.serverError("No response") }
-        if http.statusCode == 401 { throw CadenceAPIError.unauthorized }
-        guard http.statusCode < 400 else {
-            throw CadenceAPIError.serverError(Self.extractErrorDetail(from: data) ?? "HTTP \(http.statusCode)")
-        }
-        return try JSONDecoder().decode(T.self, from: data)
+    // MARK: - Request layer
+
+    private func supports(_ feature: ServerFeature, _ account: UserAccount, _ capabilities: ServerCapabilities) -> Bool {
+        account.bearerToken != nil && capabilities.has(feature)
     }
 
-    private func delete<T: Decodable>(account: UserAccount, path: String) async throws -> T {
-        let base = Self.normalizedBaseURL(account.serverURL)
-        guard !base.isEmpty, let url = URL(string: "\(base)\(path)") else { throw CadenceAPIError.invalidURL }
-        var req = URLRequest(url: url)
-        req.httpMethod = "DELETE"
-        if let token = account.bearerToken {
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse else { throw CadenceAPIError.serverError("No response") }
-        if http.statusCode == 401 { throw CadenceAPIError.unauthorized }
-        guard http.statusCode < 400 else {
-            throw CadenceAPIError.serverError(Self.extractErrorDetail(from: data) ?? "HTTP \(http.statusCode)")
-        }
-        return try JSONDecoder().decode(T.self, from: data)
+    private func item(_ name: String, _ value: String) -> URLQueryItem {
+        URLQueryItem(name: name, value: value)
     }
 
-    private static func extractErrorDetail(from data: Data) -> String? {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let detail = obj["detail"] as? String,
-              !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return nil
+    private func hour(_ localHour: Int?) -> String {
+        "\(localHour ?? Calendar.current.component(.hour, from: Date()))"
+    }
+
+    private func get<T: Decodable>(_ account: UserAccount, _ path: String, _ query: [URLQueryItem]) async throws -> T {
+        try decode(try await perform(account, "GET", path, query: query))
+    }
+
+    private func post<T: Decodable>(
+        _ account: UserAccount,
+        _ path: String,
+        _ body: some Encodable,
+        timeout: TimeInterval = CadenceAPIClient.defaultTimeout
+    ) async throws -> T {
+        try decode(try await perform(account, "POST", path, body: body, timeout: timeout))
+    }
+
+    private func decode<T: Decodable>(_ data: Data) throws -> T {
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw CadenceAPIError.decodingFailed
         }
-        return detail
+    }
+
+    /// One authorised request, with a single re-login and retry on 401.
+    private func perform(
+        _ account: UserAccount,
+        _ method: String,
+        _ path: String,
+        query: [URLQueryItem] = [],
+        body: (any Encodable)? = nil,
+        timeout: TimeInterval = CadenceAPIClient.defaultTimeout
+    ) async throws -> Data {
+        let payload = try body.map { try JSONEncoder().encode($0) }
+        let token = broker.current(account.bearerToken)
+        do {
+            return try await send(
+                serverURL: account.serverURL, method: method, path: path,
+                query: query, body: payload, token: token, timeout: timeout
+            )
+        } catch CadenceAPIError.unauthorized {
+            guard let token, let fresh = try await refreshToken(for: account, stale: token) else {
+                throw CadenceAPIError.unauthorized
+            }
+            return try await send(
+                serverURL: account.serverURL, method: method, path: path,
+                query: query, body: payload, token: fresh, timeout: timeout
+            )
+        }
+    }
+
+    private func send(
+        serverURL: String,
+        method: String,
+        path: String,
+        query: [URLQueryItem],
+        body: Data?,
+        token: String?,
+        timeout: TimeInterval
+    ) async throws -> Data {
+        let url = try RequestBuilder.url(base: Self.normalizedBaseURL(serverURL), path: path, query: query)
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = timeout
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        if let token {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let data: Data
+        let response: HTTPURLResponse
+        do {
+            (data, response) = try await transport.send(request)
+        } catch {
+            throw CadenceAPIError.from(error)
+        }
+        guard response.statusCode < 400 else {
+            if response.statusCode == 401 { throw CadenceAPIError.unauthorized }
+            throw CadenceAPIError.server(Self.failure(status: response.statusCode, data: data))
+        }
+        return data
+    }
+
+    static func failure(status: Int, data: Data) -> ServerFailure {
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let detail = (json?["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = detail.flatMap { $0.isEmpty ? nil : $0 } ?? "The server answered with an error (\(status))."
+        return ServerFailure(status: status, code: json?["code"] as? String, message: message)
+    }
+}
+
+/// The wire shape of one listening event.
+struct EventPayload: Encodable {
+    let track: Track
+    let event_type: PlaybackEventKind
+    let listened_sec: Double
+    let duration_sec: Double
+    let local_hour: Int
+    let mood: String?
+    let event_id: String?
+    let occurred_at: Int?
+    let device: String?
+
+    init(_ event: ListeningEvent, device: String, extended: Bool) {
+        track = event.track
+        event_type = event.kind
+        listened_sec = max(0, event.listenedSec)
+        // Older servers only accept whole seconds.
+        let duration = max(0, event.durationSec > 0 ? event.durationSec : Double(event.track.durationSec))
+        duration_sec = extended ? duration : duration.rounded()
+        local_hour = Calendar.current.component(.hour, from: event.occurredAt)
+        mood = event.mood
+        event_id = extended ? event.id : nil
+        occurred_at = extended ? Int(event.occurredAt.timeIntervalSince1970) : nil
+        self.device = extended ? String(device.prefix(60)) : nil
     }
 }

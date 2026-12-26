@@ -17,6 +17,9 @@ services:
     build:
       context: ./server
       dockerfile: Dockerfile
+      args:
+        # Set WITH_FFMPEG=true in .env to play every song at the same volume
+        WITH_FFMPEG: ${WITH_FFMPEG:-false}
     container_name: cadence
     restart: unless-stopped
     # Reads CADENCE_SECRET_KEY, NAVIDROME_URL, CADENCE_PROVIDER, etc. from .env

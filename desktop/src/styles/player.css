@@ -1,0 +1,181 @@
+/* Three zones in one row. As the bar narrows, the less used controls move into a menu. */
+.player {
+  container: player / inline-size;
+  background: var(--surface);
+  border-top: 1px solid var(--stroke);
+  min-width: 0;
+}
+
+.pb-problem {
+  padding: 8px 16px 0;
+}
+
+.pb-problem .notice {
+  background: var(--raised);
+}
+
+.pb-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  min-height: 88px;
+  padding: 8px 16px;
+}
+
+.pb-now {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pb-cover {
+  flex: none;
+  border-radius: var(--r-row);
+}
+
+.pb-titles {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0 4px 0 4px;
+}
+
+.pb-title {
+  font-weight: 500;
+}
+
+.pb-artist {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.pb-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.transport {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.play-button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--canvas);
+  transition: transform 120ms var(--ease-out);
+}
+
+.play-button:active {
+  transform: scale(0.95);
+}
+
+/* The triangle looks left of centre without this. */
+.play-glyph {
+  margin-left: 2px;
+}
+
+.scrubber {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 640px;
+}
+
+.scrubber-time {
+  min-width: 40px;
+  color: var(--ink-3);
+  font-size: 12px;
+  text-align: center;
+}
+
+.pb-extra {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+
+.volume {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.volume-slider {
+  width: 96px;
+}
+
+.pb-narrow {
+  display: none;
+}
+
+@container player (max-width: 1240px) {
+  .pb-wide {
+    display: none;
+  }
+
+  .pb-narrow {
+    display: inline-grid;
+  }
+}
+
+@container player (max-width: 1000px) {
+  .pb-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 1.2fr) auto;
+    gap: 12px;
+    padding: 8px 12px;
+  }
+
+  .pb-extra .pb-lyrics {
+    display: none;
+  }
+
+  /* The slider opens above the speaker. */
+  .volume-slider {
+    position: absolute;
+    bottom: 100%;
+    right: -40px;
+    z-index: 5;
+    width: 140px;
+    padding: 8px 12px;
+    background: var(--raised);
+    border-radius: var(--r-card);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    visibility: hidden;
+    opacity: 0;
+  }
+
+  .volume.is-open .volume-slider {
+    visibility: visible;
+    opacity: 1;
+  }
+}
+
+@container player (max-width: 800px) {
+  .pb-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(240px, 1fr) auto;
+  }
+
+  .transport {
+    gap: 2px;
+  }
+
+  .pb-cover .cover {
+    width: 40px !important;
+    height: 40px !important;
+  }
+}

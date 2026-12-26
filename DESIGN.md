@@ -1,86 +1,120 @@
-# Cadence Design System (`DESIGN.md`)
+# Cadence design
 
-Aesthetic direction: **Apple Music x YouTube Music Dark Obsidian**, refined for iOS 26 Liquid Glass (`#available(iOS 26, *)`) with translucent material fallbacks on iOS 17 to iOS 25. Built for low-glare listening, dynamic mood lighting, instant startup restoration, and one-handed mix discovery.
+How the iPhone app and the Windows app look and behave. Both follow this file, and a change to a color, a size or a screen starts here.
 
-## Color Tokens
+## Direction
 
-| Token | Hex / Value | Usage |
+A dark, quiet room where the album covers bring the color. The interface itself stays neutral with a slight violet undertone, and one deep purple marks what is active or what to press. It is a music player people use every day, so familiar controls in familiar places win over original ones.
+
+- Covers, titles and artists are the content. Decoration that carries no meaning is left out.
+- Plenty of information in reach: rows are compact, and the next useful action is one tap or one right-click away.
+- Plain words. A button names what it does, an error says what happened and what to do.
+
+## Color
+
+| Token | Value | Use |
 | --- | --- | --- |
-| `canvasBase` | `#08080C` | Primary OLED obsidian background |
-| `surfaceElevated` | `#12121B` | Content-layer cards, mix tiles, search containers, skeletons |
-| `surfaceGlass` | `#1B1B27` (at `0.65` to `0.82` opacity + `.ultraThinMaterial`) | Fallback floating mini-player, control pills, and banners on iOS 17 to iOS 25 |
-| `surfaceStroke` | `#FFFFFF` at `0.08` opacity | Hairline 1pt borders on content cards and fallback glass surfaces |
-| `inkPrimary` | `#F7F7FA` | Headlines, track titles, primary actions |
-| `inkSecondary` | `#9B9BA8` | Artist names, subtitles, metadata |
-| `inkMuted` | `#666675` | Timestamps, section kickers, inactive tab icons |
-| `accentPrimary` | `#FF3B5C` | Active play highlights, save CTA, progress scrubbers, liked heart |
-| `accentDiscovery` | `#7C5CFF` | `NEW` discovery badges, radio tuner accents |
-| `accentSuccess` | `#2BD984` | `Saved` / `In Library` confirmations, offline ready badge |
-| `ambientGlow` | Dynamic artwork tint / mood tint at `0.28` alpha radial blur | Soft top-of-screen ambient wash behind Home, Mixes, and Now Playing |
+| `canvas` | `#0B0A10` | Page background |
+| `surface` | `#15131D` | Panels, sidebars, sheets, cards |
+| `surfaceRaised` | `#1F1C2A` | Hover, selected rows, menus, inputs |
+| `stroke` | `#FFFFFF` at 8% | Hairlines between areas. Never a border around a card inside another card |
+| `ink` | `#F5F3FA` | Titles, primary icons |
+| `inkSecondary` | `#B5B0C4` | Artists, descriptions, metadata |
+| `inkMuted` | `#918CA3` | Times, counts, inactive tabs. The faintest text allowed (5.8:1 on `canvas`) |
+| `accent` | `#7C3AED` | Filled buttons with white text, slider fill, active switch |
+| `accentHover` | `#8B4DF5` | Hover and pressed state of `accent` |
+| `accentInk` | `#B8A1FF` | Accent as text or icon on dark: active tab, liked heart, playing row, links |
+| `success` | `#4ADE9A` | Saved, downloaded |
+| `danger` | `#FF6B81` | Delete, errors |
 
-### Mood Accent Tints
+The purple appears on the main action, the current selection, the playing song and progress. It is not used for decoration. Behind Home, a mix, an album and Now Playing there may be one soft wash of the cover's own color. Moods have no colors of their own.
 
-- **All:** `#FF3B5C`
-- **Energize:** `#FF5E3A`
-- **Chill:** `#3B82F6`
-- **Focus:** `#14B8A6`
-- **Workout:** `#F59E0B`
-- **Late Night:** `#8B5CF6`
-- **Discover:** `#EC4899`
+The app icon keeps its current look.
 
-## Layer Hierarchy & Apple HIG Liquid Glass (`2026-11-29`)
+## Type
 
-- **Floating Controls Only:** Liquid Glass is applied strictly to navigation and floating controls (tab bar, bottom mini-player accessory, mood vibe chips, library segment filters, Now Playing header controls, radio mode chips, toast banner, and secondary capsule CTAs). Content cards remain on `surfaceElevated` so text and artwork maintain crisp contrast.
-- **iOS 26.1+ Tab Bar & Mini-Player:** Uses native `.tabBarMinimizeBehavior(.onScrollDown)` and `.tabViewBottomAccessory(isEnabled:)` so the Mini-Player floats natively above the tab bar while stationary and collapses inline during scrolling via `@Environment(\.tabViewBottomAccessoryPlacement)`. iOS 17.0 to iOS 26.0 retains the floating `MiniPlayerBar` pill above the standard `TabView`.
-- **Grouped Glass Containers:** Mood chips (`CadenceMoodChipBar`), Library segments (`LibraryView`), and Now Playing radio mode pills (`NowPlayingView`) wrap interactive siblings in `GlassEffectContainer(spacing: 8)` with `@Namespace` `glassEffectID` transitions.
-- **Scroll Edge Effects:** All vertically scrolling surfaces apply `.scrollEdgeEffectStyle(.soft, for: .top)` and `.scrollEdgeEffectStyle(.soft, for: .bottom)` on iOS 26+ so scrolled titles and album art soften cleanly under the status bar and floating tab bar.
-- **Tactile Press & Haptics:** Interactive tiles, cards, rows, and transport buttons use `CadencePressStyle` (immediate pointer-down scale `0.965` with critically damped spring `duration: 0.22, bounce: 0.0`) paired with declarative `.sensoryFeedback(...)` on vibe/segment selection, play/pause, shuffle, like, and save actions.
+iPhone uses SF Pro through the system text styles, so Dynamic Type works everywhere. Windows uses Inter with `font-variant-numeric: tabular-nums` for every number. Monospace fonts are not used for interface text, times or numbers.
 
-## Typography
+| Role | iPhone | Windows |
+| --- | --- | --- |
+| Screen title | `.largeTitle` bold | 28px, 700, -0.02em |
+| Section title | `.title2` bold | 20px, 700, -0.01em |
+| Song title | `.body` | 14px, 500 |
+| Artist, details | `.subheadline` | 13px, 400 |
+| Smallest text (times, counts, tags) | `.caption`, never below 12pt | 12px |
 
-Native Apple **SF Pro** (`Font.system(..., design: .default)`) plus **SF Mono** (`monospacedDigit()`) for timecodes:
+Section titles stand alone. There are no small capital labels above them. Titles use sentence case.
 
-- **Screen Title:** `32pt`, `.bold`, `-0.6` tracking
-- **Section Header:** `21pt`, `.bold`, `-0.3` tracking
-- **Section Kicker:** `11pt`, `.bold`, uppercase, `+1.1` tracking (`inkSecondary`)
-- **Track Title:** `15pt`, `.semibold`, `1` line limit
-- **Track Subtitle:** `13pt`, `.regular`, `inkSecondary`, `1` line limit
-- **Pill / Badge:** `8pt` to `13pt`, `.semibold`
-- **Timecodes:** `11pt`, `.medium`, `.monospacedDigit()`, `inkMuted`
+## Shape and space
 
-## Performance & State Architecture
+- Spacing steps: 4, 8, 12, 16, 24, 32. More space above a section title than below it.
+- Corners: covers 6 (rows), 10 (cards), 14 (large). Sheets and panels 14 to 16. Artists are round. Pills only for small filters and tags.
+- One way to lift something off the page: either a hairline or a shadow, not both.
+- Tap targets are at least 44pt on iPhone and 32px on Windows.
 
-- **Instant Cold/Resume Startup:** `ContentCacheStore` persists per-account `ServerCapabilities`, `HomeFeed` snapshots per mood, playlists, albums, artists, and starred tracks in `Application Support/Cadence/content-cache.json`. `AppState.init()` hydrates synchronously before the first frame, while parallel refresh tasks update stale data (>120s Home / >180s Library) silently on launch and foreground resume (`scenePhase == .active`).
-- **Decoded Artwork Cache:** `CadenceImageCache` (`NSCache`, 180 items / 36 MB ceiling + in-flight request deduplication) serves cached album/artist covers synchronously across view switches and backs onto the shared 200 MB disk `URLCache`.
-- **@Observable Invalidation Isolation:** Fast-ticking `0.5s` playback progress (`MiniPlayerProgressLine`, `NowPlayingScrubberView`, `NowPlayingSyncedLyricsView`) is isolated into leaf views so artwork, headers, transport buttons, and track drawers avoid twice-per-second re-renders.
+## Motion
 
-## Layout, Spacing & Shape
+150 to 250 ms with a strong ease-out, only to show a change of state. Pressing something scales it slightly right away. Lists and pages do not animate in. With Reduce Motion, movement becomes a short fade.
 
-- **Horizontal gutter:** `16pt` (`20pt` to `22pt` on Now Playing); horizontal pill bars apply `.padding(.horizontal, 16)` inside the `ScrollView` so trailing pills never clip against parent gutters.
-- **Section vertical rhythm:** `26pt` between major shelves; Quick Picks pager uses `.scrollTargetBehavior(.viewAligned)`.
-- **Corner radii:** Speed Dial tiles `12pt`, Quick Picks artwork `8pt`, Mix/Album cards `16pt`, Artist portraits `Circle()`, Mini-Player fallback `18pt`, Now Playing hero artwork `22pt` with ambient artwork shadow (`radius: 32, y: 16`).
-- **Tap targets & Accessibility:** Minimum `40pt` to `44pt` hit areas on action controls; respects `@Environment(\.accessibilityReduceMotion)` (falls back to crisp `0.15s` opacity transitions and disables ambient skeleton pulsing).
-- **Maintenance Checklist:** Every new UI screen must adopt `.cadenceScrollEdgeEffects()`, isolate time-varying playback readers from static headers/art grids, gate iOS 26 modifiers behind `#available(iOS 26, *)`, and verify snapshot tests in `CadenceSnapshotTests`.
+## Words
 
-## Desktop Windows Hybrid (`2026-12-01`)
+The same thing has the same name on every device.
 
-The Tauri 2 Windows client (`desktop/`) adapts the Cadence Obsidian tokens into an Apple Music x YouTube Music widescreen workspace without extra toolbar clutter:
+| Name | Meaning |
+| --- | --- |
+| Mix | A list Cadence made. It stays the same all day. **New version** makes another one |
+| Radio | Endless music from a song, an artist or a mood |
+| Familiar, Balanced, New | How much of a mix or radio the listener already knows. The only control for it |
+| Save | Put a discovery song into the library |
+| Like | The heart |
+| Worth saving | New songs the listener finished at least twice or liked. Nothing is saved on its own |
+| Don't play again | Hide a song or an artist from everything Cadence suggests |
+| New | Small tag on songs that are not in the library |
 
-- **Decluttered Left Rail (`236px`):** Compact `Search (Ctrl+K)` trigger, primary navigation (`Home`, `Mixes & Radio`, `Library`), scrollable Navidrome `Playlists` list, and one 4-section `Settings` modal (`<dialog>`).
-- **Widescreen Stage (`max-width: 1200px`):** Dynamic mood `--ambient-tint` wash behind a blurred Featured Hero Banner (`Open Mix` + `Play Radio`), Speed Dial grid, 2-column Quick Picks, and horizontal Mix/Artist/Album shelves with scroll chevrons.
-- **Slide-Over Right Drawer (`420px`) & Bottom Dock (`82px`):** Persistent bottom player bar with equal-power crossfade status badge (`Gapless` or `2s/4s/6s/8s Fade`), Windows SMTC media key sync, and a slide-over drawer switching cleanly across `Up Next` (with instant `Familiar` / `Balanced` / `Discover` pills), synced `Lyrics`, and `Related` tracks.
+Leave out: vibe, flow, blend, tune, dial, pulse, companion, percent matches, and invented numbers.
 
-## CarPlay & Dual-Mode Clarity (`2026-12-07`)
+## Places
 
-- **Dual-Mode Consistency:** On iOS, Desktop, and CarPlay, sign-in and Settings explain **Direct Navidrome Mode** vs. **Discovery Companion Mode** clearly, and when `discovery_enabled == false`, CarPlay switches to a Library-first tab layout (`Library`, `Playlists`, `Albums`) without exposing broken companion mixes or radio.
-- **Non-Destructive CarPlay Updates:** Tab `CPListTemplate` instances update in place via `updateSections(_:)` as `AppState` refreshes, preserving the driver's selected tab and pushed screens, while `CPNowPlayingTemplate` dynamically reflects starred (`heart.fill` / `heart`) and discovery save (`plus.circle` / `checkmark.circle`) state alongside Album/Artist quick navigation.
+Both apps have the same four places plus Stats and Settings.
 
-## Live Adaptive Intelligence & Editorial Overhaul (`2026-12-13`)
+1. **Home** is the listener's own music: mood filter (All, Chill, Energize, Discover), *Continue from another device* when there is one, Shortcuts (the speed dial), Quick picks, Made for you, Worth saving, Listen again, Recently added.
+2. **Discover** is everything new to them: Discover Mix, New releases, Artists you might like, radio by mood.
+3. **Library** has Playlists, Albums, Artists, Songs and Downloads (iPhone), each complete, sortable and searchable.
+4. **Search** covers the library and the catalog at once. Before typing it shows recent searches, suggestions, moods and genres.
 
-- **Live 2-Page Speed Dial & Adaptive Shelves:** Both iOS (`HomeView`) and Windows Desktop (`HomeView`) lead above the fold with a live 2-page Speed Dial with contextual pills (`RECENT`, `ON REPEAT`, time-of-day, `FRESH`), affinity-annotated Quick Picks, compact header **Offline** and **Listening Pulse** quick-access pills, a **Worth Saving** discovery shelf with 1-tap `Save to Library`, and a compact **Listening Pulse** card opening an interactive analytics breakdown (`ListeningPulseSheet` / `<dialog>`). Desktop also displays the active app version pill cleanly in the left rail footer.
-- **Editorial Mixes, Mix Tuner & Smart Search Hub:** Mix cards adopt directional accent scrims, top-left badges, and dynamic Time-of-Day and Artist Mixes (`Mixes & Radio` + `MixDetailView`). `MixDetailView` integrates interactive **Blend** (`Familiar`, `Balanced`, `Discover`) and **Flow** (`Natural Flow`, `Deep Cuts`, `High Energy`, `Chill Down`) controls, a Library vs. Discovery ratio bar, and one-tap **Remix** controls. Search idle state surfaces Recent Searches, artwork-backed **Picked From Your Listening** suggestions, and icon+gradient+artwork **Browse Vibes** tiles.
+Against a plain Navidrome server Discover is hidden, Home shows library shelves, and nothing offers an action that server cannot do.
 
-## Source & License Provenance
+Every song has the same menu, in this order: Play next, Add to queue, Start radio, Add to playlist, Go to album, Go to artist, Save or Download, Don't play again, Delete from library. Actions that don't apply are left out. The heart is always outside the menu.
 
-- Design system authored for **Cadence** (`2026-11-27`, Liquid Glass & performance update `2026-11-29`), MIT licensed.
-- Icons use native Apple **SF Symbols**.
+Shared states: covers and rows load as still placeholders in their final size. Empty places say what will appear and offer the action that fills them. A problem keeps the old content on screen with one line above it and a way to retry.
+
+## iPhone
+
+- Four tabs: Home, Discover, Library, Search. The mini player sits above them, the iOS 26 accessory where available. System navigation bars with large titles, system back gestures, system sheets, menus and swipe actions.
+- Liquid Glass only on controls that float: tab bar, mini player, player buttons. Content stays on solid surfaces.
+- Song row: cover 48, title, artist, the New tag or download mark, and a menu button. Swipe right to play next, swipe left to add to the queue. Tapping plays the list from that song. Long press opens the same menu.
+- Now Playing: large cover, title and artist (both open their pages), heart, menu, scrubber, shuffle, previous, play, next, repeat, then Lyrics, AirPlay, sleep timer and Queue.
+- Queue: the current song, what comes next with drag to reorder and swipe to remove, Clear, and Undo. A radio shows Familiar, Balanced, New.
+- Lyrics scroll with the song, and tapping a line jumps there.
+- CarPlay: Home, Discover, Library, and the radio modes. Lists stay short, updates happen in place, and Up Next always plays the entry that was tapped.
+
+## Windows
+
+- Left sidebar (232px): places, then the playlists. Below 900px it shrinks to icons. The page uses the whole width that is left, with no maximum.
+- Player along the bottom. Queue, lyrics and song details open in one panel on the right that pushes the page instead of covering it. Below 1100px it lies over the page, and on tall, narrow windows it may dock below the page.
+- Song lists are tables with 44px rows: number or cover, title and artist, album, plays, added, length. Extra columns disappear as space gets smaller. Heart and menu button appear on hover, focus and on the playing row. Long lists are virtualised.
+- Cards grow to fill the row (`auto-fill`, at least 160px). The play button on a cover plays, the rest of the card opens the page.
+- Right-click opens the song menu everywhere, and it is never cut off by another panel.
+- Space plays and pauses, Ctrl+K searches, Ctrl+Left and Ctrl+Right change songs, Ctrl+Up and Ctrl+Down change the volume, L likes, Q opens the queue, Esc closes what is open. The Settings page lists them.
+- Full screen Now Playing with the cover and lyrics.
+- Text selection, focus rings, scrollbars and sliders use the colors above.
+
+## Performance
+
+- The last known Home, library lists and covers appear at once on start, then refresh quietly.
+- Playback progress updates only the views that show it.
+- Lists ask for covers in the size they show, and decoded images are limited by memory, not by count.
+
+## License
+
+MIT, like the rest of Cadence. Icons are SF Symbols on iPhone and Lucide (ISC) on Windows.

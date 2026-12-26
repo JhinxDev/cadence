@@ -1,10 +1,21 @@
 """Pydantic data contracts shared across API endpoints and engines."""
 
-from typing import Literal
+import math
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 from cadence import __version__
+
+
+def _whole_seconds(value: Any) -> Any:
+    """Accept the fractional lengths audio players report (213.44 becomes 213)."""
+    if isinstance(value, float):
+        return round(value) if math.isfinite(value) else 0
+    return value
+
+
+WholeSeconds = Annotated[int, BeforeValidator(_whole_seconds)]
 
 RadioMode = Literal["familiar", "balanced", "discover"]
 MixStyle = Literal["natural", "deep_cuts", "upbeat", "chill"]
@@ -32,6 +43,7 @@ class CapabilitiesResponse(BaseModel):
     library_delete_enabled: bool = False
     lyrics_enabled: bool = True
     subsonic_proxy_enabled: bool = True
+    features: list[str] = Field(default_factory=list)
 
 
 class LoginRequest(BaseModel):
@@ -51,7 +63,7 @@ class TrackDTO(BaseModel):
     title: str
     artist: str
     album: str = ""
-    duration_sec: int = 0
+    duration_sec: WholeSeconds = 0
     artwork_url: str | None = None
     source: TrackSource = "library"
     in_library: bool = True
@@ -68,6 +80,11 @@ class TrackDTO(BaseModel):
     play_count: int | None = None
     match_score: int | None = None
     affinity_label: str | None = None
+    gain_db: float | None = None
+    album_id: str | None = None
+    artist_id: str | None = None
+    track_number: int | None = None
+    disc_number: int | None = None
 
 
 class SpeedDialItemDTO(BaseModel):
@@ -115,6 +132,143 @@ class ArtistCardDTO(BaseModel):
     seed_artist: str | None = None
 
 
+class ReleaseDTO(BaseModel):
+    """An album, EP or single from the open catalog."""
+
+    id: str
+    title: str
+    artist: str
+    kind: str = "album"
+    release_date: str
+    artwork_url: str | None = None
+    track_count: int = 0
+    in_library: bool = False
+
+
+class AlbumDetailResponse(BaseModel):
+    id: str
+    title: str
+    artist: str
+    kind: str = "album"
+    release_date: str | None = None
+    year: int | None = None
+    artwork_url: str | None = None
+    genre: str | None = None
+    in_library: bool = False
+    tracks: list[TrackDTO] = Field(default_factory=list)
+
+
+class ArtistProfileResponse(BaseModel):
+    name: str
+    picture_url: str | None = None
+    genres: list[str] = Field(default_factory=list)
+    fans: int = 0
+    in_library: bool = False
+    blocked: bool = False
+    plays: int = 0
+    library_tracks: list[TrackDTO] = Field(default_factory=list)
+    top_tracks: list[TrackDTO] = Field(default_factory=list)
+    releases: list[ReleaseDTO] = Field(default_factory=list)
+    related_artists: list[ArtistCardDTO] = Field(default_factory=list)
+
+
+class ReleasesResponse(BaseModel):
+    releases: list[ReleaseDTO] = Field(default_factory=list)
+
+
+FeedbackKind = Literal["track", "artist"]
+
+
+class FeedbackRequest(BaseModel):
+    """Stop playing one song, or everything by one artist."""
+
+    kind: FeedbackKind
+    track: TrackDTO | None = None
+    artist: str | None = Field(default=None, max_length=200)
+
+
+class FeedbackItemDTO(BaseModel):
+    kind: FeedbackKind
+    key: str
+    label: str
+    subtitle: str | None = None
+    artwork_url: str | None = None
+    created_at: int
+
+
+class FeedbackResponse(BaseModel):
+    items: list[FeedbackItemDTO] = Field(default_factory=list)
+
+
+class PlaybackStateRequest(BaseModel):
+    """What one device is playing, so another can carry on."""
+
+    device_id: str = Field(min_length=1, max_length=80)
+    device_name: str = Field(min_length=1, max_length=60)
+    queue: list[TrackDTO] = Field(max_length=200)
+    index: int = Field(ge=0)
+    position_sec: float = Field(default=0.0, ge=0.0)
+    is_playing: bool = False
+    context_label: str | None = Field(default=None, max_length=120)
+    radio_session_id: str | None = Field(default=None, max_length=64)
+    updated_at: int = Field(ge=0)
+
+
+class PlaybackStateResponse(BaseModel):
+    state: PlaybackStateRequest | None = None
+
+
+class PlaylistCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    track_ids: list[str] = Field(default_factory=list, max_length=500)
+
+
+class PlaylistAddRequest(BaseModel):
+    track_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class PlaylistChangeResponse(BaseModel):
+    playlist_id: str
+    added: int = 0
+    already_there: int = 0
+    failed: list[str] = Field(default_factory=list)
+
+
+StatsRange = Literal["week", "month", "year", "all"]
+
+
+class StatsEntryDTO(BaseModel):
+    name: str
+    subtitle: str | None = None
+    artwork_url: str | None = None
+    plays: int = 0
+    minutes: int = 0
+    track: TrackDTO | None = None
+
+
+class StatsDayDTO(BaseModel):
+    date: str
+    minutes: int = 0
+    plays: int = 0
+
+
+class StatsResponse(BaseModel):
+    range: StatsRange
+    plays: int = 0
+    minutes: int = 0
+    previous_minutes: int | None = None
+    distinct_tracks: int = 0
+    distinct_artists: int = 0
+    new_artists: int = 0
+    finished_share: float | None = None
+    streak_days: int = 0
+    days: list[StatsDayDTO] = Field(default_factory=list)
+    hours: list[int] = Field(default_factory=lambda: [0] * 24)
+    top_artists: list[StatsEntryDTO] = Field(default_factory=list)
+    top_tracks: list[StatsEntryDTO] = Field(default_factory=list)
+    top_genres: list[StatsEntryDTO] = Field(default_factory=list)
+
+
 class ListeningPulseDTO(BaseModel):
     headline: str
     subheadline: str
@@ -139,6 +293,7 @@ class HomeFeedResponse(BaseModel):
     recommended_artists: list[ArtistCardDTO]
     new_in_library: list[AlbumCardDTO]
     worth_saving: list[TrackDTO] = Field(default_factory=list)
+    new_releases: list[ReleaseDTO] = Field(default_factory=list)
     listening_pulse: ListeningPulseDTO | None = None
     generated_at: int | None = None
     time_bucket: str | None = None
@@ -265,9 +420,22 @@ class ListeningEventRequest(BaseModel):
     track: TrackDTO
     event_type: ListeningEventType
     listened_sec: float = Field(default=0.0, ge=0.0)
-    duration_sec: int = Field(default=0, ge=0)
+    duration_sec: WholeSeconds = Field(default=0, ge=0)
     local_hour: int | None = Field(default=None, ge=0, le=23)
     mood: str | None = None
+    event_id: str | None = Field(default=None, max_length=64)
+    occurred_at: int | None = Field(default=None, ge=0)
+    device: str | None = Field(default=None, max_length=60)
+
+
+class ListeningEventBatchRequest(BaseModel):
+    """Events a client kept while it was offline, oldest first."""
+
+    events: list[ListeningEventRequest] = Field(min_length=1, max_length=200)
+
+
+class ListeningEventBatchResponse(BaseModel):
+    recorded: int
 
 
 class ListeningEventResponse(BaseModel):

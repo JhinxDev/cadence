@@ -1,14 +1,147 @@
-"""Open external music catalog & lyrics clients (Deezer, iTunes, LRCLIB) with SQLite TTL cache."""
+"""Open external music catalog & lyrics clients (Deezer, LRCLIB) with SQLite TTL cache."""
 
+import asyncio
 import hashlib
+import logging
 import re
+import time
 import unicodedata
+from collections import defaultdict, deque
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from datetime import date
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 from cadence.db import Database
-from cadence.models import ArtistCardDTO, LyricsLineDTO, LyricsResponse, TrackDTO
+from cadence.models import (
+    AlbumDetailResponse,
+    ArtistCardDTO,
+    LyricsLineDTO,
+    LyricsResponse,
+    ReleaseDTO,
+    TrackDTO,
+)
+
+logger = logging.getLogger("cadence.catalog")
+
+_HOUR = 3600
+_DAY = 24 * _HOUR
+_DEEZER_BURST = 45
+_DEEZER_WINDOW_SEC = 5.0
+_DEEZER_BUSY = {4, 700}  # Too many calls, service busy. Every other error is about the question
+
+_NO_ANSWER = object()
+_GIVE_UP_AFTER = 5  # unanswered lookups in a row
+_GIVE_UP_SEC = 60
+
+
+@dataclass
+class Lookups:
+    """How a piece of work fared with the catalog. "Nothing found" is an answer too."""
+
+    asked: int = 0
+    failed: int = 0
+
+    @property
+    def reliable(self) -> bool:
+        """False when so many lookups failed that the result shouldn't be kept."""
+        return self.failed * 10 <= self.asked
+
+
+_lookups: ContextVar[Lookups | None] = ContextVar("catalog_lookups", default=None)
+
+
+@contextmanager
+def count_lookups() -> Iterator[Lookups]:
+    """Count the catalog lookups made inside, also by tasks started there."""
+    counted = Lookups()
+    token = _lookups.set(counted)
+    try:
+        yield counted
+    finally:
+        _lookups.reset(token)
+
+
+@dataclass
+class Pace:
+    """Whether lookups let everyone else go first. Clear it when someone starts to wait for them."""
+
+    can_wait: bool = False
+
+
+_pace: ContextVar[Pace] = ContextVar("catalog_pace")
+
+
+@contextmanager
+def without_hurry() -> Iterator[Pace]:
+    """Lookups made inside, also by tasks started there, let everyone else go first."""
+    pace = Pace(can_wait=True)
+    token = _pace.set(pace)
+    try:
+        yield pace
+    finally:
+        _pace.reset(token)
+
+
+@dataclass
+class _Server:
+    """How one catalog server has been answering lately."""
+
+    unanswered: int = 0
+    paused_until: float = 0.0
+
+    @property
+    def is_paused(self) -> bool:
+        return time.monotonic() < self.paused_until
+
+    def answered(self) -> None:
+        self.unanswered = 0
+
+    def failed(self) -> None:
+        self.unanswered += 1
+        if self.unanswered >= _GIVE_UP_AFTER:
+            self.paused_until = time.monotonic() + _GIVE_UP_SEC
+
+
+# Deezer's own genre ids, named the way listeners would say them.
+DEEZER_GENRES: dict[int, str] = {
+    2: "African",
+    12: "Arabic",
+    16: "Asian",
+    52: "French Chanson",
+    65: "Traditional Mexican",
+    67: "Salsa",
+    73: "Cumbia",
+    75: "Brazilian",
+    81: "Indian",
+    84: "Country",
+    85: "Alternative",
+    95: "Kids",
+    98: "Classical",
+    106: "Electronic",
+    113: "Dance",
+    116: "Rap",
+    122: "Reggaeton",
+    129: "Jazz",
+    132: "Pop",
+    144: "Reggae",
+    152: "Rock",
+    153: "Blues",
+    165: "R&B",
+    169: "Soul & Funk",
+    173: "Soundtrack",
+    197: "Latin",
+    464: "Metal",
+    466: "Folk",
+}
+
+# Audio and artwork may only be fetched from these catalogs' own content servers.
+_CATALOG_MEDIA_HOSTS = ("dzcdn.net", "deezer.com", "apple.com", "mzstatic.com")
 
 LRC_LINE_RE = re.compile(r"^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]\s*(.*)$")
 NOISY_TITLE_SUFFIX_RE = re.compile(
@@ -38,57 +171,192 @@ def make_ext_id(provider: str, raw_id: str | int) -> str:
     return f"ext:{provider}:{raw_id}"
 
 
+def _fold(value: str) -> str:
+    """Lower-case and drop accents, keeping every script (Arabic, Japanese, Cyrillic)."""
+    decomposed = unicodedata.normalize("NFKD", value)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).casefold()
+
+
+def _words(value: str) -> str:
+    return " ".join(re.sub(r"[\W_]+", " ", value).split())
+
+
+def artist_key(name: str) -> str:
+    """Stable key for one artist name."""
+    return _words(_fold(name))
+
+
+_ARTIST_SEPARATOR_RE = re.compile(r",\s+|\s+(?:feat\.?|ft\.?|&|x)\s+", re.IGNORECASE)
+_LEAD_SEPARATOR_RE = re.compile(r",\s+(?!the\b)|\s+(?:feat\.?|ft\.?)\s+", re.IGNORECASE)
+
+
+def split_artists(credit: str) -> list[str]:
+    """Every artist named in a credit such as "Gazo, Tiakola feat. Ninho"."""
+    return [part.strip() for part in _ARTIST_SEPARATOR_RE.split(credit) if part.strip()]
+
+
+def lead_artist(credit: str) -> str:
+    """The first artist of a credit. Duos ("Bigflo & Oli") and "Tyler, The Creator" stay whole."""
+    return _LEAD_SEPARATOR_RE.split(credit.strip())[0].strip()
+
+
+def artist_keys(credit: str) -> set[str]:
+    """Keys for the whole credit and for each artist in it."""
+    return {k for k in (artist_key(credit), *map(artist_key, split_artists(credit))) if k}
+
+
+# "[Live]" and "[Remix]" name another recording. "[Remastered]" and "[Bonus Track]" don't.
+_OTHER_RECORDING_RE = re.compile(
+    r"\b(?:live|en vivo|en direct|unplugged|acoustic|acoustique|instrumental|karaoke|demo|remix|"
+    r"mix|edit|version|cover|reprise|session|sped up|slowed|nightcore|orchestral|a ?cappella)\b"
+)
+_SAME_RECORDING_RE = re.compile(r"\b(?:remaster(?:ed)?|original|album|single|radio)\b")
+
+
+def _bracket_words(match: re.Match[str]) -> str:
+    inside = match.group(1)
+    if _OTHER_RECORDING_RE.search(inside) and not _SAME_RECORDING_RE.search(inside):
+        return f" {inside} "
+    return " "
+
+
 def normalize_key(artist: str, title: str) -> str:
     """Normalize artist + title for accent-insensitive duplicate & library matching."""
+    primary_artist = re.split(r",|&| feat\.| ft\.| x ", _fold(artist))[0]
+    folded = _fold(clean_display_title(title))
+    folded = re.sub(r"\s*\((?:feat\.|ft\.|with|official|audio|video)[^)]*\)", "", folded)
+    folded = re.sub(r"\s*\[([^\]]*)\]", _bracket_words, folded)
+    artist_part, title_part = _words(primary_artist), _words(folded)
+    if not artist_part and not title_part:
+        return ""
+    return f"{artist_part}::{title_part}"
 
-    def clean(value: str) -> str:
-        ascii_folded = (
-            unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
-        )
-        lower = clean_display_title(ascii_folded).lower()
-        lower = re.sub(r"\s*\((?:feat\.|ft\.|with|official|audio|video|remix)[^)]*\)", "", lower)
-        lower = re.sub(r"\s*\[[^\]]*\]", "", lower)
-        lower = re.sub(r"[^a-z0-9]+", " ", lower)
-        return " ".join(lower.split())
 
-    primary_artist = re.split(r",|&| feat\.| ft\.| x ", artist.lower())[0]
-    return f"{clean(primary_artist)}::{clean(title)}"
+def is_catalog_media_url(url: str | None) -> bool:
+    """True when a URL points at a known catalog content server over HTTPS."""
+    if not url:
+        return False
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme in ("http", "https") and any(
+        host == h or host.endswith(f".{h}") for h in _CATALOG_MEDIA_HOSTS
+    )
 
 
 class ExternalCatalogClient:
-    """Async zero-API-key client for Deezer, iTunes, and LRCLIB discovery."""
+    """Async zero-API-key client for Deezer and LRCLIB."""
 
     DEEZER_BASE = "https://api.deezer.com"
-    ITUNES_SEARCH = "https://itunes.apple.com/search"
     LRCLIB_GET = "https://lrclib.net/api/get"
 
     def __init__(self, db: Database, http_client: httpx.AsyncClient | None = None) -> None:
         self.db = db
         self._client = http_client
+        self._slots = asyncio.Semaphore(8)
+        self._recent_calls: deque[float] = deque(maxlen=_DEEZER_BURST)
+        self._in_a_hurry = 0
+        self._servers: defaultdict[str, _Server] = defaultdict(_Server)
+        self._inflight: dict[str, asyncio.Task[Any]] = {}
 
-    async def _get_json(self, url: str, params: dict[str, Any] | None = None) -> Any | None:
+    async def aclose(self) -> None:
+        """Stop running lookups, so none of them writes to a closed database."""
+        running = list(self._inflight.values())
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+
+    async def _get_json(
+        self, url: str, params: dict[str, Any] | None = None, ttl_seconds: int = 6 * _HOUR
+    ) -> Any | None:
+        """The answer, or None when there is nothing or nobody answered (see count_lookups)."""
+        counted = _lookups.get()
+        if counted is not None:
+            counted.asked += 1
         cache_key = (
             "http:" + hashlib.sha256(f"{url}:{sorted((params or {}).items())}".encode()).hexdigest()
         )
         cached = await self.db.get_cache(cache_key)
         if cached is not None:
             return cached
-
-        try:
-            if self._client is not None:
-                resp = await self._client.get(url, params=params, timeout=6.0)
-            else:
-                async with httpx.AsyncClient(timeout=6.0) as client:
-                    resp = await client.get(url, params=params)
-            if resp.status_code != 200:
-                return None
-            data = resp.json()
-            if isinstance(data, dict) and "error" in data:
-                return None
-            await self.db.set_cache(cache_key, data, ttl_seconds=6 * 3600)
-            return data
-        except Exception:
+        running = self._inflight.get(cache_key)
+        if running is None:
+            running = asyncio.create_task(self._fetch(cache_key, url, params, ttl_seconds))
+            self._inflight[cache_key] = running
+            running.add_done_callback(lambda _: self._inflight.pop(cache_key, None))
+        answer = await asyncio.shield(running)
+        if answer is _NO_ANSWER:
+            if counted is not None:
+                counted.failed += 1
             return None
+        return answer
+
+    async def _wait_for_quota(self, url: str, server: _Server) -> None:
+        """Deezer allows 50 calls in 5 seconds, so space out bursts instead of being refused.
+
+        Background work gets half of that, and nothing while a listener's page is waiting.
+        """
+        if not url.startswith(self.DEEZER_BASE):
+            return
+        pace = _pace.get(None)
+        hurries = False
+        try:
+            while not server.is_paused:
+                can_wait = pace is not None and pace.can_wait
+                if not can_wait and not hurries:
+                    hurries = True
+                    self._in_a_hurry += 1
+                now = time.monotonic()
+                recent = [t for t in self._recent_calls if now - t < _DEEZER_WINDOW_SEC]
+                allowed = _DEEZER_BURST // 2 if can_wait else _DEEZER_BURST
+                if len(recent) >= allowed:
+                    pause = _DEEZER_WINDOW_SEC - (now - recent[-allowed])
+                    # Background work looks again soon, in case someone now waits for it
+                    await asyncio.sleep(min(pause, 0.5) if can_wait else pause)
+                elif can_wait and self._in_a_hurry:
+                    await asyncio.sleep(0.05)
+                else:
+                    self._recent_calls.append(now)
+                    return
+        finally:
+            self._in_a_hurry -= hurries
+
+    async def _fetch(
+        self, cache_key: str, url: str, params: dict[str, Any] | None, ttl_seconds: int
+    ) -> Any:
+        # A server that hangs would cost every page the full timeout, lookup after lookup.
+        # After a few of those, nobody asks it for a minute.
+        server = self._servers[urlsplit(url).netloc]
+        for attempt in range(3):
+            try:
+                await self._wait_for_quota(url, server)
+                async with self._slots:
+                    if server.is_paused:
+                        return _NO_ANSWER
+                    if self._client is not None:
+                        resp = await self._client.get(url, params=params, timeout=6.0)
+                    else:
+                        async with httpx.AsyncClient(timeout=6.0) as client:
+                            resp = await client.get(url, params=params)
+                if resp.status_code == 404:
+                    server.answered()
+                    return None
+                resp.raise_for_status()
+                data = resp.json()
+            except (httpx.HTTPError, ValueError):
+                server.failed()
+                return _NO_ANSWER
+            server.answered()
+            error = data.get("error") if isinstance(data, dict) else None
+            if not error:
+                await self.db.set_cache(cache_key, data, ttl_seconds=ttl_seconds)
+                return data
+            if not isinstance(error, dict) or error.get("code") not in _DEEZER_BUSY:
+                logger.info("Catalog has nothing for %s: %s", urlsplit(url).path, error)
+                return None
+            if attempt < 2:
+                await asyncio.sleep(1.5 * (attempt + 1))
+        logger.warning("Catalog is too busy for %s", urlsplit(url).path)
+        return _NO_ANSWER
 
     @staticmethod
     def _deezer_track_to_dto(
@@ -141,14 +409,23 @@ class ExternalCatalogClient:
         data = await self._get_json(
             f"{self.DEEZER_BASE}/search/artist",
             {"q": name, "limit": 5},
+            ttl_seconds=14 * _DAY,
         )
         if not data or not data.get("data"):
             return None
-        target = name.strip().lower()
-        for row in data["data"]:
-            if (row.get("name") or "").strip().lower() == target:
-                return row
+        target = artist_key(name)
+        same_name = [r for r in data["data"] if artist_key(r.get("name") or "") == target]
+        if same_name:
+            # Several artists can share a name; the listener almost always means the known one.
+            return max(same_name, key=lambda r: int(r.get("nb_fan") or 0))
         return data["data"][0]
+
+    async def find_exact_artist(self, name: str) -> dict[str, Any] | None:
+        """Like ``find_artist`` but never returns a different artist."""
+        row = await self.find_artist(name)
+        if row and artist_key(row.get("name") or "") == artist_key(name):
+            return row
+        return None
 
     async def search_artists(self, query: str, limit: int = 4) -> list[ArtistCardDTO]:
         data = await self._get_json(
@@ -182,6 +459,7 @@ class ExternalCatalogClient:
         data = await self._get_json(
             f"{self.DEEZER_BASE}/artist/{artist['id']}/related",
             {"limit": limit},
+            ttl_seconds=7 * _DAY,
         )
         if not data:
             return []
@@ -206,10 +484,9 @@ class ExternalCatalogClient:
     async def get_artist_top_tracks(
         self, artist_id_or_name: str, limit: int = 10, reason: str | None = None
     ) -> list[TrackDTO]:
-        artist_id = artist_id_or_name
-        if artist_id.startswith("ext:deezer-artist:"):
-            artist_id = artist_id.split(":")[-1]
-        elif not artist_id.isdigit():
+        # Only the prefix marks an id. "311" and "1975" are bands
+        artist_id = artist_id_or_name.removeprefix("ext:deezer-artist:")
+        if artist_id == artist_id_or_name:
             found = await self.find_artist(artist_id_or_name)
             if not found:
                 return []
@@ -218,6 +495,7 @@ class ExternalCatalogClient:
         data = await self._get_json(
             f"{self.DEEZER_BASE}/artist/{artist_id}/top",
             {"limit": limit},
+            ttl_seconds=2 * _DAY,
         )
         if not data:
             return []
@@ -228,68 +506,132 @@ class ExternalCatalogClient:
                 out.append(dto)
         return out
 
-    async def get_track_radio(
-        self, artist: str, title: str, limit: int = 15, reason: str | None = None
+    async def get_artist_radio(
+        self, artist_name: str, limit: int = 25, reason: str | None = None
     ) -> list[TrackDTO]:
-        matches = await self.search_tracks(f'artist:"{artist}" track:"{title}"', limit=3)
-        if not matches:
-            matches = await self.search_tracks(f"{artist} {title}", limit=3)
-        if not matches or not matches[0].deezer_id:
+        """Tracks by this artist and the artists around it, as the catalog would play them."""
+        artist = await self.find_artist(artist_name)
+        if not artist:
             return []
         data = await self._get_json(
-            f"{self.DEEZER_BASE}/track/{matches[0].deezer_id}/radio",
+            f"{self.DEEZER_BASE}/artist/{artist['id']}/radio",
             {"limit": limit},
+            ttl_seconds=12 * _HOUR,
         )
         if not data:
             return []
-        out: list[TrackDTO] = []
-        for item in data.get("data", []):
-            dto = self._deezer_track_to_dto(item, reason=reason or f"Radio from {title}")
-            if dto:
-                out.append(dto)
+        tracks = [
+            self._deezer_track_to_dto(item, reason=reason or f"Goes with {artist_name}")
+            for item in data.get("data", [])
+        ]
+        return [t for t in tracks if t is not None]
+
+    async def refresh_preview_url(self, deezer_id: str) -> str | None:
+        """Preview links are signed and expire, so ask again right before one is needed."""
+        if not deezer_id.isdigit():
+            return None
+        data = await self._get_json(f"{self.DEEZER_BASE}/track/{deezer_id}", ttl_seconds=600)
+        url = (data or {}).get("preview")
+        return url if is_catalog_media_url(url) else None
+
+    async def _artist_albums(self, artist_id: str | int) -> list[dict[str, Any]]:
+        data = await self._get_json(
+            f"{self.DEEZER_BASE}/artist/{artist_id}/albums",
+            {"limit": 60},
+            ttl_seconds=8 * _HOUR,
+        )
+        return list((data or {}).get("data") or [])
+
+    async def get_artist_releases(self, artist_name: str) -> list[ReleaseDTO]:
+        """Full discography, newest first."""
+        artist = await self.find_exact_artist(artist_name)
+        if not artist:
+            return []
+        rows = await self._artist_albums(artist["id"])
+        releases = [self._album_to_release(row, artist["name"]) for row in rows]
+        seen: set[str] = set()
+        out: list[ReleaseDTO] = []
+        for release in sorted(
+            (r for r in releases if r is not None), key=lambda r: r.release_date, reverse=True
+        ):
+            key = normalize_key(release.artist, release.title)
+            if key not in seen:
+                seen.add(key)
+                out.append(release)
         return out
 
-    async def get_artist_latest_tracks(self, artist_name: str, limit: int = 4) -> list[TrackDTO]:
-        """Pull recent tracks from iTunes Search sorted/filtered by releaseDate."""
-        data = await self._get_json(
-            self.ITUNES_SEARCH,
-            {"term": artist_name, "entity": "song", "limit": 12},
+    @staticmethod
+    def _album_to_release(row: dict[str, Any], artist_name: str) -> ReleaseDTO | None:
+        title = (row.get("title") or "").strip()
+        released = str(row.get("release_date") or "")
+        try:
+            date.fromisoformat(released)
+        except ValueError:
+            return None
+        if not row.get("id") or not title:
+            return None
+        return ReleaseDTO(
+            id=make_ext_id("deezer-album", row["id"]),
+            title=title,
+            artist=((row.get("artist") or {}).get("name") or artist_name).strip(),
+            kind=str(row.get("record_type") or "album"),
+            release_date=released,
+            artwork_url=row.get("cover_xl") or row.get("cover_big") or row.get("cover_medium"),
+            track_count=int(row.get("nb_tracks") or 0),
         )
+
+    async def get_release(self, release_id: str) -> AlbumDetailResponse | None:
+        """One catalog album with its tracks."""
+        raw_id = release_id.removeprefix("ext:deezer-album:")
+        if not raw_id.isdigit():
+            return None
+        data = await self._get_json(f"{self.DEEZER_BASE}/album/{raw_id}", ttl_seconds=2 * _DAY)
         if not data:
-            return []
-        results = sorted(
-            data.get("results", []),
-            key=lambda r: r.get("releaseDate") or "",
-            reverse=True,
-        )
-        out: list[TrackDTO] = []
-        for row in results[:limit]:
-            tid = row.get("trackId")
-            raw_title = (row.get("trackName") or "").strip()
-            title = clean_display_title(raw_title)
-            artist = (row.get("artistName") or "").strip()
-            if not tid or not title or not artist:
-                continue
-            art = (row.get("artworkUrl100") or "").replace("100x100bb", "600x600bb")
-            rel = (row.get("releaseDate") or "")[:4]
-            out.append(
-                TrackDTO(
-                    id=make_ext_id("itunes", tid),
-                    title=title,
-                    artist=artist,
-                    album=(row.get("collectionName") or "").strip(),
-                    duration_sec=int((row.get("trackTimeMillis") or 0) // 1000),
-                    artwork_url=art or None,
-                    source="discovery",
-                    in_library=False,
-                    is_preview=True,
-                    reason=f"Recent release from {artist}",
-                    year=int(rel) if rel.isdigit() else None,
-                    genre=row.get("primaryGenreName"),
-                    preview_url=row.get("previewUrl"),
-                )
+            return None
+        artist_name = ((data.get("artist") or {}).get("name") or "").strip()
+        release = self._album_to_release(data, artist_name)
+        if release is None:
+            return None
+        genre = DEEZER_GENRES.get(int(data.get("genre_id") or 0))
+        cover = {k: data.get(k) for k in ("cover_xl", "cover_big", "cover_medium")}
+        tracks: list[TrackDTO] = []
+        for item in (data.get("tracks") or {}).get("data") or []:
+            dto = self._deezer_track_to_dto(
+                {**item, "album": {**cover, "title": data.get("title")}}, genre=genre
             )
-        return out
+            if dto is not None:
+                dto.year = int(release.release_date[:4])
+                tracks.append(dto)
+        return AlbumDetailResponse(
+            id=release.id,
+            title=release.title,
+            artist=release.artist,
+            kind=release.kind,
+            release_date=release.release_date,
+            year=int(release.release_date[:4]),
+            artwork_url=release.artwork_url,
+            genre=genre,
+            in_library=False,
+            tracks=tracks,
+        )
+
+    async def get_artist_facts(self, artist_name: str) -> dict[str, Any] | None:
+        """Genres (most common first), picture and reach, taken from the artist's own albums."""
+        artist = await self.find_exact_artist(artist_name)
+        if not artist:
+            return None
+        counts: dict[str, int] = {}
+        for row in await self._artist_albums(artist["id"]):
+            genre = DEEZER_GENRES.get(int(row.get("genre_id") or 0))
+            if genre:
+                counts[genre] = counts.get(genre, 0) + 1
+        return {
+            "name": artist["name"],
+            "deezer_id": str(artist["id"]),
+            "picture_url": artist.get("picture_xl") or artist.get("picture_big"),
+            "genres": sorted(counts, key=lambda g: counts[g], reverse=True)[:3],
+            "fans": int(artist.get("nb_fan") or 0),
+        }
 
     async def get_lyrics(
         self, artist: str, title: str, duration_sec: int | None = None
@@ -297,7 +639,7 @@ class ExternalCatalogClient:
         params: dict[str, Any] = {"artist_name": artist, "track_name": title}
         if duration_sec and duration_sec > 0:
             params["duration"] = duration_sec
-        data = await self._get_json(self.LRCLIB_GET, params)
+        data = await self._get_json(self.LRCLIB_GET, params, ttl_seconds=30 * _DAY)
         if not data:
             return LyricsResponse(title=title, artist=artist, synced=False, source="none")
 

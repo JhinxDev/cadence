@@ -23,7 +23,21 @@ export interface ServerCapabilities {
   mode?: string;
   provider?: string;
   library_delete_enabled?: boolean;
+  /** Optional server routes; a route is only used when its flag is listed. */
+  features?: string[];
 }
+
+export type ServerFeature =
+  | "events_batch"
+  | "stream_errors"
+  | "feedback"
+  | "releases"
+  | "artist_pages"
+  | "playback_state"
+  | "playlists"
+  | "loudness"
+  | "stats"
+  | "daily_mixes";
 
 export interface LoginResponse {
   token: string;
@@ -62,6 +76,16 @@ export interface Track {
   play_count?: number | null;
   match_score?: number | null;
   affinity_label?: string | null;
+  album_id?: string | null;
+  artist_id?: string | null;
+  track_number?: number | null;
+  disc_number?: number | null;
+  /** Change in dB to the shared listening level; missing means play unchanged. */
+  gain_db?: number | null;
+  /** When the song was added to the library (direct Navidrome only). */
+  added_at?: string | null;
+  /** When the listener liked the song, when the server says so (direct Navidrome only). */
+  starred_at?: string | null;
 }
 
 export interface SpeedDialItem {
@@ -98,6 +122,10 @@ export interface AlbumCard {
   year?: number | null;
   song_count: number;
   artwork_url?: string | null;
+  genre?: string | null;
+  created?: string | null;
+  played?: string | null;
+  play_count?: number | null;
 }
 
 export interface ArtistCard {
@@ -107,6 +135,7 @@ export interface ArtistCard {
   artwork_url?: string | null;
   in_library: boolean;
   seed_artist?: string | null;
+  album_count?: number | null;
 }
 
 export interface PlaylistSummary {
@@ -141,6 +170,7 @@ export interface HomeFeed {
   recommended_artists: ArtistCard[];
   new_in_library: AlbumCard[];
   worth_saving?: Track[];
+  new_releases?: Release[];
   listening_pulse?: ListeningPulse | null;
   generated_at?: number | null;
   time_bucket?: string | null;
@@ -244,12 +274,19 @@ export interface CachedTrackRecord {
   mimeType: string;
   byteSize: number;
   savedAt: number;
+  /** True for downloads the app made on its own; only those can be evicted. */
+  automatic?: boolean;
+  lastPlayedAt?: number | null;
+  gainDb?: number | null;
 }
 
 export interface CacheStats {
   count: number;
   totalBytes: number;
   cacheDir: string;
+  automaticBytes?: number;
+  /** 0 means no limit on automatic downloads. */
+  limitBytes?: number;
 }
 
 export const STANDALONE_CAPABILITIES: ServerCapabilities = {
@@ -263,3 +300,111 @@ export const STANDALONE_CAPABILITIES: ServerCapabilities = {
   mode: "direct",
   library_delete_enabled: false,
 };
+
+export interface Release {
+  id: string;
+  title: string;
+  artist: string;
+  kind: "album" | "ep" | "single" | string;
+  release_date: string;
+  artwork_url?: string | null;
+  track_count: number;
+  in_library: boolean;
+}
+
+export interface AlbumDetail {
+  id: string;
+  title: string;
+  artist: string;
+  kind: string;
+  release_date?: string | null;
+  year?: number | null;
+  artwork_url?: string | null;
+  genre?: string | null;
+  in_library: boolean;
+  tracks: Track[];
+}
+
+export interface ArtistProfile {
+  name: string;
+  picture_url?: string | null;
+  genres: string[];
+  fans: number;
+  in_library: boolean;
+  blocked: boolean;
+  plays: number;
+  library_tracks: Track[];
+  top_tracks: Track[];
+  releases: Release[];
+  related_artists: ArtistCard[];
+}
+
+export type FeedbackKind = "track" | "artist";
+
+export interface FeedbackItem {
+  kind: FeedbackKind;
+  key: string;
+  label: string;
+  subtitle?: string | null;
+  artwork_url?: string | null;
+  created_at: number;
+}
+
+export interface PlaylistChange {
+  playlist_id: string;
+  added: number;
+  already_there: number;
+  failed: string[];
+}
+
+export type StatsRange = "week" | "month" | "year" | "all";
+
+export interface StatsEntry {
+  name: string;
+  subtitle?: string | null;
+  artwork_url?: string | null;
+  plays: number;
+  minutes: number;
+  track?: Track | null;
+}
+
+export interface ListeningStats {
+  range: StatsRange;
+  plays: number;
+  minutes: number;
+  previous_minutes: number | null;
+  distinct_tracks: number;
+  distinct_artists: number;
+  new_artists: number;
+  finished_share: number | null;
+  streak_days: number;
+  days: Array<{ date: string; minutes: number; plays: number }>;
+  hours: number[];
+  top_artists: StatsEntry[];
+  top_tracks: StatsEntry[];
+  top_genres: StatsEntry[];
+}
+
+export interface RemotePlaybackState {
+  device_id: string;
+  device_name: string;
+  queue: Track[];
+  index: number;
+  position_sec: number;
+  is_playing: boolean;
+  context_label?: string | null;
+  radio_session_id?: string | null;
+  updated_at: number;
+}
+
+export interface ListeningEvent {
+  track: Track;
+  event_type: PlaybackEventKind;
+  listened_sec: number;
+  duration_sec: number;
+  local_hour: number;
+  mood: string | null;
+  event_id: string;
+  occurred_at: number;
+  device: string;
+}

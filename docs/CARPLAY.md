@@ -1,16 +1,14 @@
 # Apple CarPlay Integration Guide
 
-Cadence includes a native CarPlay audio template driver (`CarPlaySceneDelegate`) wired directly to the shared `AppState` and `AudioPlaybackController`:
+Cadence includes a native CarPlay screen (`CarPlaySceneDelegate` and `CarPlayController` in `ios/Cadence/CarPlay`). It reads the same models as the iPhone screens, so it works even when the phone app was never opened.
 
-- **Discovery Companion Mode:**
-  - **Mixes tab:** Browse and start *My Supermix*, *Discover Mix*, *Replay Mix*, *New Release Mix*, and *Forgotten Favorites* directly from your car display.
-  - **Radio tab:** Start **Personal**, **Chill**, **Energize**, or **Discover** infinite radio with one tap.
-  - **Library tab:** Play **Liked Songs**, Navidrome **Playlists**, and **Albums**.
-- **Direct Navidrome Mode:**
-  - Automatically presents a clean **Library-first** layout (**Library**, **Playlists**, **Albums**) with zero broken companion mixes or radio requests.
-- **CarPlay Now Playing (`CPNowPlayingTemplate`):**
-  - Interactive **Up Next** queue jumping, **Album / Artist** quick jump (`nowPlayingTemplateAlbumArtistButtonTapped`), dynamic **Like / Unlike** (`heart` / `heart.fill`), and one-tap **Save to Navidrome** (`plus.circle` / `checkmark.circle`) on discovery tracks.
-  - Tab sections refresh in place via `CPListTemplate.updateSections` without resetting the driver's active tab or pushed navigation stack.
+- **With a Cadence server:**
+  - **Home:** continue from another device, shortcuts and quick picks.
+  - **Discover:** your mixes, and radio for Chill, Energize, Focus, Late Night and Workout.
+  - **Library:** liked songs, playlists, albums, artists and downloads.
+- **With a plain Navidrome server:** a library-first layout (**Library**, then **Home**) with no discovery features.
+- **Now Playing:** like, save (for songs that are not in the library yet), shuffle and repeat. **Up Next** lists the coming songs and plays exactly the entry you tap. The album button opens the album of the current song.
+- Lists stay within the limits the car reports, change in place, and show a loading or offline line when there is nothing to list yet.
 
 ---
 
@@ -38,7 +36,7 @@ Apple lets you run and test CarPlay scenes locally in the Xcode Simulator withou
    ```
 2. Run **Cadence** on an iPhone Simulator.
 3. In the Simulator menu bar, choose **I/O -> External Displays -> CarPlay**.
-4. Tap **Cadence** (with the Play Prism C icon) on the simulated car dashboard to test Mixes, Radio, Library, Up Next, Album/Artist navigation, and dynamic Like/Save buttons.
+4. Tap **Cadence** (with the Play Prism C icon) on the simulated car dashboard to test Home, Discover, Library, Up Next and the Now Playing buttons.
 
 ---
 

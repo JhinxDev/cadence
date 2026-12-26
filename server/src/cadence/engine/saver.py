@@ -1,23 +1,31 @@
-"""Permanent save-to-Navidrome pipeline with metadata tagging and library scan."""
+"""Puts new songs into the music folder, and takes songs out of it."""
 
 import asyncio
+import base64
 import contextlib
+import logging
 import os
 import re
+import secrets
 import shutil
+import threading
 from pathlib import Path
 
 import httpx
+import mutagen
+from mutagen import MutagenError
 from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, COMM, TALB, TCON, TDRC, TIT2, TPE1
 from mutagen.mp3 import MP3
 from mutagen.mp4 import MP4, MP4Cover
 
-from cadence.clients.catalog import clean_display_title, normalize_key
-from cadence.clients.navidrome import NavidromeClient
+from cadence.clients.catalog import clean_display_title, is_catalog_media_url, normalize_key
+from cadence.clients.navidrome import NavidromeClient, NavidromeError
 from cadence.db import Database
 from cadence.models import DeleteTrackResponse, SaveTrackResponse, TrackDTO
-from cadence.providers.base import AudioProvider
+from cadence.providers.base import AudioProvider, TrackUnavailable
+
+logger = logging.getLogger("cadence.saver")
 
 INVALID_PATH_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 AUDIO_EXTENSIONS = {
@@ -35,9 +43,15 @@ AUDIO_EXTENSIONS = {
 SIDECAR_NAMES = {"cover.jpg", "cover.png", "folder.jpg", "source.txt", ".ds_store"}
 
 
+# One at a time, because two people may save the same song at the same moment
+_filing = threading.Lock()
+
+
 def sanitize_segment(value: str, fallback: str = "Unknown") -> str:
-    cleaned = INVALID_PATH_CHARS.sub("_", value.strip()).strip(". ")
-    return cleaned[:100] or fallback
+    cleaned = INVALID_PATH_CHARS.sub("_", value.strip()).strip(". ")[:100]
+    # A Linux file name holds 255 bytes, which 100 characters of some scripts already pass
+    cleaned = cleaned.encode()[:200].decode(errors="ignore").rstrip(". ")
+    return cleaned or fallback
 
 
 def _embed_tags(
@@ -76,8 +90,11 @@ def _embed_tags(
                 encoding=3, mime=cover_mime, type=3, desc="Cover", data=cover_bytes
             )
         audio.save()
-    elif ext == ".flac":
-        audio = FLAC(file_path)
+    elif ext in (".flac", ".ogg", ".opus"):
+        # All three hold Vorbis comments. Only the way a cover is attached differs
+        audio = FLAC(file_path) if ext == ".flac" else mutagen.File(file_path)
+        if audio is None:
+            raise ValueError("Not a recognisable Ogg file")
         audio["title"] = track.title
         audio["artist"] = track.artist
         audio["albumartist"] = track.artist
@@ -92,24 +109,93 @@ def _embed_tags(
             pic.type = 3
             pic.mime = cover_mime
             pic.data = cover_bytes
-            audio.clear_pictures()
-            audio.add_picture(pic)
+            if isinstance(audio, FLAC):
+                audio.clear_pictures()
+                audio.add_picture(pic)
+            else:
+                audio["metadata_block_picture"] = base64.b64encode(pic.write()).decode("ascii")
         audio.save()
 
 
-async def _fetch_cover(url: str | None) -> tuple[bytes | None, str]:
-    if not url or not url.startswith(("http://", "https://")):
+async def _fetch_cover(client: httpx.AsyncClient, url: str | None) -> tuple[bytes | None, str]:
+    if not url or not is_catalog_media_url(url):
         return None, "image/jpeg"
-    try:
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
-            resp = await client.get(url)
-            if resp.status_code == 200 and 256 < len(resp.content) <= 10 * 1024 * 1024:
-                mime = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
-                if mime.startswith("image/"):
-                    return resp.content, mime
-    except Exception:
-        pass
+    with contextlib.suppress(httpx.HTTPError):
+        resp = await client.get(url, timeout=8.0)
+        mime = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+        fits = 256 < len(resp.content) <= 10 * 1024 * 1024
+        if resp.status_code == 200 and mime.startswith("image/") and fits:
+            return resp.content, mime
     return None, "image/jpeg"
+
+
+def _file_into_library(
+    source: Path, track: TrackDTO, music_dir: Path, cover: bytes | None, cover_mime: str
+) -> Path:
+    """Copy the audio into the music folder with its tags. It appears there complete or not."""
+    # One at a time: Windows spells a path differently when it is created during the check
+    with _filing:
+        root = (music_dir / "Cadence").resolve()
+        artist, album = sanitize_segment(track.artist), sanitize_segment(track.album or track.title)
+        folder = root / artist / album
+        if not folder.resolve().is_relative_to(root):
+            raise PermissionError("Refusing to write outside the Cadence music folder")
+        folder.mkdir(parents=True, exist_ok=True)
+    for parent in (root, folder.parent, folder):
+        with contextlib.suppress(OSError):
+            os.chmod(parent, 0o755)
+
+    suffix = source.suffix or ".m4a"
+    stem = sanitize_segment(track.title)
+    target = folder / f"{stem}{suffix}"
+    # Its own name, so two people saving the same song don't write into one file
+    unfinished = folder / f".{stem}.{secrets.token_hex(4)}.tmp{suffix}"
+    try:
+        shutil.copyfile(source, unfinished)
+        try:
+            _embed_tags(unfinished, track, cover, cover_mime)
+        except (MutagenError, ValueError, KeyError) as exc:
+            # The song still plays without its tags
+            logger.warning("No tags for %s: %s", target.name, exc)
+            shutil.copyfile(source, unfinished)
+        os.chmod(unfinished, 0o644)
+        with _filing:
+            unfinished.replace(target)
+    finally:
+        unfinished.unlink(missing_ok=True)
+    if cover and not (folder / "cover.jpg").exists():
+        with contextlib.suppress(OSError):
+            (folder / "cover.jpg").write_bytes(cover)
+            os.chmod(folder / "cover.jpg", 0o644)
+    return target
+
+
+async def _ask_for_scan(navidrome: NavidromeClient, username: str, password: str) -> None:
+    """The change on disk is done, so a refused scan is no reason to report a failure."""
+    try:
+        await navidrome.start_scan(username, password)
+    except (NavidromeError, httpx.HTTPError) as exc:
+        # Only Navidrome's administrators may start one. Its own schedule finds the change too
+        logger.warning("Navidrome did not start a scan: %s", exc or type(exc).__name__)
+
+
+async def _find_after_scan(
+    navidrome: NavidromeClient, username: str, password: str, track: TrackDTO
+) -> str | None:
+    """Wait until Navidrome lists the new file and return its id."""
+    wanted = normalize_key(track.artist, track.title)
+    for attempt in range(16):
+        await asyncio.sleep(0.5)
+        scanning = await navidrome.get_scan_status(username, password)
+        found = await navidrome.search(
+            username, password, f"{track.artist} {track.title}", song_count=20, album_count=0
+        )
+        for song in found.get("song", []):
+            if normalize_key(str(song.get("artist") or ""), str(song.get("title") or "")) == wanted:
+                return str(song["id"])
+        if not scanning and attempt >= 3:
+            break
+    return None
 
 
 async def save_discovery_track(
@@ -120,121 +206,32 @@ async def save_discovery_track(
     db: Database,
     navidrome: NavidromeClient,
     provider: AudioProvider,
+    http_client: httpx.AsyncClient,
     music_dir: Path,
     staging_dir: Path,
-    star: bool = False,
 ) -> SaveTrackResponse:
-    """Acquire full audio, tag, save under /music/Cadence, scan Navidrome, and optionally star."""
-    if track.navidrome_id:
-        if star:
-            await navidrome.star(username, password, track.navidrome_id, starred=True)
-        return SaveTrackResponse(
-            status="already_in_library",
-            track_id=track.id,
-            navidrome_id=track.navidrome_id,
-        )
-
+    """Get the full song, tag it, put it in the music folder and have Navidrome pick it up."""
     acquired = await provider.acquire_for_library(track, staging_dir)
     if acquired.file_path is None or not acquired.file_path.exists():
-        raise RuntimeError("Provider failed to deliver a local audio file")
-
-    clean_title = clean_display_title(track.title)
-    clean_album = clean_display_title(track.album) if track.album else ""
-    tagged_track = track.model_copy(update={"title": clean_title, "album": clean_album})
-
-    artist_dir = sanitize_segment(tagged_track.artist)
-    album_dir = sanitize_segment(tagged_track.album or tagged_track.title)
-    title_stem = sanitize_segment(tagged_track.title)
-    ext = acquired.file_path.suffix or ".m4a"
-
-    cadence_root = (music_dir / "Cadence").resolve()
-    cadence_root.mkdir(parents=True, exist_ok=True)
-    dest_dir = (cadence_root / artist_dir / album_dir).resolve()
-    if not dest_dir.is_relative_to(cadence_root):
-        raise PermissionError("Refusing to write outside Cadence music directory")
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    for parent in (cadence_root, cadence_root / artist_dir, dest_dir):
-        with contextlib.suppress(OSError):
-            os.chmod(parent, 0o755)
-
-    dest_path = (dest_dir / f"{title_stem}{ext}").resolve()
-    if not dest_path.is_relative_to(dest_dir):
-        raise PermissionError("Invalid destination filename")
-    tmp_path = dest_dir / f".{title_stem}.tmp{ext}"
-    try:
-        shutil.copy2(acquired.file_path, tmp_path)
-
-        cover_bytes, cover_mime = await _fetch_cover(tagged_track.artwork_url)
-        with contextlib.suppress(Exception):
-            # Keep valid audio even if a container format rejects a specific tag field
-            _embed_tags(tmp_path, tagged_track, cover_bytes, cover_mime)
-
-        if cover_bytes and not (dest_dir / "cover.jpg").exists():
-            cover_path = dest_dir / "cover.jpg"
-            cover_path.write_bytes(cover_bytes)
-            with contextlib.suppress(OSError):
-                os.chmod(cover_path, 0o644)
-
-        tmp_path.replace(dest_path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            if tmp_path.exists():
-                tmp_path.unlink()
-        raise
-    with contextlib.suppress(OSError):
-        os.chmod(dest_path, 0o644)
-
-    await navidrome.start_scan(username, password)
-    target_key = normalize_key(tagged_track.artist, tagged_track.title)
-    nav_id: str | None = None
-    for attempt in range(12):
-        await asyncio.sleep(0.6)
-        scanning = await navidrome.get_scan_status(username, password)
-        res = await navidrome.search(
-            username,
-            password,
-            f"{tagged_track.artist} {tagged_track.title}",
-            song_count=8,
-            album_count=0,
-            artist_count=0,
-        )
-        songs = res.get("song", [])
-        match = next(
-            (
-                s
-                for s in songs
-                if normalize_key(str(s.get("artist") or ""), str(s.get("title") or ""))
-                == target_key
-            ),
-            None,
-        )
-        if match is None:
-            match = next(
-                (
-                    s
-                    for s in songs
-                    if tagged_track.title.lower() in (s.get("title") or "").lower()
-                    and tagged_track.artist.lower().split(",")[0].strip()
-                    in (s.get("artist") or "").lower()
-                ),
-                None,
-            )
-        if match:
-            nav_id = str(match["id"])
-            break
-        if not scanning and attempt >= 1:
-            break
-
-    if nav_id:
-        await db.mark_discovery_saved(track.id, nav_id)
-        if star:
-            await navidrome.star(username, password, nav_id, starred=True)
-
+        raise TrackUnavailable("The provider returned no audio file")
+    tagged = track.model_copy(
+        update={
+            "title": clean_display_title(track.title),
+            "album": clean_display_title(track.album) if track.album else "",
+        }
+    )
+    cover, cover_mime = await _fetch_cover(http_client, track.artwork_url)
+    target = await asyncio.to_thread(
+        _file_into_library, acquired.file_path, tagged, music_dir, cover, cover_mime
+    )
+    await _ask_for_scan(navidrome, username, password)
+    song_id = None
+    with contextlib.suppress(NavidromeError, httpx.HTTPError):
+        song_id = await _find_after_scan(navidrome, username, password, tagged)
+    if song_id:
+        await db.mark_discovery_saved(track.id, song_id)
     return SaveTrackResponse(
-        status="saved",
-        track_id=track.id,
-        navidrome_id=nav_id,
-        file_path=str(dest_path),
+        status="saved", track_id=track.id, navidrome_id=song_id, file_path=str(target)
     )
 
 
@@ -286,7 +283,7 @@ async def delete_library_track(
         parent = parent.parent
 
     await db.clear_navidrome_link(track_id)
-    await navidrome.start_scan(username, password)
+    await _ask_for_scan(navidrome, username, password)
     return DeleteTrackResponse(
         status="deleted",
         track_id=track_id,

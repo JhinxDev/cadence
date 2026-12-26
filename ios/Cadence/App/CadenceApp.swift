@@ -1,42 +1,47 @@
-import SwiftUI
 import CadenceCore
+import SwiftUI
+import UIKit
 
 @main
 struct CadenceApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
-    @State private var appState = AppState.shared
-
-    init() {
-        URLCache.shared = URLCache(
-            memoryCapacity: 16 * 1024 * 1024,
-            diskCapacity: 200 * 1024 * 1024,
-            diskPath: "cadence-urlcache"
-        )
-    }
 
     var body: some Scene {
         WindowGroup {
-            Group {
-                if appState.account != nil {
-                    MainTabView()
-                } else {
-                    LoginView()
-                }
-            }
-            .environment(appState)
-            .preferredColorScheme(.dark)
-            .tint(CadencePalette.accentPrimary)
-            .onChange(of: scenePhase) { _, newPhase in
-                switch newPhase {
-                case .active:
-                    Task { await appState.handleSceneBecameActive() }
-                case .background:
-                    appState.persistPlaybackSession()
-                    appState.persistContentCache()
-                default:
-                    break
-                }
+            RootView()
+                .environment(AppModel.shared)
+                .preferredColorScheme(.dark)
+                .tint(Theme.accentInk)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: AppModel.shared.becameActive()
+            case .background: AppModel.shared.enteredBackground()
+            default: break
             }
         }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        // Also runs for background and CarPlay launches, which have no phone screen.
+        AppModel.shared.start()
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        let handled = BackgroundDownloadTransport.shared.handleEvents(
+            identifier: identifier, completionHandler: completionHandler
+        )
+        if !handled { completionHandler() }
     }
 }

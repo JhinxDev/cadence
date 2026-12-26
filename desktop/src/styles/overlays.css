@@ -1,0 +1,218 @@
+/* Menus, dialogs, tooltips, toasts, and the empty and error states. */
+.menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 208px;
+  max-width: 300px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--raised);
+  border-radius: var(--r-card);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+.menu.is-pointer {
+  animation: menu-in 150ms var(--ease-out);
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.menu [role="menuitem"] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: var(--r-row);
+  text-align: left;
+  color: var(--ink);
+}
+
+.menu [role="menuitem"]:hover,
+.menu [role="menuitem"]:focus-visible,
+.menu [role="menuitem"][aria-expanded="true"] {
+  background: rgba(255, 255, 255, 0.08);
+  outline: none;
+}
+
+.menu [role="menuitem"] > svg {
+  color: var(--ink-2);
+}
+
+.menu [role="menuitem"].is-danger,
+.menu [role="menuitem"].is-danger > svg {
+  color: var(--danger);
+}
+
+.menu [role="menuitem"][aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.menu [role="menuitem"] .menu-label {
+  flex: 1;
+}
+
+.menu [role="separator"] {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--stroke);
+}
+
+.tooltip {
+  position: fixed;
+  z-index: 80;
+  padding: 5px 9px;
+  background: #2b2839;
+  border-radius: var(--r-row);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+  color: var(--ink);
+  font-size: 12px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+dialog.dialog {
+  margin: auto;
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 24px;
+  background: var(--surface);
+  border: 0;
+  border-radius: var(--r-large);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  color: var(--ink);
+}
+
+dialog.dialog[open] {
+  animation: dialog-in 200ms var(--ease-out);
+}
+
+dialog.dialog::backdrop {
+  background: rgba(4, 3, 8, 0.7);
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.dialog p {
+  margin-top: 8px;
+  color: var(--ink-2);
+}
+
+.dialog .input {
+  width: 100%;
+  margin-top: 16px;
+}
+
+.dialog-file {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: var(--canvas);
+  border-radius: var(--r-control);
+  color: var(--ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 24px;
+}
+
+.toast-host {
+  position: fixed;
+  z-index: 70;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--player-height, 88px) + 12px);
+  display: flex;
+  justify-content: center;
+  padding: 0 16px;
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 520px;
+  min-height: 40px;
+  padding: 8px 8px 8px 16px;
+  background: #2b2839;
+  border-radius: var(--r-card);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  pointer-events: auto;
+  animation: toast-in 220ms var(--ease-out);
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.toast .btn {
+  color: var(--accent-ink);
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 32px 0;
+  max-width: 46ch;
+}
+
+.empty > svg {
+  color: var(--ink-3);
+}
+
+.empty p {
+  color: var(--ink-2);
+}
+
+.empty .btn {
+  margin-top: 8px;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 4px 4px 12px;
+  background: var(--surface);
+  border-radius: var(--r-control);
+  color: var(--ink-2);
+}
+
+.notice > svg {
+  color: var(--danger);
+}
+
+.notice.is-info > svg {
+  color: var(--accent-ink);
+}
+
+.notice span {
+  flex: 1;
+  min-width: 0;
+}

@@ -1,0 +1,97 @@
+/* The mini player: 376 by 126, its own window. */
+html.mini-mode {
+  --font: "Inter Variable", "Segoe UI", system-ui, sans-serif;
+}
+
+.mini {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 100%;
+  height: 100%;
+  padding: 8px 10px;
+  overflow: hidden;
+  background: var(--canvas);
+  border: 1px solid var(--stroke);
+}
+
+.mini-wash {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+  filter: blur(32px) saturate(1.4);
+  transform: scale(1.3);
+  opacity: 0.28;
+}
+
+.mini-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.mini-top button {
+  pointer-events: auto;
+}
+
+.mini-art {
+  width: 40px;
+  height: 40px;
+}
+
+.mini-meta {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  margin-left: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.mini-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mini-scrub {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 34px;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.mini-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+}
+
+.mini-side {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mini-volume {
+  justify-content: flex-end;
+}
+
+.mini-volume .slider {
+  width: 64px;
+}
+
+.mini .play-button {
+  width: 32px;
+  height: 32px;
+}

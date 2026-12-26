@@ -1,570 +1,420 @@
-import SwiftUI
 import CadenceCore
+import SwiftUI
 
-enum LibrarySegment: String, CaseIterable {
-    case playlists = "Playlists"
-    case albums = "Albums"
-    case artists = "Artists"
-    case liked = "Liked"
-    case offline = "Offline"
+private enum PlaylistOrder: String, CaseIterable {
+    case server, name, songs
+
+    var title: String {
+        switch self {
+        case .server: "Server order"
+        case .name: "A to Z"
+        case .songs: "Most songs"
+        }
+    }
 }
 
 struct LibraryView: View {
-    @Environment(AppState.self) private var appState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var segment: LibrarySegment = .playlists
-    @State private var filterText: String = ""
-    @Namespace private var segmentNamespace
+    @Environment(AppModel.self) private var app
+    @State private var filter = ""
+    @State private var playlistOrder = PlaylistOrder.server
+    @State private var downloadOrder = DownloadOrder.recent
+    @State private var isNaming = false
+    @State private var newName = ""
 
     var body: some View {
-        ZStack {
-            AmbientObsidianBackdrop(tint: CadencePalette.accentPrimary)
-
-            VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Library")
-                        .font(.system(size: 32, weight: .bold))
-                        .tracking(-0.6)
-                        .foregroundStyle(CadencePalette.inkPrimary)
-                        .padding(.horizontal, 16)
-
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 14))
-                            .foregroundStyle(CadencePalette.inkMuted)
-                        TextField("Filter \(segment.rawValue.lowercased())", text: $filterText)
-                            .font(.system(size: 14))
-                            .foregroundStyle(CadencePalette.inkPrimary)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        if !filterText.isEmpty {
-                            Button {
-                                filterText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(CadencePalette.inkMuted)
-                            }
-                            .accessibilityLabel("Clear filter")
-                        }
+        let section = app.library.section
+        content
+            .safeAreaInset(edge: .top, spacing: 0) { SectionChips() }
+            .pageBackground()
+            .navigationTitle("Library")
+            .searchable(text: $filter, prompt: "Filter \(section.title.lowercased())")
+            .autocorrectionDisabled()
+            .toolbar {
+                if section == .playlists {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("New playlist", systemImage: "plus") { isNaming = true }
+                            .accessibilityIdentifier("library.newPlaylist")
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(CadencePalette.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(CadencePalette.surfaceStroke, lineWidth: 1))
-                    .padding(.horizontal, 16)
-
-                    ScrollView(.horizontal) {
-                        if #available(iOS 26, *) {
-                            GlassEffectContainer(spacing: 8) {
-                                segmentRow
-                            }
-                        } else {
-                            segmentRow
-                        }
-                    }
-                    .scrollIndicators(.hidden)
-                    .sensoryFeedback(.selection, trigger: segment)
                 }
-                .padding(.top, 10)
-                .padding(.bottom, 12)
-
-                ScrollView {
-                    LazyVStack(spacing: 12) {
-                        if segment != .offline && appState.isLoadingLibrary && isCurrentSegmentEmpty {
-                            ProgressView("Loading your Navidrome library...")
-                                .frame(maxWidth: .infinity)
-                                .padding(.top, 50)
-                        } else if segment != .offline, let err = appState.libraryError, isCurrentSegmentEmpty {
-                            VStack(spacing: 12) {
-                                Image(systemName: "exclamationmark.triangle")
-                                    .font(.system(size: 32))
-                                    .foregroundStyle(CadencePalette.accentPrimary)
-                                Text("Could not load library")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(CadencePalette.inkPrimary)
-                                Text(err)
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(CadencePalette.inkSecondary)
-                                    .multilineTextAlignment(.center)
-                                Button("Retry") {
-                                    Task { await appState.loadLibrary(force: true) }
-                                }
-                                .buttonStyle(.borderedProminent)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 46)
-                        } else {
-                            switch segment {
-                            case .playlists:
-                                if filteredPlaylists.isEmpty {
-                                    emptyState(icon: "music.note.list", title: "No playlists yet", subtitle: "Create a playlist in Navidrome or pull down to refresh.")
-                                } else {
-                                    ForEach(filteredPlaylists) { playlist in
-                                        NavigationLink {
-                                            PlaylistDetailView(playlist: playlist)
-                                        } label: {
-                                            HStack(spacing: 12) {
-                                                ArtworkView(
-                                                    url: appState.artworkURL(for: playlist.artworkURL),
-                                                    title: playlist.name,
-                                                    subtitle: "\(playlist.songCount) songs",
-                                                    cornerRadius: 10
-                                                )
-                                                .frame(width: 56, height: 56)
-
-                                                VStack(alignment: .leading, spacing: 3) {
-                                                    Text(playlist.name)
-                                                        .font(.system(size: 16, weight: .semibold))
-                                                        .foregroundStyle(CadencePalette.inkPrimary)
-                                                    Text("\(playlist.songCount) tracks")
-                                                        .font(.system(size: 13))
-                                                        .foregroundStyle(CadencePalette.inkSecondary)
-                                                }
-                                                Spacer()
-                                                Image(systemName: "chevron.right")
-                                                    .foregroundStyle(CadencePalette.inkMuted)
-                                            }
-                                            .contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(CadencePressStyle(pressedScale: 0.985))
-                                    }
-                                }
-                            case .albums:
-                                if filteredAlbums.isEmpty {
-                                    emptyState(icon: "square.stack", title: "No albums found", subtitle: "Try clearing the filter or pull down to refresh.")
-                                } else {
-                                    LazyVGrid(
-                                        columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)],
-                                        spacing: 16
-                                    ) {
-                                        ForEach(filteredAlbums) { album in
-                                            NavigationLink {
-                                                AlbumDetailView(album: album)
-                                            } label: {
-                                                VStack(alignment: .leading, spacing: 6) {
-                                                    ArtworkView(
-                                                        url: appState.artworkURL(for: album.artworkURL),
-                                                        title: album.title,
-                                                        subtitle: album.artist,
-                                                        cornerRadius: 12
-                                                    )
-                                                    Text(album.title)
-                                                        .font(.system(size: 14, weight: .semibold))
-                                                        .foregroundStyle(CadencePalette.inkPrimary)
-                                                        .lineLimit(1)
-                                                    Text(album.artist)
-                                                        .font(.system(size: 12))
-                                                        .foregroundStyle(CadencePalette.inkSecondary)
-                                                        .lineLimit(1)
-                                                }
-                                            }
-                                            .buttonStyle(CadencePressStyle(pressedScale: 0.97))
-                                        }
-                                    }
-                                }
-                            case .artists:
-                                if filteredArtists.isEmpty {
-                                    emptyState(icon: "music.mic", title: "No artists found", subtitle: "Artists in your Navidrome library will appear here.")
-                                } else {
-                                    ForEach(filteredArtists) { artist in
-                                        Button {
-                                            Task { await appState.startArtistRadio(artist.name, mode: .familiar) }
-                                        } label: {
-                                            HStack(spacing: 12) {
-                                                ArtworkView(
-                                                    url: appState.artworkURL(for: artist.artworkURL),
-                                                    title: artist.name,
-                                                    subtitle: artist.reason,
-                                                    cornerRadius: 28
-                                                )
-                                                .frame(width: 52, height: 52)
-                                                .clipShape(Circle())
-
-                                                VStack(alignment: .leading, spacing: 3) {
-                                                    Text(artist.name)
-                                                        .font(.system(size: 16, weight: .semibold))
-                                                        .foregroundStyle(CadencePalette.inkPrimary)
-                                                    Text(artist.reason)
-                                                        .font(.system(size: 13))
-                                                        .foregroundStyle(CadencePalette.inkSecondary)
-                                                }
-                                                Spacer()
-                                                Image(systemName: "dot.radiowaves.left.and.right")
-                                                    .foregroundStyle(CadencePalette.accentPrimary)
-                                            }
-                                            .contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(CadencePressStyle(pressedScale: 0.985))
-                                        .accessibilityLabel("Play \(artist.name) mix")
-                                    }
-                                }
-                            case .liked:
-                                if filteredLiked.isEmpty {
-                                    emptyState(icon: "heart", title: "No liked songs yet", subtitle: "Tap the heart on any song to save it to your liked rotation.")
-                                } else {
-                                    ForEach(Array(filteredLiked.enumerated()), id: \.element.id) { idx, track in
-                                        TrackRowView(
-                                            track: track,
-                                            onTap: {
-                                                appState.player.play(tracks: filteredLiked, startAt: idx, contextTitle: "Liked Songs")
-                                            },
-                                            onStartRadio: {
-                                                Task { await appState.playTrackAndStartRadio(track) }
-                                            }
-                                        )
-                                    }
-                                }
-                            case .offline:
-                                if appState.downloadedRecords.isEmpty {
-                                    emptyState(icon: "arrow.down.circle", title: "No offline downloads yet", subtitle: "Download any album, playlist, or song for offline listening.")
-                                } else {
-                                    let tracks = appState.downloadedRecords.map(\.track)
-                                    ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
-                                        TrackRowView(
-                                            track: track,
-                                            onTap: {
-                                                appState.player.play(tracks: tracks, startAt: idx, contextTitle: "Offline Downloads")
-                                            },
-                                            onStartRadio: {
-                                                Task { await appState.playTrackAndStartRadio(track) }
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 130)
-                }
-                .scrollIndicators(.hidden)
-                .cadenceScrollEdgeEffects()
-                .refreshable {
-                    await appState.loadLibrary(force: true)
-                }
+                ToolbarItem(placement: .topBarTrailing) { sortMenu }
             }
-        }
-        .toolbar(.hidden, for: .navigationBar)
-        .task {
-            if appState.playlists.isEmpty && appState.albums.isEmpty && appState.artists.isEmpty && !appState.isLoadingLibrary {
-                await appState.loadLibrary()
-            }
-        }
-    }
-
-    private var segmentRow: some View {
-        HStack(spacing: 8) {
-            ForEach(LibrarySegment.allCases, id: \.self) { seg in
-                let active = seg == segment
-                Button {
-                    withAnimation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.0)) {
-                        segment = seg
-                    }
-                } label: {
-                    Text(seg.rawValue)
-                        .font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 15)
-                        .padding(.vertical, 8)
-                        .foregroundStyle(active ? .white : CadencePalette.inkPrimary)
-                        .cadenceSegmentSurface(
-                            active: active,
-                            segId: seg.rawValue,
-                            namespace: segmentNamespace
-                        )
+            .alert("New playlist", isPresented: $isNaming) {
+                TextField("Name", text: $newName)
+                Button("Create") {
+                    let name = newName
+                    newName = ""
+                    Task { _ = await app.actions.createPlaylist(name: name, tracks: []) }
                 }
-                .buttonStyle(CadencePressStyle(pressedScale: 0.95))
+                Button("Cancel", role: .cancel) { newName = "" }
             }
-        }
-        .padding(.horizontal, 16)
+            .onChange(of: section) { filter = "" }
+            .task {
+                if !app.library.hasLoadedOverview { await app.library.loadOverview() }
+            }
     }
 
-    private var isCurrentSegmentEmpty: Bool {
-        switch segment {
-        case .playlists: return appState.playlists.isEmpty
-        case .albums: return appState.albums.isEmpty
-        case .artists: return appState.artists.isEmpty
-        case .liked: return appState.starredTracks.isEmpty
-        case .offline: return appState.downloadedRecords.isEmpty
-        }
-    }
-
-    private func emptyState(icon: String, title: String, subtitle: String) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 38))
-                .foregroundStyle(CadencePalette.inkMuted)
-            Text(title)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(CadencePalette.inkPrimary)
-            Text(subtitle)
-                .font(.system(size: 13))
-                .foregroundStyle(CadencePalette.inkSecondary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 50)
-    }
-
-    private var filteredPlaylists: [PlaylistSummary] {
-        filterText.isEmpty ? appState.playlists : appState.playlists.filter { $0.name.localizedCaseInsensitiveContains(filterText) }
-    }
-
-    private var filteredAlbums: [AlbumCard] {
-        filterText.isEmpty ? appState.albums : appState.albums.filter {
-            $0.title.localizedCaseInsensitiveContains(filterText) || $0.artist.localizedCaseInsensitiveContains(filterText)
-        }
-    }
-
-    private var filteredArtists: [ArtistCard] {
-        filterText.isEmpty ? appState.artists : appState.artists.filter { $0.name.localizedCaseInsensitiveContains(filterText) }
-    }
-
-    private var filteredLiked: [Track] {
-        filterText.isEmpty ? appState.starredTracks : appState.starredTracks.filter {
-            $0.title.localizedCaseInsensitiveContains(filterText) || $0.artist.localizedCaseInsensitiveContains(filterText)
-        }
-    }
-}
-
-private extension View {
     @ViewBuilder
-    func cadenceSegmentSurface(
-        active: Bool,
-        segId: String,
-        namespace: Namespace.ID
-    ) -> some View {
-        if #available(iOS 26, *) {
-            self
-                .glassEffect(
-                    active
-                        ? .regular.tint(CadencePalette.accentPrimary.opacity(0.75)).interactive()
-                        : .regular.interactive(),
-                    in: .capsule
-                )
-                .glassEffectID(active ? "selected-lib-seg" : "lib-seg-\(segId)", in: namespace)
-        } else {
-            self
-                .background(
-                    active ? CadencePalette.accentPrimary : CadencePalette.surfaceElevated,
-                    in: Capsule()
-                )
-                .overlay(
-                    Capsule()
-                        .stroke(CadencePalette.surfaceStroke, lineWidth: active ? 0 : 1)
-                )
+    private var content: some View {
+        let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch app.library.section {
+        case .playlists: PlaylistList(filter: query, order: playlistOrder) { isNaming = true }
+        case .albums: AlbumGrid(filter: query)
+        case .artists: ArtistList(filter: query)
+        case .songs: SongList(filter: query)
+        case .downloads: DownloadsList(filter: query, order: downloadOrder)
+        }
+    }
+
+    private var sortMenu: some View {
+        @Bindable var library = app.library
+        return Menu("Sort", systemImage: "arrow.up.arrow.down") {
+            switch library.section {
+            case .playlists:
+                Picker("Sort", selection: $playlistOrder) {
+                    ForEach(PlaylistOrder.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+            case .albums:
+                Picker("Sort", selection: $library.albumOrder) {
+                    ForEach(AlbumOrder.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+            case .artists:
+                Picker("Sort", selection: $library.artistOrder) {
+                    ForEach(ArtistOrder.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+            case .songs:
+                Picker("Sort", selection: $library.songOrder) {
+                    ForEach(SongOrder.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+            case .downloads:
+                Picker("Sort", selection: $downloadOrder) {
+                    ForEach(DownloadOrder.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+            }
+        }
+        .accessibilityIdentifier("library.sort")
+    }
+}
+
+private struct SectionChips: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            chips
+                // The chips that don't fit come into view as their neighbor is chosen.
+                .onChange(of: app.library.section) { _, section in
+                    withAnimation { proxy.scrollTo(section, anchor: .center) }
+                }
+                .onAppear { proxy.scrollTo(app.library.section, anchor: .center) }
+        }
+        // Only behind the chips: reaching further up it would hide the large title.
+        .background(Theme.canvas, ignoresSafeAreaEdges: [])
+    }
+
+    private var chips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Theme.Space.s) {
+                ForEach(LibrarySection.allCases) { section in
+                    let isSelected = app.library.section == section
+                    Button {
+                        app.library.section = section
+                    } label: {
+                        Text(section.title)
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, Theme.Space.l)
+                            .frame(minHeight: 36)
+                            .background(isSelected ? Theme.accent : Theme.surfaceRaised, in: Capsule())
+                            .foregroundStyle(isSelected ? Color.white : Theme.ink)
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.pressable)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityIdentifier("library.\(section.rawValue)")
+                    .id(section)
+                }
+            }
+            .padding(.horizontal, Theme.Space.l)
+            .padding(.vertical, Theme.Space.xs)
         }
     }
 }
 
-struct AlbumDetailView: View {
-    @Environment(AppState.self) private var appState
-    let album: AlbumCard
-    @State private var tracks: [Track] = []
-    @State private var isLoading = true
+// MARK: - Playlists
 
-    private var displayedTracks: [Track] {
-        tracks.filter { !appState.deletedTrackIds.contains($0.id) }
+private struct PlaylistList: View {
+    let filter: String
+    let order: PlaylistOrder
+    let create: () -> Void
+    @Environment(AppModel.self) private var app
+
+    private var playlists: [PlaylistSummary] {
+        var all = app.library.playlists
+        if !filter.isEmpty {
+            all = all.filter { $0.name.localizedCaseInsensitiveContains(filter) }
+        }
+        switch order {
+        case .server: return all
+        case .name: return all.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case .songs: return all.sorted { $0.songCount > $1.songCount }
+        }
     }
 
     var body: some View {
-        ZStack {
-            AmbientObsidianBackdrop(tint: CadencePalette.accentPrimary)
-            ScrollView {
-                VStack(spacing: 16) {
-                    ArtworkView(
-                        url: appState.artworkURL(for: album.artworkURL),
-                        title: album.title,
-                        subtitle: album.artist,
-                        cornerRadius: 18
+        List {
+            if filter.isEmpty {
+                NavigationLink(value: Route.likedSongs) {
+                    LinkRow(
+                        title: "Liked songs",
+                        subtitle: app.library.liked.isEmpty ? "" : Format.songs(app.library.liked.count),
+                        url: nil, symbol: "heart.fill"
                     )
-                    .frame(width: 210, height: 210)
-                    .shadow(color: .black.opacity(0.45), radius: 22, y: 10)
-
-                    VStack(spacing: 4) {
-                        Text(album.title)
-                            .font(.system(size: 24, weight: .bold))
-                            .tracking(-0.3)
-                            .foregroundStyle(CadencePalette.inkPrimary)
-                            .multilineTextAlignment(.center)
-                        Text(album.year.map { "\(album.artist) · \($0)" } ?? album.artist)
-                            .font(.system(size: 14))
-                            .foregroundStyle(CadencePalette.inkSecondary)
-                    }
-
-                    HStack(spacing: 12) {
-                        Button {
-                            guard !displayedTracks.isEmpty else { return }
-                            appState.player.play(tracks: displayedTracks, startAt: 0, contextTitle: album.title)
-                        } label: {
-                            Label("Play", systemImage: "play.fill")
-                                .font(.system(size: 15, weight: .bold))
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 46)
-                                .background(CadencePalette.accentPrimary, in: Capsule())
-                                .foregroundStyle(.white)
-                        }
-                        .buttonStyle(CadencePressStyle(pressedScale: 0.96))
-                        .disabled(displayedTracks.isEmpty)
-
-                        Button {
-                            Task { await appState.downloadOffline(displayedTracks) }
-                        } label: {
-                            Label("Offline", systemImage: "arrow.down.circle")
-                                .font(.system(size: 15, weight: .semibold))
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 46)
-                                .foregroundStyle(CadencePalette.inkPrimary)
-                                .cadenceGlassCapsule()
-                        }
-                        .buttonStyle(CadencePressStyle(pressedScale: 0.96))
-                        .disabled(displayedTracks.isEmpty)
-                    }
-
-                    if isLoading {
-                        ProgressView().padding(.top, 20)
-                    } else if displayedTracks.isEmpty {
-                        Text("No tracks found in this album.")
-                            .font(.system(size: 14))
-                            .foregroundStyle(CadencePalette.inkSecondary)
-                            .padding(.top, 20)
-                    } else {
-                        LazyVStack(spacing: 12) {
-                            ForEach(Array(displayedTracks.enumerated()), id: \.element.id) { idx, track in
-                                TrackRowView(
-                                    track: track,
-                                    onTap: { appState.player.play(tracks: displayedTracks, startAt: idx, contextTitle: album.title) },
-                                    onStartRadio: { Task { await appState.playTrackAndStartRadio(track) } }
-                                )
-                            }
-                        }
-                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 130)
+                .plainRow()
+                .accessibilityIdentifier("library.liked")
             }
-            .scrollIndicators(.hidden)
-            .cadenceScrollEdgeEffects()
+            ForEach(playlists) { playlist in
+                NavigationLink(value: Route.playlist(playlist)) {
+                    LinkRow(title: playlist.name, subtitle: Format.songs(playlist.songCount), url: playlist.artworkURL)
+                }
+                .plainRow()
+                .accessibilityIdentifier("playlist.row.\(playlist.name)")
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button("Delete", systemImage: "trash") { confirmDelete(playlist) }
+                        .tint(Theme.danger)
+                }
+            }
+            if playlists.isEmpty && filter.isEmpty {
+                LoadState(
+                    isLoading: !app.library.hasLoadedOverview, problem: app.library.problem,
+                    emptyTitle: "No playlists yet",
+                    emptyText: "Make one here or from any song's menu.",
+                    symbol: "music.note.list"
+                ) { await app.library.loadPlaylists() }
+                .plainRow()
+                if app.library.hasLoadedOverview && app.library.problem == nil {
+                    Button("New playlist", systemImage: "plus", action: create)
+                        .buttonStyle(.secondaryAction)
+                        .plainRow()
+                }
+            }
         }
-        .toolbarTitleDisplayMode(.inline)
-        .task(id: album.id) {
-            if let cached = appState.cachedAlbumTracks(albumId: album.id), !cached.isEmpty {
-                tracks = cached
-                isLoading = false
+        .pageList()
+        .refreshable { await app.library.loadOverview() }
+    }
+
+    private func confirmDelete(_ playlist: PlaylistSummary) {
+        app.router.confirmation = Confirmation(
+            title: "Delete \(playlist.name)?",
+            message: "The playlist is removed from your server. The songs stay.",
+            button: "Delete"
+        ) {
+            Task {
+                do {
+                    try await app.services.musicService?.deletePlaylist(id: playlist.id)
+                    await app.library.loadPlaylists()
+                } catch {
+                    app.messages.failure("Couldn't delete the playlist", error)
+                }
             }
-            let fetched = await appState.loadAlbumTracks(albumId: album.id)
-            if !fetched.isEmpty || tracks.isEmpty {
-                tracks = fetched
-            }
-            isLoading = false
         }
     }
 }
 
-struct PlaylistDetailView: View {
-    @Environment(AppState.self) private var appState
-    let playlist: PlaylistSummary
-    @State private var tracks: [Track] = []
-    @State private var isLoading = true
+// MARK: - Albums
 
-    private var displayedTracks: [Track] {
-        tracks.filter { !appState.deletedTrackIds.contains($0.id) }
-    }
+private struct AlbumGrid: View {
+    let filter: String
+    @Environment(AppModel.self) private var app
+    @State private var matches: [AlbumCard]?
 
     var body: some View {
-        ZStack {
-            AmbientObsidianBackdrop(tint: CadencePalette.accentDiscovery)
-            ScrollView {
-                VStack(spacing: 16) {
-                    ArtworkView(
-                        url: appState.artworkURL(for: playlist.artworkURL),
-                        title: playlist.name,
-                        subtitle: "\(displayedTracks.isEmpty ? playlist.songCount : displayedTracks.count) tracks",
-                        cornerRadius: 18
-                    )
-                    .frame(width: 200, height: 200)
-                    .shadow(color: .black.opacity(0.45), radius: 22, y: 10)
+        let pager = app.library.albums
+        let albums = filter.isEmpty ? pager.items : (matches ?? [])
+        ScrollView {
+            if let problem = pager.problem, !albums.isEmpty {
+                ProblemLine(text: problem) { await pager.reload() }
+            }
+            LazyVGrid(columns: tileColumns, spacing: Theme.Space.l) {
+                ForEach(albums) { album in
+                    AlbumTile(album: album)
+                        .task { if filter.isEmpty { await pager.loadMore(after: album) } }
+                }
+            }
+            .padding(.horizontal, Theme.Space.l)
+            .padding(.vertical, Theme.Space.s)
+            if albums.isEmpty {
+                LoadState(
+                    isLoading: filter.isEmpty ? pager.problem == nil && !pager.hasLoaded : matches == nil,
+                    problem: filter.isEmpty ? pager.problem : nil,
+                    emptyTitle: filter.isEmpty ? "No albums yet" : "No albums match",
+                    emptyText: filter.isEmpty ? "Albums in your library appear here." : "Try another name.",
+                    symbol: "square.stack"
+                ) { await pager.reload() }
+                .padding(.horizontal, Theme.Space.l)
+            } else if pager.isLoading {
+                ProgressView().padding()
+            }
+        }
+        .refreshable { await pager.reload() }
+        .task { if !pager.hasLoaded { await pager.reload() } }
+        .task(id: filter) {
+            matches = nil
+            guard !filter.isEmpty, let account = app.services.account else { return }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            let found = try? await app.services.subsonic.search(
+                account: account, query: filter, songCount: 0, albumCount: 200, artistCount: 0
+            )
+            guard !Task.isCancelled else { return }
+            matches = found?.libraryAlbums ?? []
+        }
+    }
+}
 
-                    Text(playlist.name)
-                        .font(.system(size: 24, weight: .bold))
-                        .tracking(-0.3)
-                        .foregroundStyle(CadencePalette.inkPrimary)
-                        .multilineTextAlignment(.center)
+// MARK: - Artists
 
-                    HStack(spacing: 12) {
-                        Button {
-                            guard !displayedTracks.isEmpty else { return }
-                            appState.player.play(tracks: displayedTracks, startAt: 0, contextTitle: playlist.name)
-                        } label: {
-                            Label("Play", systemImage: "play.fill")
-                                .font(.system(size: 15, weight: .bold))
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 46)
-                                .background(CadencePalette.accentPrimary, in: Capsule())
-                                .foregroundStyle(.white)
-                        }
-                        .buttonStyle(CadencePressStyle(pressedScale: 0.96))
-                        .disabled(displayedTracks.isEmpty)
+private struct ArtistList: View {
+    let filter: String
+    @Environment(AppModel.self) private var app
 
-                        Button {
-                            guard !displayedTracks.isEmpty else { return }
-                            appState.player.play(tracks: displayedTracks.shuffled(), startAt: 0, contextTitle: playlist.name)
-                        } label: {
-                            Label("Shuffle", systemImage: "shuffle")
-                                .font(.system(size: 15, weight: .semibold))
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 46)
-                                .foregroundStyle(CadencePalette.inkPrimary)
-                                .cadenceGlassCapsule()
-                        }
-                        .buttonStyle(CadencePressStyle(pressedScale: 0.96))
-                        .disabled(displayedTracks.isEmpty)
+    var body: some View {
+        let pager = app.library.artists
+        let artists = filter.isEmpty
+            ? pager.items
+            : pager.items.filter { $0.name.localizedCaseInsensitiveContains(filter) }
+        let showsIndex = app.library.artistOrder == .name && filter.isEmpty && artists.count > 30
+        ScrollViewReader { proxy in
+            List {
+                ForEach(artists) { artist in
+                    NavigationLink(value: Route.artist(name: artist.name, id: artist.id)) {
+                        LinkRow(title: artist.name, subtitle: artist.reason, url: artist.artworkURL, round: true)
                     }
-
-                    if isLoading {
-                        ProgressView().padding(.top, 20)
-                    } else if displayedTracks.isEmpty {
-                        Text("This playlist has no tracks yet.")
-                            .font(.system(size: 14))
-                            .foregroundStyle(CadencePalette.inkSecondary)
-                            .padding(.top, 20)
-                    } else {
-                        LazyVStack(spacing: 12) {
-                            ForEach(Array(displayedTracks.enumerated()), id: \.element.id) { idx, track in
-                                TrackRowView(
-                                    track: track,
-                                    onTap: { appState.player.play(tracks: displayedTracks, startAt: idx, contextTitle: playlist.name) },
-                                    onStartRadio: { Task { await appState.playTrackAndStartRadio(track) } },
-                                    onRemoveFromPlaylist: {
-                                        let serverIdx = tracks.firstIndex(where: { $0.id == track.id }) ?? idx
-                                        Task {
-                                            if await appState.removeTrackFromPlaylist(playlistId: playlist.id, songIndex: serverIdx, track: track) {
-                                                tracks.removeAll { $0.id == track.id }
-                                            }
-                                        }
-                                    }
-                                )
-                            }
+                    // Room for the letters along the edge.
+                    .plainRow(trailing: showsIndex ? Theme.Space.xxl : Theme.Space.l)
+                    .id(artist.id)
+                    .accessibilityIdentifier("artist.row.\(artist.name)")
+                }
+                if artists.isEmpty {
+                    LoadState(
+                        isLoading: !pager.hasLoaded && pager.problem == nil, problem: pager.problem,
+                        emptyTitle: filter.isEmpty ? "No artists yet" : "No artists match",
+                        emptyText: filter.isEmpty ? "Artists in your library appear here." : "Try another name.",
+                        symbol: "music.mic"
+                    ) { await pager.reload() }
+                    .plainRow()
+                }
+            }
+            .pageList()
+            .overlay(alignment: .trailing) {
+                if showsIndex {
+                    IndexStrip(letters: letters(artists)) { letter in
+                        if let first = artists.first(where: { initial($0.name) == letter }) {
+                            proxy.scrollTo(first.id, anchor: .top)
                         }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 130)
             }
-            .scrollIndicators(.hidden)
-            .cadenceScrollEdgeEffects()
         }
-        .toolbarTitleDisplayMode(.inline)
-        .task(id: playlist.id) {
-            if let cached = appState.cachedPlaylistTracks(playlistId: playlist.id), !cached.isEmpty {
-                tracks = cached
-                isLoading = false
+        .refreshable { await pager.reload() }
+        .task { if !pager.hasLoaded { await pager.reload() } }
+    }
+
+    private func initial(_ name: String) -> String {
+        guard let first = name.folding(options: .diacriticInsensitive, locale: .current).first,
+              first.isLetter else { return "#" }
+        return String(first).uppercased()
+    }
+
+    private func letters(_ artists: [ArtistCard]) -> [String] {
+        var seen: [String] = []
+        for artist in artists where seen.last != initial(artist.name) {
+            seen.append(initial(artist.name))
+        }
+        return seen
+    }
+}
+
+/// Letters along the edge; drag to jump. VoiceOver users have the filter field.
+private struct IndexStrip: View {
+    let letters: [String]
+    let jump: (String) -> Void
+    @State private var current: String?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let step = min(18, proxy.size.height / CGFloat(max(letters.count, 1)))
+            VStack(spacing: 0) {
+                ForEach(letters, id: \.self) { letter in
+                    Text(letter)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.accentInk)
+                        .frame(width: 24, height: step)
+                }
             }
-            let fetched = await appState.loadPlaylistTracks(playlistId: playlist.id)
-            if !fetched.isEmpty || tracks.isEmpty {
-                tracks = fetched
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                let index = Int(value.location.y / step)
+                guard letters.indices.contains(index), letters[index] != current else { return }
+                current = letters[index]
+                jump(letters[index])
+            }.onEnded { _ in current = nil })
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: 24)
+        .dynamicTypeSize(.large)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Songs
+
+private struct SongList: View {
+    let filter: String
+    @Environment(AppModel.self) private var app
+    @State private var matches: [Track]?
+
+    var body: some View {
+        let pager = app.library.songs
+        let songs = filter.isEmpty ? pager.items : (matches ?? [])
+        List {
+            if let problem = pager.problem, !songs.isEmpty {
+                ProblemLine(text: problem) { await pager.reload() }
+                    .plainRow()
             }
-            isLoading = false
+            if songs.isEmpty {
+                LoadState(
+                    isLoading: filter.isEmpty ? pager.problem == nil && !pager.hasLoaded : matches == nil,
+                    problem: filter.isEmpty ? pager.problem : nil,
+                    emptyTitle: filter.isEmpty ? "No songs yet" : "No songs match",
+                    emptyText: filter.isEmpty ? "Songs in your library appear here." : "Try another title.",
+                    symbol: "music.note"
+                ) { await pager.reload() }
+                .plainRow()
+            } else {
+                PlayButtons(tracks: songs, context: .tracks)
+                    .plainRow()
+                SongRows(tracks: songs) { track in
+                    if filter.isEmpty { await pager.loadMore(after: track) }
+                }
+                if pager.isLoading {
+                    ProgressView().frame(maxWidth: .infinity).plainRow()
+                }
+            }
+        }
+        .buttonStyle(.borderless)
+        .pageList()
+        .refreshable { await pager.reload() }
+        .task { if !pager.hasLoaded { await pager.reload() } }
+        .task(id: filter) {
+            matches = nil
+            guard !filter.isEmpty, let account = app.services.account else { return }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            let found = try? await app.services.subsonic.search(
+                account: account, query: filter, songCount: 200, albumCount: 0, artistCount: 0
+            )
+            guard !Task.isCancelled else { return }
+            matches = found?.libraryTracks ?? []
         }
     }
 }

@@ -8,23 +8,16 @@ import type {
   Track,
   UserAccount,
 } from "../types/cadence";
+import { SubsonicError } from "./errors";
 import { md5 } from "./md5";
+import { normalizeBaseUrl } from "./url";
 
-const LOCAL_HOST_RE =
-  /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|[^/:]+\.local)(:\d+)?(\/|$)/i;
+export { SubsonicError };
 
-function normalizeSubsonicUrl(raw: string): string {
-  let trimmed = raw.trim();
-  if (!trimmed) return "";
-  if (!/^https?:\/\//i.test(trimmed)) {
-    const scheme = LOCAL_HOST_RE.test(trimmed) ? "http://" : "https://";
-    trimmed = `${scheme}${trimmed}`;
-  }
-  return trimmed.replace(/\/+$/, "");
-}
+export type SubsonicParams = Record<string, string | string[]>;
 
 function baseUrl(account: UserAccount): string {
-  return normalizeSubsonicUrl(account.serverUrl);
+  return normalizeBaseUrl(account.serverUrl);
 }
 
 function deterministicSalt(account: UserAccount): string {
@@ -47,18 +40,32 @@ function authParams(account: UserAccount, deterministic = false): URLSearchParam
   });
 }
 
+function appendParams(params: URLSearchParams, extra: SubsonicParams): URLSearchParams {
+  for (const [key, value] of Object.entries(extra)) {
+    if (Array.isArray(value)) {
+      for (const item of value) params.append(key, item);
+    } else {
+      params.set(key, value);
+    }
+  }
+  return params;
+}
+
 function buildRestUrl(
   account: UserAccount,
   endpoint: string,
-  extra: Record<string, string> = {},
+  extra: SubsonicParams = {},
   deterministic = false
 ): string {
-  const params = authParams(account, deterministic);
-  for (const [k, v] of Object.entries(extra)) {
-    params.set(k, v);
-  }
+  const params = appendParams(authParams(account, deterministic), extra);
   return `${baseUrl(account)}/rest/${endpoint}?${params.toString()}`;
 }
+
+/*
+ * Artwork from a plain Navidrome needs a password-derived token in the URL. Saved data keeps only
+ * a `cover:` reference, and the real URL is built when the picture is shown.
+ */
+const COVER_PREFIX = "cover:";
 
 export function coverArtworkUrl(
   account: UserAccount,
@@ -69,7 +76,31 @@ export function coverArtworkUrl(
   if (account.bearerToken) {
     return `/api/v1/artwork/${encodeURIComponent(coverId)}?size=${size}`;
   }
+  return `${COVER_PREFIX}${encodeURIComponent(coverId)}?size=${size}`;
+}
+
+export function parseCoverRef(raw: string): { id: string; size: number } | null {
+  if (!raw.startsWith(COVER_PREFIX)) return null;
+  const [encoded, query = ""] = raw.slice(COVER_PREFIX.length).split("?");
+  const size = Number(new URLSearchParams(query).get("size")) || 500;
+  try {
+    return { id: decodeURIComponent(encoded), size };
+  } catch {
+    return { id: encoded, size };
+  }
+}
+
+export function subsonicCoverUrl(account: UserAccount, coverId: string, size = 500): string {
   return buildRestUrl(account, "getCoverArt.view", { id: coverId, size: String(size) }, true);
+}
+
+/** Replaces a cover URL saved by v0.5 (it carried the sign-in token) with a `cover:` reference. */
+export function scrubLegacyCoverUrl(url: string): string {
+  if (!url.includes("/rest/getCoverArt.view")) return url;
+  const params = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+  const id = params.get("id");
+  if (!id) return url;
+  return `${COVER_PREFIX}${encodeURIComponent(id)}?size=${Number(params.get("size")) || 500}`;
 }
 
 export function subsonicStreamUrl(account: UserAccount, songId: string): string {
@@ -79,18 +110,27 @@ export function subsonicStreamUrl(account: UserAccount, songId: string): string 
 async function callSubsonic<T>(
   account: UserAccount,
   endpoint: string,
-  extra: Record<string, string> = {}
+  extra: SubsonicParams = {},
+  options: { post?: boolean; signal?: AbortSignal } = {}
 ): Promise<T> {
-  const res = await fetch(buildRestUrl(account, endpoint, extra));
+  // Long id lists do not fit in a URL, so writes can be sent as a form body.
+  const res = options.post
+    ? await fetch(`${baseUrl(account)}/rest/${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: appendParams(authParams(account), extra).toString(),
+        signal: options.signal,
+      })
+    : await fetch(buildRestUrl(account, endpoint, extra), { signal: options.signal });
   if (!res.ok) {
-    throw new Error(`OpenSubsonic HTTP ${res.status}`);
+    throw new SubsonicError(`OpenSubsonic HTTP ${res.status}`, null, res.status);
   }
   const payload = (await res.json()) as {
-    "subsonic-response": T & { status: string; error?: { message?: string } };
+    "subsonic-response": T & { status: string; error?: { message?: string; code?: number } };
   };
   const root = payload["subsonic-response"];
   if (!root || root.status !== "ok") {
-    throw new Error(root?.error?.message || "Subsonic request failed");
+    throw new SubsonicError(root?.error?.message || "Subsonic request failed", root?.error?.code ?? null);
   }
   return root;
 }
@@ -106,6 +146,34 @@ interface RawSong {
   year?: number;
   genre?: string;
   bpm?: number;
+  albumId?: string;
+  artistId?: string;
+  track?: number;
+  discNumber?: number;
+  playCount?: number;
+  created?: string;
+}
+
+interface RawAlbum {
+  id: string;
+  name?: string;
+  title?: string;
+  artist?: string;
+  year?: number;
+  songCount?: number;
+  coverArt?: string;
+  genre?: string;
+  created?: string;
+  played?: string;
+  playCount?: number;
+}
+
+interface RawArtist {
+  id: string;
+  name: string;
+  coverArt?: string;
+  artistImageUrl?: string;
+  albumCount?: number;
 }
 
 function parseSong(raw: RawSong, account: UserAccount): Track {
@@ -124,6 +192,39 @@ function parseSong(raw: RawSong, account: UserAccount): Track {
     year: raw.year ?? null,
     genre: raw.genre ?? null,
     bpm: raw.bpm ?? null,
+    album_id: raw.albumId ?? null,
+    artist_id: raw.artistId ?? null,
+    track_number: raw.track ?? null,
+    disc_number: raw.discNumber ?? null,
+    play_count: raw.playCount ?? null,
+    added_at: raw.created ?? null,
+    starred_at: raw.starred ?? null,
+  };
+}
+
+function parseAlbum(raw: RawAlbum, account: UserAccount): AlbumCard {
+  return {
+    id: raw.id,
+    title: raw.name ?? raw.title ?? "Album",
+    artist: raw.artist ?? "Artist",
+    year: raw.year ?? null,
+    song_count: raw.songCount ?? 0,
+    artwork_url: coverArtworkUrl(account, raw.coverArt),
+    genre: raw.genre ?? null,
+    created: raw.created ?? null,
+    played: raw.played ?? null,
+    play_count: raw.playCount ?? null,
+  };
+}
+
+function parseArtist(raw: RawArtist, account: UserAccount): ArtistCard {
+  return {
+    id: raw.id,
+    name: raw.name,
+    reason: "In your Navidrome library",
+    artwork_url: coverArtworkUrl(account, raw.coverArt) ?? raw.artistImageUrl ?? null,
+    in_library: true,
+    album_count: raw.albumCount ?? null,
   };
 }
 
@@ -137,7 +238,7 @@ export async function probeSubsonicPing(
   rawUrl: string,
   signal?: AbortSignal
 ): Promise<SubsonicProbeInfo | null> {
-  const normalized = normalizeSubsonicUrl(rawUrl);
+  const normalized = normalizeBaseUrl(rawUrl);
   if (!normalized) return null;
   try {
     const timeoutSignal =
@@ -192,6 +293,7 @@ export async function fetchPlaylists(account: UserAccount): Promise<PlaylistSumm
   }));
 }
 
+/** Entries in server order: a row index here is the index the server removes. */
 export async function fetchPlaylistTracks(
   account: UserAccount,
   playlistId: string
@@ -207,40 +309,128 @@ export async function fetchPlaylistTracks(
 export async function removeFromPlaylist(
   account: UserAccount,
   playlistId: string,
-  songIndex: number
+  songIndexes: number[]
 ): Promise<void> {
-  await callSubsonic(account, "updatePlaylist.view", {
-    playlistId,
-    songIndexToRemove: String(songIndex),
-  });
+  await callSubsonic(
+    account,
+    "updatePlaylist.view",
+    { playlistId, songIndexToRemove: songIndexes.map(String) },
+    { post: true }
+  );
 }
+
+export async function createPlaylist(
+  account: UserAccount,
+  name: string,
+  songIds: string[] = []
+): Promise<string | null> {
+  const data = await callSubsonic<{ playlist?: { id?: string } }>(
+    account,
+    "createPlaylist.view",
+    { name, songId: songIds },
+    { post: true }
+  );
+  return data.playlist?.id ?? null;
+}
+
+export async function addToPlaylist(
+  account: UserAccount,
+  playlistId: string,
+  songIds: string[]
+): Promise<void> {
+  await callSubsonic(account, "updatePlaylist.view", { playlistId, songIdToAdd: songIds }, { post: true });
+}
+
+export async function renamePlaylist(
+  account: UserAccount,
+  playlistId: string,
+  name: string
+): Promise<void> {
+  await callSubsonic(account, "updatePlaylist.view", { playlistId, name }, { post: true });
+}
+
+/** Writes the whole playlist in the given order. */
+export async function reorderPlaylist(
+  account: UserAccount,
+  playlistId: string,
+  songIds: string[]
+): Promise<void> {
+  if (!songIds.length) throw new SubsonicError("A playlist order cannot be empty", 10);
+  await callSubsonic(account, "createPlaylist.view", { playlistId, songId: songIds }, { post: true });
+}
+
+export async function deletePlaylist(account: UserAccount, playlistId: string): Promise<void> {
+  await callSubsonic(account, "deletePlaylist.view", { id: playlistId });
+}
+
+export type AlbumListType = "recent" | "frequent" | "newest" | "alphabeticalByName";
 
 export async function fetchAlbums(
   account: UserAccount,
-  type: "recent" | "frequent" | "newest" | "alphabeticalByName" = "newest",
-  size = 40
+  type: AlbumListType = "newest",
+  size = 40,
+  offset = 0
 ): Promise<AlbumCard[]> {
-  const data = await callSubsonic<{
-    albumList2?: {
-      album?: Array<{
-        id: string;
-        name?: string;
-        title?: string;
-        artist?: string;
-        year?: number;
-        songCount?: number;
-        coverArt?: string;
-      }>;
-    };
-  }>(account, "getAlbumList2.view", { type, size: String(size) });
-  return (data.albumList2?.album ?? []).map((a) => ({
-    id: a.id,
-    title: a.name ?? a.title ?? "Album",
-    artist: a.artist ?? "Artist",
-    year: a.year ?? null,
-    song_count: a.songCount ?? 0,
-    artwork_url: coverArtworkUrl(account, a.coverArt),
-  }));
+  const params: SubsonicParams = { type, size: String(size) };
+  if (offset > 0) params.offset = String(offset);
+  const data = await callSubsonic<{ albumList2?: { album?: RawAlbum[] } }>(
+    account,
+    "getAlbumList2.view",
+    params
+  );
+  return (data.albumList2?.album ?? []).map((a) => parseAlbum(a, account));
+}
+
+export const ALBUM_PAGE_SIZE = 500;
+export const SONG_PAGE_SIZE = 500;
+/** Guard against a server that ignores `offset` and returns the same page forever. */
+const MAX_PAGES = 400;
+
+async function fetchAllPages<T extends { id: string }>(
+  load: (offset: number) => Promise<T[]>,
+  pageSize: number
+): Promise<T[]> {
+  const out: T[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const rows = await load(page * pageSize);
+    let added = 0;
+    for (const row of rows) {
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      out.push(row);
+      added += 1;
+    }
+    if (rows.length < pageSize || added === 0) break;
+  }
+  return out;
+}
+
+export async function fetchAllAlbums(account: UserAccount): Promise<AlbumCard[]> {
+  return fetchAllPages(
+    (offset) => fetchAlbums(account, "alphabeticalByName", ALBUM_PAGE_SIZE, offset),
+    ALBUM_PAGE_SIZE
+  );
+}
+
+export async function fetchSongsPage(
+  account: UserAccount,
+  offset: number,
+  count = SONG_PAGE_SIZE
+): Promise<Track[]> {
+  // OpenSubsonic: an empty query lists everything.
+  const data = await callSubsonic<{ searchResult3?: { song?: RawSong[] } }>(account, "search3.view", {
+    query: "",
+    songCount: String(count),
+    songOffset: String(offset),
+    albumCount: "0",
+    artistCount: "0",
+  });
+  return (data.searchResult3?.song ?? []).map((s) => parseSong(s, account));
+}
+
+export async function fetchAllSongs(account: UserAccount): Promise<Track[]> {
+  return fetchAllPages((offset) => fetchSongsPage(account, offset), SONG_PAGE_SIZE);
 }
 
 export async function fetchAlbumTracks(account: UserAccount, albumId: string): Promise<Track[]> {
@@ -252,20 +442,12 @@ export async function fetchAlbumTracks(account: UserAccount, albumId: string): P
 
 export async function fetchArtists(account: UserAccount): Promise<ArtistCard[]> {
   const data = await callSubsonic<{
-    artists?: {
-      index?: Array<{ artist?: Array<{ id: string; name: string; coverArt?: string; artistImageUrl?: string }> }>;
-    };
+    artists?: { index?: Array<{ artist?: RawArtist[] }> };
   }>(account, "getArtists.view");
   const out: ArtistCard[] = [];
   for (const idx of data.artists?.index ?? []) {
     for (const a of idx.artist ?? []) {
-      out.push({
-        id: a.id,
-        name: a.name,
-        reason: "In your Navidrome library",
-        artwork_url: coverArtworkUrl(account, a.coverArt) ?? a.artistImageUrl ?? null,
-        in_library: true,
-      });
+      out.push(parseArtist(a, account));
     }
   }
   return out;
@@ -294,13 +476,15 @@ export async function fetchRandomSongs(
 export async function fetchSimilarSongs(
   account: UserAccount,
   songId: string,
-  count = 20
+  count = 20,
+  signal?: AbortSignal
 ): Promise<Track[]> {
   try {
     const data = await callSubsonic<{ similarSongs2?: { song?: RawSong[] } }>(
       account,
       "getSimilarSongs2.view",
-      { id: songId, count: String(count) }
+      { id: songId, count: String(count) },
+      { signal }
     );
     return (data.similarSongs2?.song ?? []).map((s) => parseSong(s, account));
   } catch {
@@ -318,69 +502,40 @@ export async function starTrackSubsonic(
 
 export async function searchSubsonic(
   account: UserAccount,
-  query: string
+  query: string,
+  signal?: AbortSignal
 ): Promise<SearchResponse> {
   const data = await callSubsonic<{
-    searchResult3?: {
-      song?: RawSong[];
-      album?: Array<{
-        id: string;
-        name?: string;
-        title?: string;
-        artist?: string;
-        year?: number;
-        songCount?: number;
-        coverArt?: string;
-      }>;
-      artist?: Array<{
-        id: string;
-        name: string;
-        coverArt?: string;
-        artistImageUrl?: string;
-      }>;
-    };
-  }>(account, "search3.view", {
-    query,
-    songCount: "25",
-    albumCount: "16",
-    artistCount: "16",
-  });
+    searchResult3?: { song?: RawSong[]; album?: RawAlbum[]; artist?: RawArtist[] };
+  }>(
+    account,
+    "search3.view",
+    { query, songCount: "25", albumCount: "16", artistCount: "16" },
+    { signal }
+  );
   const res = data.searchResult3;
   return {
     query,
     library_tracks: (res?.song ?? []).map((s) => parseSong(s, account)),
     discovery_tracks: [],
-    library_albums: (res?.album ?? []).map((a) => ({
-      id: a.id,
-      title: a.name ?? a.title ?? "Album",
-      artist: a.artist ?? "Artist",
-      year: a.year ?? null,
-      song_count: a.songCount ?? 0,
-      artwork_url: coverArtworkUrl(account, a.coverArt),
-    })),
-    artists: (res?.artist ?? []).map((a) => ({
-      id: a.id,
-      name: a.name,
-      reason: "In your Navidrome library",
-      artwork_url: coverArtworkUrl(account, a.coverArt) ?? a.artistImageUrl ?? null,
-      in_library: true,
-    })),
+    library_albums: (res?.album ?? []).map((a) => parseAlbum(a, account)),
+    artists: (res?.artist ?? []).map((a) => parseArtist(a, account)),
   };
 }
 
+/** `time` (epoch ms) keeps the right date for a scrobble that is sent late. Throws on failure. */
 export async function scrobbleTrack(
   account: UserAccount,
   trackId: string,
-  submission: boolean
+  submission: boolean,
+  time?: number
 ): Promise<void> {
-  try {
-    await callSubsonic(account, "scrobble.view", {
-      id: trackId,
-      submission: submission ? "true" : "false",
-    });
-  } catch {
-    // Non-fatal telemetry
-  }
+  const params: Record<string, string> = {
+    id: trackId,
+    submission: submission ? "true" : "false",
+  };
+  if (time !== undefined) params.time = String(time);
+  await callSubsonic(account, "scrobble.view", params);
 }
 
 interface RawStructuredLyrics {
@@ -388,16 +543,18 @@ interface RawStructuredLyrics {
   line?: Array<{ start?: number; value?: string }>;
 }
 
+/** Null means the server has no lyrics for this song; a throw means it could not be asked. */
 export async function fetchSubsonicLyrics(
   account: UserAccount,
-  track: Track
+  track: Track,
+  signal?: AbortSignal
 ): Promise<LyricsResponse | null> {
   const songId = track.navidrome_id ?? track.id;
   if (songId) {
     try {
       const data = await callSubsonic<{
         lyricsList?: { structuredLyrics?: RawStructuredLyrics[] };
-      }>(account, "getLyricsBySongId.view", { id: songId });
+      }>(account, "getLyricsBySongId.view", { id: songId }, { signal });
       const blocks = data.lyricsList?.structuredLyrics ?? [];
       const chosen = blocks.find((b) => b.synced && b.line?.length) ?? blocks[0];
       if (chosen?.line?.length) {
@@ -423,10 +580,7 @@ export async function fetchSubsonicLyrics(
   try {
     const legacy = await callSubsonic<{
       lyrics?: { artist?: string; title?: string; value?: string };
-    }>(account, "getLyrics.view", {
-      artist: track.artist,
-      title: track.title,
-    });
+    }>(account, "getLyrics.view", { artist: track.artist, title: track.title }, { signal });
     const text = legacy.lyrics?.value?.trim();
     if (text) {
       return {
@@ -438,8 +592,42 @@ export async function fetchSubsonicLyrics(
         plain_text: text,
       };
     }
-  } catch {
-    // Lyrics unavailable on OpenSubsonic server
+  } catch (err) {
+    if (!(err instanceof SubsonicError && err.code === 70)) throw err;
   }
   return null;
+}
+
+export interface SongFile {
+  /** As the server lists it; some servers build it from the tags instead of the folder. */
+  path: string;
+  suffix: string | null;
+  size: number | null;
+  title: string;
+  artist: string;
+  album: string;
+}
+
+/** The file behind a library song, so a delete can name it. Null when the server has none. */
+export async function fetchSongFile(
+  account: UserAccount,
+  songId: string,
+  signal?: AbortSignal
+): Promise<SongFile | null> {
+  const data = await callSubsonic<{ song?: RawSong & { path?: string; suffix?: string; size?: number } }>(
+    account,
+    "getSong.view",
+    { id: songId },
+    { signal }
+  );
+  const song = data.song;
+  if (!song?.path) return null;
+  return {
+    path: song.path,
+    suffix: song.suffix ?? null,
+    size: song.size ?? null,
+    title: song.title ?? "",
+    artist: song.artist ?? "",
+    album: song.album ?? "",
+  };
 }
