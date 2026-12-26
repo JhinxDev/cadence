@@ -7,7 +7,7 @@ from cadence.providers.base import ProviderBroken, ResolvedAudio, TrackUnavailab
 
 
 class PreviewAudioProvider:
-    """Streams legal 30s catalog previews from Deezer/iTunes without local downloads."""
+    """Streams legal 30s catalog previews from Deezer without local downloads."""
 
     name = "preview"
     supports_full_save = False
