@@ -25,7 +25,7 @@ from conftest import (
 )
 
 from cadence.clients import catalog as catalog_module
-from cadence.clients.catalog import ExternalCatalogClient, count_lookups
+from cadence.clients.catalog import ExternalCatalogClient, count_lookups, without_hurry
 from cadence.clients.navidrome import NavidromeError
 from cadence.db import Database
 from cadence.engine import radio as radio_module
@@ -104,6 +104,27 @@ async def test_lookups_made_together_are_all_counted(service) -> None:
         await client.find_artist("outside")
     assert (lookups.asked, lookups.failed) == (3, 2)
     assert not lookups.reliable
+
+
+async def test_background_lookups_let_a_waiting_page_go_first(service, monkeypatch) -> None:
+    monkeypatch.setattr(catalog_module, "asyncio", asyncio)
+    monkeypatch.setattr(catalog_module, "_DEEZER_WINDOW_SEC", 0.4)
+    asked: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.params["q"])
+        return httpx.Response(200, json={"data": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+        client = ExternalCatalogClient(service.db, http)
+        with without_hurry():
+            later = [asyncio.create_task(client.find_artist(f"later {n}")) for n in range(40)]
+        await asyncio.sleep(0.1)
+        assert len(asked) == 22, "background work keeps half of the allowance free"
+        await asyncio.gather(*(client.find_artist(f"now {n}") for n in range(20)))
+        assert [name for name in asked[22:]] == [f"now {n}" for n in range(20)]
+        await asyncio.gather(*later)
+    assert len(asked) == 60
 
 
 async def test_a_band_named_with_a_number_is_searched_by_name(service) -> None:

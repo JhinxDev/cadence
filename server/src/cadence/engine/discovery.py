@@ -6,6 +6,7 @@ import random
 import secrets
 import time
 from collections.abc import Callable, Coroutine
+from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -15,6 +16,7 @@ from cadence.clients.catalog import (
     count_lookups,
     lead_artist,
     normalize_key,
+    without_hurry,
 )
 from cadence.clients.navidrome import NavidromeClient
 from cadence.db import Database
@@ -60,7 +62,6 @@ _FACT_PAUSE_SEC = 0.5
 _RADIO_POOL_TTL_SEC = 3600.0
 _RADIO_POOL_MAX = 32
 _OUTAGE_PAUSE_SEC = 600.0
-_PREPARE_AFTER_SEC = 20.0  # Lets the page someone is looking at have the catalog first
 _DAY_STARTS_AT = 4  # A late night still belongs to the day before
 
 
@@ -94,18 +95,16 @@ class DiscoveryEngine:
     # Background work
 
     def _in_background(
-        self, name: str, work: Coroutine[Any, Any, Any], *, after: float = 0.0
+        self, name: str, work: Coroutine[Any, Any, Any], *, hurry: bool = False
     ) -> None:
         async def _run() -> None:
             try:
-                await asyncio.sleep(after)
-                await work
+                with nullcontext() if hurry else without_hurry():
+                    await work
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("Background work failed: %s", name)
-            finally:
-                work.close()
 
         task = asyncio.create_task(_run())
         self._background.add(task)
@@ -281,9 +280,7 @@ class DiscoveryEngine:
             *dict.fromkeys(lead_artist(t.artist) for t in profile.library.songs),
         ]
         self._in_background(
-            "artist genres",
-            self._shared.run("facts", lambda: self._learn_artists(names)),
-            after=_PREPARE_AFTER_SEC,
+            "artist genres", self._shared.run("facts", lambda: self._learn_artists(names))
         )
 
     # Discovery
@@ -297,11 +294,7 @@ class DiscoveryEngine:
             if (profile.username, tomorrow) not in self._prepared:
                 self._prepared = {p for p in self._prepared if p[1] >= day}
                 self._prepared.add((profile.username, tomorrow))
-                self._in_background(
-                    "tomorrow's songs",
-                    self._pool_for(profile, mood, tomorrow),
-                    after=_PREPARE_AFTER_SEC,
-                )
+                self._in_background("tomorrow's songs", self._pool_for(profile, mood, tomorrow))
         return pool
 
     async def _unseen_pool(self, username: str, mood: str, day: date) -> Any | None:
@@ -595,7 +588,7 @@ class DiscoveryEngine:
         return home.refresh_tiles(tiles, profile), home.refresh_picks(picks, profile)
 
     def warm_home(self, username: str, password: str) -> None:
-        self._in_background("first Home", self.build_home(username, password))
+        self._in_background("first Home", self.build_home(username, password), hurry=True)
 
     @staticmethod
     def _pulse(profile: TasteProfile) -> ListeningPulseDTO:
@@ -646,9 +639,10 @@ class DiscoveryEngine:
 
         stored = await self.db.get_mix_snapshot(username, "releases", day)
         if stored is None:
-            task = self._shared.start((username, "releases", day), _find)
             if wait:
-                return await asyncio.shield(task)
+                return await self._shared.run((username, "releases", day), _find)
+            with without_hurry():
+                self._shared.start((username, "releases", day), _find)
             stored = await self.db.get_mix_snapshot(username, "releases") or []
         return [ReleaseDTO.model_validate(r) for r in stored]
 

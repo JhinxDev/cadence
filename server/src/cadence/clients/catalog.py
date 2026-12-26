@@ -65,6 +65,19 @@ def count_lookups() -> Iterator[Lookups]:
         _lookups.reset(token)
 
 
+_can_wait: ContextVar[bool] = ContextVar("catalog_can_wait", default=False)
+
+
+@contextmanager
+def without_hurry() -> Iterator[None]:
+    """Lookups made inside, also by tasks started there, let everyone else go first."""
+    token = _can_wait.set(True)
+    try:
+        yield
+    finally:
+        _can_wait.reset(token)
+
+
 # Deezer's own genre ids, named the way listeners would say them.
 DEEZER_GENRES: dict[int, str] = {
     2: "African",
@@ -196,6 +209,7 @@ class ExternalCatalogClient:
         self._client = http_client
         self._slots = asyncio.Semaphore(8)
         self._recent_calls: deque[float] = deque(maxlen=_DEEZER_BURST)
+        self._in_a_hurry = 0
         self._inflight: dict[str, asyncio.Task[Any]] = {}
 
     async def aclose(self) -> None:
@@ -231,23 +245,36 @@ class ExternalCatalogClient:
         return answer
 
     async def _wait_for_quota(self, url: str) -> None:
-        """Deezer allows 50 calls in 5 seconds, so space out bursts instead of being refused."""
+        """Deezer allows 50 calls in 5 seconds, so space out bursts instead of being refused.
+
+        Background work gets half of that, and nothing while a listener's page is waiting.
+        """
         if not url.startswith(self.DEEZER_BASE):
             return
-        while len(self._recent_calls) == _DEEZER_BURST:
-            wait = _DEEZER_WINDOW_SEC - (time.monotonic() - self._recent_calls[0])
-            if wait <= 0:
-                break
-            await asyncio.sleep(wait)
-        self._recent_calls.append(time.monotonic())
+        can_wait = _can_wait.get()
+        self._in_a_hurry += not can_wait
+        try:
+            while True:
+                now = time.monotonic()
+                recent = [t for t in self._recent_calls if now - t < _DEEZER_WINDOW_SEC]
+                allowed = _DEEZER_BURST // 2 if can_wait else _DEEZER_BURST
+                if len(recent) >= allowed:
+                    await asyncio.sleep(_DEEZER_WINDOW_SEC - (now - recent[-allowed]))
+                elif can_wait and self._in_a_hurry:
+                    await asyncio.sleep(0.05)
+                else:
+                    break
+            self._recent_calls.append(now)
+        finally:
+            self._in_a_hurry -= not can_wait
 
     async def _fetch(
         self, cache_key: str, url: str, params: dict[str, Any] | None, ttl_seconds: int
     ) -> Any:
         for attempt in range(3):
             try:
+                await self._wait_for_quota(url)
                 async with self._slots:
-                    await self._wait_for_quota(url)
                     if self._client is not None:
                         resp = await self._client.get(url, params=params, timeout=6.0)
                     else:

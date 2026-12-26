@@ -1016,7 +1016,6 @@ def quick_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     for module in (saver_module, loudness_module, catalog_module):
         monkeypatch.setattr(module, "asyncio", _NoWait())
     monkeypatch.setattr(discovery_module, "_FACT_PAUSE_SEC", 0)
-    monkeypatch.setattr(discovery_module, "_PREPARE_AFTER_SEC", 0)
 
 
 # The server under test
