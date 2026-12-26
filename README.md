@@ -35,11 +35,17 @@
 ## Screenshots
 
 <p align="center">
-  <img src="docs/images/home.png" width="22%" alt="Cadence Home" />
-  <img src="docs/images/mixes-home.png" width="22%" alt="Discover New Artists and Listen Again" />
-  <img src="docs/images/mixes-radio.png" width="22%" alt="Mixes and Radio" />
-  <img src="docs/images/library.png" width="22%" alt="Navidrome Library" />
+  <img src="docs/images/windows-home.png" width="92%" alt="Cadence for Windows, Home with shortcuts, quick picks and mixes" />
 </p>
+
+<p align="center">
+  <img src="docs/images/iphone-home.png" width="22%" alt="Cadence for iPhone, Home" />
+  <img src="docs/images/iphone-now-playing.png" width="22%" alt="Cadence for iPhone, Now Playing" />
+  <img src="docs/images/iphone-discover.png" width="22%" alt="Cadence for iPhone, Discover" />
+  <img src="docs/images/iphone-library.png" width="22%" alt="Cadence for iPhone, Library" />
+</p>
+
+The pictures show the built-in demo, with made-up music.
 
 ## What Is Navidrome vs. What Is Cadence?
 
