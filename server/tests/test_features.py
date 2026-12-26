@@ -546,6 +546,7 @@ _SUMMARY = """
         (_SUMMARY.format(loudness="-20.0", peak="-inf"), (-20.0, None)),
         (_SUMMARY.format(loudness="-inf", peak="-inf"), None),
         (_SUMMARY.format(loudness="-70.0", peak="-50"), None),
+        (_SUMMARY.format(loudness="0.0", peak="-inf"), None),
         ("size=N/A time=00:00:01\n", None),
         ("", None),
         ("I: -5 LUFS\n" + _SUMMARY.format(loudness="-12.0", peak="-1.0"), (-12.0, -1.0)),
@@ -699,6 +700,24 @@ async def test_a_failed_download_is_logged_without_the_sign_in_details(
         for name in ("t", "s"):
             secret = request.url.params[name]
             assert not [m for m in messages if secret in m], name
+
+
+@pytest.mark.parametrize(("code", "found"), [(0, (-9.3, -0.2)), (1, None)])
+async def test_a_measurement_only_counts_when_ffmpeg_succeeded(
+    service, tmp_path: Path, monkeypatch, code: int, found
+) -> None:
+    class _Process:
+        returncode = code
+
+        async def communicate(self):
+            return None, _SUMMARY.format(loudness="-9.3", peak="-0.2").encode()
+
+    async def _start(*command, **kwargs):
+        return _Process()
+
+    monkeypatch.setattr(loudness_module.asyncio, "create_subprocess_exec", _start)
+    meter = await _meter(service, tmp_path, ffmpeg="ffmpeg")
+    assert await meter._measure(tmp_path / "song") == found
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not installed")

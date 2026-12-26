@@ -34,7 +34,10 @@ def parse_summary(output: str) -> tuple[float, float | None] | None:
     """Read the summary ffmpeg's ebur128 filter prints at the end."""
     summary = output[output.rfind("Summary:") :]
     loudness, peak = _INTEGRATED_RE.search(summary), _PEAK_RE.search(summary)
-    if loudness is None or loudness[1] == "-inf" or float(loudness[1]) < _SILENCE_LUFS:
+    if loudness is None or loudness[1] == "-inf":
+        return None
+    # No music reaches 0. A filter that failed to start still prints a summary full of zeros.
+    if not _SILENCE_LUFS <= float(loudness[1]) < 0:
         return None
     return float(loudness[1]), float(peak[1]) if peak and peak[1] != "-inf" else None
 
@@ -73,7 +76,8 @@ class LoudnessMeter:
             *([nice, "-n", "19"] if (nice := shutil.which("nice")) else []),
             str(self.ffmpeg),
             *("-nostdin", "-hide_banner", "-nostats", "-threads", "1"),
-            *("-i", str(path), "-map", "0:a:0", "-af", "ebur128=peak=true:framelog=quiet"),
+            # Not "quiet": ffmpeg 5, which Debian 12 has, doesn't know it
+            *("-i", str(path), "-map", "0:a:0", "-af", "ebur128=peak=true:framelog=verbose"),
             *("-f", "null", "-"),
         ]
         proc = await asyncio.create_subprocess_exec(
@@ -89,6 +93,8 @@ class LoudnessMeter:
                     proc.kill()
                 await proc.wait()
             raise
+        if proc.returncode != 0:
+            return None
         return parse_summary(stderr.decode("utf-8", errors="replace"))
 
     async def measure_file(self, track_id: str, path: Path) -> None:
