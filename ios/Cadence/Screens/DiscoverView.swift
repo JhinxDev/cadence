@@ -12,7 +12,9 @@ struct DiscoverView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.Space.xl) {
                 if !app.isOnline {
-                    ProblemLine(text: "You're offline. Showing what was saved.")
+                    // Discover is kept only while the app runs.
+                    ProblemLine(text: discover.feed == nil
+                        ? "You're offline." : "You're offline. Showing what loaded earlier.")
                 } else if let problem = discover.problem, discover.feed != nil {
                     ProblemLine(text: problem) { await discover.load(replace: true) }
                 }
