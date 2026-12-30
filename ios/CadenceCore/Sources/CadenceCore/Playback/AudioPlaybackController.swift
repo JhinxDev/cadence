@@ -40,6 +40,14 @@ public final class AudioPlaybackController {
     /// How far a reloaded song has to play before a later dead connection may reload it again.
     private static let reloadProvenAfter: TimeInterval = 10
     private static let serverRetryDelays: [TimeInterval] = [3, 6, 12, 24, 30, 30, 30, 30]
+    /// How long the current song plays before the next one is loaded beside it, at the latest.
+    private static let settleTime: TimeInterval = 3
+    /// With this much audio ahead the next song can be loaded sooner.
+    private static let comfortBuffer: TimeInterval = 30
+    /// Quick edits of the queue end in one load and one request to the server.
+    private static let settleEditsDelay: TimeInterval = 1
+    /// How quickly the old song gives way when the listener skips.
+    static let skipFadeLength: TimeInterval = 0.25
 
     public private(set) var queue = QueueEngine()
     public private(set) var state: PlaybackState = .idle
@@ -59,7 +67,10 @@ public final class AudioPlaybackController {
     public var settings: PlaybackSettings {
         didSet {
             guard settings != oldValue else { return }
-            discardStandby()
+            // The prepared song was asked for in the old quality.
+            if settings.wifiQuality != oldValue.wifiQuality || settings.mobileQuality != oldValue.mobileQuality {
+                discardStandby()
+            }
             applyVolumes()
         }
     }
@@ -96,6 +107,7 @@ public final class AudioPlaybackController {
 
     private struct Standby {
         let entryId: String
+        let trackId: String
         let url: URL
         let deck: AudioDeck
         var isReady = false
@@ -126,6 +138,14 @@ public final class AudioPlaybackController {
 
     @ObservationIgnored private var standby: Standby?
     @ObservationIgnored private var failedStandbyEntryId: String?
+    @ObservationIgnored private var standbyWork: ScheduledWork?
+    /// Where the current song began to play without a break.
+    @ObservationIgnored private var steadyFrom: TimeInterval?
+    /// The current song plays well enough to load the next one beside it.
+    @ObservationIgnored private var mayPrepare = false
+    @ObservationIgnored private var prefetchWork: ScheduledWork?
+    /// Songs the server was already asked to get ready.
+    @ObservationIgnored private var prefetched: Set<String> = []
     @ObservationIgnored private var fading: Fading?
     @ObservationIgnored private var fadeProgress: Double?
 
@@ -202,6 +222,9 @@ public final class AudioPlaybackController {
     public func setAccount(_ account: UserAccount?, capabilities: ServerCapabilities = .standaloneSubsonic) {
         if let old = self.account, old.accountKey != account?.accountKey {
             stop()
+        } else if self.account?.bearerToken != account?.bearerToken {
+            // Its address carries the old token.
+            discardStandby()
         }
         self.account = account
         self.capabilities = capabilities
@@ -241,7 +264,7 @@ public final class AudioPlaybackController {
         completeFade()
         finishPlay()
         releaseDeck()
-        discardStandby()
+        // A prepared song stays: the new queue may start with exactly that one.
         queueGeneration &+= 1
         var next = queue
         load(&next)
@@ -352,9 +375,10 @@ public final class AudioPlaybackController {
         finishPlay()
         loadedEntryId = nil
         if queue.hasNext {
+            let audible = state == .playing ? queue.currentTrack : nil
             queue.advance(userInitiated: true)
             wantsToPlay = true
-            startCurrent(at: 0)
+            startCurrent(at: 0, fadingOut: audible)
             checkQueueRunningLow()
         } else if canExtend {
             waitForMore()
@@ -428,6 +452,12 @@ public final class AudioPlaybackController {
         releaseDeck()
         discardStandby()
         cancelLoadWork()
+        standbyWork?.cancel()
+        standbyWork = nil
+        prefetchWork?.cancel()
+        prefetchWork = nil
+        prefetched = []
+        failedStandbyEntryId = nil
         setSleepTimer(nil)
         queueGeneration &+= 1
         loadSerial += 1
@@ -575,6 +605,7 @@ public final class AudioPlaybackController {
 
     private func queueEdited() {
         refreshStandby()
+        scheduleAhead()
         publishNowPlaying()
         persist(force: true)
         onTransition?(.queueChanged)
@@ -586,7 +617,6 @@ public final class AudioPlaybackController {
         queue.attachRadio(sessionId: sessionId, mode: mode, upcomingTracks: tracks, contextTitle: title)
         context = .radio(title ?? queue.contextTitle ?? "Radio")
         queueEdited()
-        prefetchUpcoming()
     }
 
     /// Adds radio songs after everything already queued. Returns how many were new.
@@ -597,7 +627,6 @@ public final class AudioPlaybackController {
             queue.radioMode = mode
             queue.isRadioActive = true
             queueEdited()
-            prefetchUpcoming()
         }
         return added
     }
@@ -605,7 +634,6 @@ public final class AudioPlaybackController {
     func replaceUpcomingRadio(tracks: [Track], mode: RadioMode) {
         queue.replaceUpcoming(with: tracks, mode: mode)
         queueEdited()
-        prefetchUpcoming()
     }
 
     func setRadioMode(_ mode: RadioMode) {
@@ -651,17 +679,32 @@ public final class AudioPlaybackController {
         }
     }
 
+    /// Asks the server to get the coming catalog songs ready. Each one is asked for once.
     public func prefetchUpcoming(limit: Int = 3) {
-        guard let account else { return }
-        let ids = Array(
-            queue.upNextTracks
-                .filter { !$0.inLibrary && $0.id.hasPrefix("ext:") }
-                .prefix(limit)
-                .map(\.id)
-        )
+        guard let account, network.status.isOnline else { return }
+        var coming: [String] = []
+        for track in queue.upNextTracks where !track.inLibrary && track.id.hasPrefix("ext:") {
+            if offline?.localFileURL(for: track.id) != nil { continue }
+            coming.append(track.id)
+            if coming.count == limit { break }
+        }
+        let ids = coming.filter { !prefetched.contains($0) }
         guard !ids.isEmpty else { return }
+        prefetched.formUnion(ids)
         let client = apiClient
-        run { await client.prefetchStreams(account: account, trackIds: ids) }
+        run { [weak self] in
+            if await !client.prefetchStreams(account: account, trackIds: ids) {
+                self?.prefetched.subtract(ids)
+            }
+        }
+    }
+
+    private func scheduleAhead() {
+        prefetchWork?.cancel()
+        prefetchWork = scheduler.after(Self.settleEditsDelay) { [weak self] in
+            self?.prefetchWork = nil
+            self?.prefetchUpcoming()
+        }
     }
 
     // MARK: - Loading
@@ -686,14 +729,18 @@ public final class AudioPlaybackController {
         }
     }
 
-    private func startCurrent(at position: TimeInterval) {
+    /// `fadingOut` is the song that is audible now and gives way to the next one.
+    private func startCurrent(at position: TimeInterval, fadingOut outgoing: Track? = nil) {
         completeFade()
         cancelLoadWork()
         isAwaitingMore = false
         isWaitingForNetwork = false
         loadSerial += 1
+        steadyFrom = nil
+        mayPrepare = false
         guard let entry = queue.currentEntry else {
             releaseDeck()
+            discardStandby()
             state = .idle
             return
         }
@@ -731,18 +778,16 @@ public final class AudioPlaybackController {
 
         // The addresses are not compared: a plain Navidrome server gets a new salt in each one.
         // Changes of network or quality have already thrown the prepared song away.
-        if let prepared = standby, prepared.entryId == entry.id, position < 0.5 {
-            standby = nil
-            releaseDeck()
-            deck = prepared.deck
-            deckReady = prepared.isReady
-            loadedEntryId = entry.id
-            loadedURL = prepared.url
-            applyVolumes()
+        if let prepared = standby, prepared.entryId == entry.id || prepared.trackId == track.id, position < 0.5 {
+            take(prepared, fade: outgoing.map { ($0, Self.skipFadeLength) })
             if wantsToPlay { armLoadWatchdog() }
             startIfWanted()
+            if fading != nil { runFade(every: 1.0 / 60.0) }
         } else {
-            discardStandby()
+            // What comes after this song is still good when only this one is loaded again.
+            if standby?.isReady != true || standby?.entryId != queue.peekNext(userInitiated: true)?.id {
+                discardStandby()
+            }
             let target = deck ?? newDeck()
             deck = target
             deckReady = false
@@ -755,10 +800,29 @@ public final class AudioPlaybackController {
             if wantsToPlay { armLoadWatchdog() }
             target.load(url)
         }
-        prefetchUpcoming()
+        scheduleAhead()
         announceTrack()
         publishNowPlaying()
         persist(force: true)
+    }
+
+    /// Makes the prepared deck the playing one. The queue already stands on its song. With `fade`
+    /// the old deck is kept and turned down, which needs the new one to be ready.
+    private func take(_ prepared: Standby, fade: (track: Track, length: TimeInterval)?) {
+        standby = nil
+        if let fade, prepared.isReady, let outgoing = deck {
+            outgoing.onEvent = nil
+            deck = nil
+            fading = Fading(deck: outgoing, track: fade.track, start: scheduler.now, length: fade.length)
+            fadeProgress = 0
+        }
+        releaseDeck()
+        deck = prepared.deck
+        deckReady = prepared.isReady
+        loadedEntryId = queue.currentEntry?.id
+        loadedURL = prepared.url
+        if prepared.isReady, let length = prepared.deck.duration, length > 0 { duration = length }
+        applyVolumes()
     }
 
     private func announceTrack() {
@@ -780,6 +844,7 @@ public final class AudioPlaybackController {
         // The "paused" an item sends as it ends must not be checked against the new position.
         pauseCheck?.cancel()
         isSeeking = true
+        steadyFrom = nil
         seekSerial += 1
         let serial = seekSerial
         currentTime = target
@@ -868,7 +933,8 @@ public final class AudioPlaybackController {
         stallWork?.cancel()
         stallWork = nil
         finishBackground()
-        isWaitingForNetwork = false
+        if isWaitingForNetwork { isWaitingForNetwork = false }
+        if steadyFrom == nil { steadyFrom = currentTime }
         if state != .playing {
             state = .playing
             publishNowPlaying()
@@ -879,7 +945,8 @@ public final class AudioPlaybackController {
         guard deckReady, !isSeeking, seconds.isFinite else { return }
         let previous = currentTime
         currentTime = max(0, seconds)
-        if let length = deck?.duration, length.isFinite, length > 0 { duration = length }
+        // Views are redrawn on every assignment, so only a new value is written.
+        if let length = deck?.duration, length.isFinite, length > 0, length != duration { duration = length }
         guard wantsToPlay else { return }
         if seconds > previous {
             // A report from before the network dropped may still be on its way. Only the player
@@ -892,7 +959,8 @@ public final class AudioPlaybackController {
         }
         guard state == .playing else { return }
         let remaining = duration - currentTime
-        prepareStandby(remaining: remaining)
+        if !mayPrepare { mayPrepare = playsSteadily(remaining: remaining) }
+        if remaining > 0.5 { prepareStandby() }
         startCrossfadeIfDue(remaining: remaining)
         persist()
         publishElapsed()
@@ -967,16 +1035,25 @@ public final class AudioPlaybackController {
     private func armLoadWatchdog() {
         loadWork?.cancel()
         let serial = loadSerial
+        let before = deck?.bufferedAhead
         loadWork = scheduler.after(Self.loadTimeout) { [weak self] in
             guard let self, serial == self.loadSerial, self.wantsToPlay, self.state == .loading else { return }
             self.loadWork = nil
-            if self.deckReady {
+            if self.isReceiving(since: before) {
+                self.armLoadWatchdog()
+            } else if self.deckReady {
                 // Ready but silent: treat it like a stall, which reloads once.
                 self.enterStalled()
             } else {
                 self.deckFailed()
             }
         }
+    }
+
+    /// Slow is not dead: while audio keeps arriving the player starts again by itself.
+    private func isReceiving(since before: TimeInterval?) -> Bool {
+        guard let now = deck?.bufferedAhead else { return false }
+        return now > (before ?? 0) + 0.5
     }
 
     private func cancelLoadWork() {
@@ -993,6 +1070,10 @@ public final class AudioPlaybackController {
     /// The player keeps its item and waits: a silent app without a player is soon suspended.
     private func enterStalled() {
         isWaitingForNetwork = !network.status.isOnline && loadedURL?.isFileURL == false
+        steadyFrom = nil
+        mayPrepare = false
+        // A half loaded next song would take from the one the listener is waiting for.
+        if standby?.isReady == false { discardStandby() }
         state = .stalled
         beginBackground()
         publishNowPlaying()
@@ -1003,12 +1084,20 @@ public final class AudioPlaybackController {
             persist(force: true)
             return
         }
-        guard stallWork == nil else { return }
+        if stallWork == nil { armStallWatchdog() }
+    }
+
+    private func armStallWatchdog() {
         let serial = loadSerial
+        let before = deck?.bufferedAhead
         stallWork = scheduler.after(Self.stallTimeout) { [weak self] in
             guard let self, serial == self.loadSerial else { return }
             self.stallWork = nil
             guard self.state == .stalled, self.wantsToPlay else { return }
+            if self.isReceiving(since: before) {
+                self.armStallWatchdog()
+                return
+            }
             // A dead connection can stall forever; a fresh one usually works. When that one dies
             // too, wait longer each time, as with a failing server.
             let position = self.currentTime
@@ -1038,7 +1127,8 @@ public final class AudioPlaybackController {
     }
 
     private func networkChanged(_ status: NetworkStatus) {
-        discardStandby()
+        // A prepared download keeps working on any network.
+        if standby?.url.isFileURL != true { discardStandby() }
         guard status.isOnline else {
             guard wantsToPlay, loadedURL?.isFileURL == false else { return }
             // Before the first sound there is nothing to keep; mid-song the player stays.
@@ -1049,6 +1139,8 @@ public final class AudioPlaybackController {
             }
             return
         }
+        failedStandbyEntryId = nil
+        scheduleAhead()
         if isWaitingForNetwork {
             isWaitingForNetwork = false
             // Its connection is likely dead by now, so the next start loads afresh.
@@ -1200,16 +1292,28 @@ public final class AudioPlaybackController {
         return min(setting, max(0, (duration - 6) / 3))
     }
 
-    private func prepareStandby(remaining: TimeInterval) {
-        guard standby == nil, fading == nil, remaining > 0.5,
-              remaining <= max(18, settings.crossfadeDuration + 10),
-              sleepTimer?.mode != .endOfTrack,
-              let next = queue.peekNext(), next.id != loadedEntryId, next.id != failedStandbyEntryId,
+    private func playsSteadily(remaining: TimeInterval) -> Bool {
+        if remaining <= max(18, settings.crossfadeDuration + 10) { return true }
+        guard let steadyFrom else { return false }
+        let played = currentTime - steadyFrom
+        if played >= Self.settleTime { return true }
+        guard played >= 1, let ahead = deck?.bufferedAhead else { return false }
+        return ahead >= min(Self.comfortBuffer, remaining - 1)
+    }
+
+    /// Loads the song that comes next, so that skipping to it and the change between two songs
+    /// are instant. Only ever one song.
+    private func prepareStandby() {
+        guard mayPrepare, standbyWork == nil, standby == nil, fading == nil,
+              state == .playing || state == .paused,
+              deckReady, loadedEntryId == queue.currentEntry?.id,
+              let next = queue.peekNext(userInitiated: true),
+              next.id != loadedEntryId, next.id != failedStandbyEntryId,
               let url = sourceURL(for: next.track), url.isFileURL || network.status.isOnline
         else { return }
         let prepared = newDeck()
         prepared.volume = 0
-        standby = Standby(entryId: next.id, url: url, deck: prepared)
+        standby = Standby(entryId: next.id, trackId: next.track.id, url: url, deck: prepared)
         prepared.load(url)
     }
 
@@ -1218,51 +1322,53 @@ public final class AudioPlaybackController {
         standby = nil
     }
 
+    /// Drops a prepared song that an edit moved away, and loads the new one once the edits stop.
     private func refreshStandby() {
-        if let prepared = standby, prepared.entryId != queue.peekNext()?.id {
-            discardStandby()
+        let wanted = queue.peekNext(userInitiated: true)?.id
+        if let wanted, standby?.entryId == wanted { return }
+        discardStandby()
+        standbyWork?.cancel()
+        standbyWork = wanted.map { _ in
+            scheduler.after(Self.settleEditsDelay) { [weak self] in
+                self?.standbyWork = nil
+                self?.prepareStandby()
+            }
         }
     }
 
     private func startCrossfadeIfDue(remaining: TimeInterval) {
         let length = Self.effectiveFade(duration: duration, setting: settings.crossfadeDuration)
         guard length > 0.25, remaining <= length, remaining > 0.2, fading == nil,
+              sleepTimer?.mode != .endOfTrack,
               let prepared = standby, prepared.isReady, prepared.entryId == queue.peekNext()?.id,
-              let outgoing = deck, let outgoingTrack = queue.currentTrack
+              let outgoingTrack = queue.currentTrack
         else { return }
-        outgoing.onEvent = nil
         finishPlay()
         queue.advance()
         guard let entry = queue.currentEntry else { return }
-        standby = nil
-        deck = prepared.deck
-        deckReady = true
-        isSeeking = false
-        seekSerial += 1
-        pendingSeek = nil
-        loadedEntryId = entry.id
-        loadedURL = prepared.url
         loadSerial += 1
         tracker.begin(entryId: entry.id, track: entry.track, at: 0, now: scheduler.now)
         serverRetries = 0
         reloadedAt = nil
         didRefreshSignIn = false
+        steadyFrom = nil
+        mayPrepare = false
         currentTime = 0
-        let nextLength = prepared.deck.duration ?? 0
-        duration = nextLength > 0 ? nextLength : TimeInterval(max(entry.track.durationSec, 1))
-
-        fading = Fading(deck: outgoing, track: outgoingTrack, start: scheduler.now, length: length)
-        fadeProgress = 0
-        applyVolumes()
+        duration = TimeInterval(max(entry.track.durationSec, 1))
+        take(prepared, fade: (outgoingTrack, length))
         prepared.deck.play()
-        fadeWork = scheduler.every(1.0 / 30.0) { [weak self] in
-            self?.stepFade()
-        }
+        runFade(every: 1.0 / 30.0)
         announceTrack()
-        prefetchUpcoming()
+        scheduleAhead()
         publishNowPlaying()
         persist(force: true)
         checkQueueRunningLow()
+    }
+
+    private func runFade(every interval: TimeInterval) {
+        fadeWork = scheduler.every(interval) { [weak self] in
+            self?.stepFade()
+        }
     }
 
     private func stepFade() {
@@ -1315,8 +1421,8 @@ public final class AudioPlaybackController {
             let endsAt = scheduler.now.addingTimeInterval(TimeInterval(max(1, minutes) * 60))
             sleepTimer = SleepTimerStatus(mode: mode, endsAt: endsAt)
         case .endOfTrack:
+            // A prepared song stays for Next; only the crossfade into it is held back.
             completeFade()
-            discardStandby()
             sleepTimer = SleepTimerStatus(mode: mode, endsAt: nil)
         }
         applyVolumes()

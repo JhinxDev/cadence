@@ -505,13 +505,20 @@ public final class CadenceAPIClient: Sendable {
 
     // MARK: - Streams and artwork
 
-    public func prefetchStreams(account: UserAccount, trackIds: [String]) async {
+    /// Returns false when the request did not get through.
+    @discardableResult
+    public func prefetchStreams(account: UserAccount, trackIds: [String]) async -> Bool {
         let extIds = Array(trackIds.filter { $0.hasPrefix("ext:") }.prefix(6))
-        guard !extIds.isEmpty, !account.isDemo, account.bearerToken != nil else { return }
+        guard !extIds.isEmpty, !account.isDemo, account.bearerToken != nil else { return true }
         struct Payload: Encodable {
             let track_ids: [String]
         }
-        _ = try? await perform(account, "POST", "/api/v1/stream/prefetch", body: Payload(track_ids: extIds))
+        do {
+            _ = try await perform(account, "POST", "/api/v1/stream/prefetch", body: Payload(track_ids: extIds))
+            return true
+        } catch {
+            return false
+        }
     }
 
     public func resolveURL(account: UserAccount, rawPathOrURL: String?) -> URL? {

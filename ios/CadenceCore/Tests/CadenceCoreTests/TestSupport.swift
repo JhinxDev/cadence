@@ -67,6 +67,7 @@ final class FakeDeck: AudioDeck {
     var volume: Float = 1
     var currentTime: TimeInterval?
     var duration: TimeInterval?
+    var bufferedAhead: TimeInterval?
     private(set) var url: URL?
     private(set) var isPlaying = false
     private(set) var isReady = false
