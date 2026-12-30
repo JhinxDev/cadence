@@ -31,6 +31,8 @@ final class AppModel {
     }
 
     @ObservationIgnored private var started = false
+    /// `start` is still reading, so coming to the front asks for nothing more.
+    @ObservationIgnored private var isLaunching = false
     private static let radioModeKey = "cadence.radioMode"
     /// Where 0.5 kept the same choice.
     private static let oldRadioModeKey = "cadence.preferredRadioMode"
@@ -66,9 +68,11 @@ final class AppModel {
             library.seed(cached)
         }
         guard services.account != nil else { return }
+        isLaunching = true
         Task {
             await services.refreshCapabilities()
             await refresh()
+            isLaunching = false
         }
     }
 
@@ -110,7 +114,7 @@ final class AppModel {
 
     func becameActive() {
         services.sceneBecameActive()
-        guard started, services.account != nil else { return }
+        guard started, !isLaunching, services.account != nil else { return }
         Task { await refresh() }
     }
 
