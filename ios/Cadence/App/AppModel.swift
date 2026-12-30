@@ -33,6 +33,9 @@ final class AppModel {
     @ObservationIgnored private var started = false
     /// `start` is still reading, so coming to the front asks for nothing more.
     @ObservationIgnored private var isLaunching = false
+    /// iOS can pause a launch in the background. What it asked for then fails, so it asks once more.
+    @ObservationIgnored private var cameBackWhileLaunching = false
+    @ObservationIgnored private var isInBackground = false
     private static let radioModeKey = "cadence.radioMode"
     /// Where 0.5 kept the same choice.
     private static let oldRadioModeKey = "cadence.preferredRadioMode"
@@ -69,9 +72,11 @@ final class AppModel {
         }
         guard services.account != nil else { return }
         isLaunching = true
+        isInBackground = UIApplication.shared.applicationState == .background
         Task {
             await services.refreshCapabilities()
             await refresh()
+            if cameBackWhileLaunching, home.problem != nil || library.problem != nil { await refresh() }
             isLaunching = false
         }
     }
@@ -114,11 +119,14 @@ final class AppModel {
 
     func becameActive() {
         services.sceneBecameActive()
+        if isLaunching, isInBackground { cameBackWhileLaunching = true }
+        isInBackground = false
         guard started, !isLaunching, services.account != nil else { return }
         Task { await refresh() }
     }
 
     func enteredBackground() {
+        isInBackground = true
         home.applyPending()
         saveCache()
         services.sceneEnteredBackground()

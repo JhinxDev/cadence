@@ -695,8 +695,12 @@ public final class AudioPlaybackController {
         if account.isDemo {
             let next = queue.upNextTracks.prefix(2).filter { demoSongs.file(for: $0) == nil }
             guard !next.isEmpty else { return }
-            run { [demoSongs] in
-                for track in next { _ = await demoSongs.make(track) }
+            run { [weak self, demoSongs] in
+                for track in next {
+                    _ = await demoSongs.make(track)
+                    // Written after someone left the demo, so nobody would remove it.
+                    guard self?.account?.isDemo == true else { return demoSongs.removeAll() }
+                }
             }
             return
         }
@@ -729,9 +733,10 @@ public final class AudioPlaybackController {
     // MARK: - Loading
 
     private func sourceURL(for track: Track) -> URL? {
+        // Before the downloads: the demo of older versions stored silent files there.
+        if account?.isDemo == true { return demoSongs.file(for: track) }
         if let local = offline?.localFileURL(for: track.id) { return local }
         guard let account else { return track.previewURL.flatMap(URL.init(string:)) }
-        if account.isDemo { return demoSongs.file(for: track) }
         let quality = network.status.isExpensive ? settings.mobileQuality : settings.wifiQuality
         return apiClient.streamURL(account: account, track: track, subsonic: subsonicClient, quality: quality)
     }
@@ -838,6 +843,7 @@ public final class AudioPlaybackController {
         let serial = loadSerial
         run { [weak self, demoSongs] in
             let file = await demoSongs.make(entry.track)
+            guard self?.account?.isDemo == true else { return demoSongs.removeAll() }
             guard let self, serial == self.loadSerial, self.queue.currentEntry?.id == entry.id else { return }
             if file != nil {
                 self.startCurrent(at: self.currentTime)
@@ -1249,7 +1255,7 @@ public final class AudioPlaybackController {
             if reloadedAt == nil {
                 reloadedAt = position
                 startCurrent(at: position)
-            } else if url.isFileURL {
+            } else if url.isFileURL, account?.isDemo != true {
                 // The stored copy is broken; stream the song instead.
                 offline?.discardUnreadableFile(trackId: entry.track.id)
                 startCurrent(at: position)

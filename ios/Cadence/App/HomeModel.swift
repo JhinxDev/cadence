@@ -19,6 +19,8 @@ final class HomeModel {
     /// The read under way for each mood, so that the launch and the page share one.
     @ObservationIgnored private var reading: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var loadedAt: [String: Date] = [:]
+    /// Whether each mood was last asked from a Cadence server. The launch can find out late.
+    @ObservationIgnored private var askedCompanion: [String: Bool] = [:]
     /// The cached feed is from an earlier day, so it may be replaced while on screen.
     @ObservationIgnored private var isOutdated = false
     @ObservationIgnored private let services: CadenceServices
@@ -43,6 +45,7 @@ final class HomeModel {
         feeds = [:]
         pending = [:]
         loadedAt = [:]
+        askedCompanion = [:]
         problem = nil
         isLoading = false
     }
@@ -58,28 +61,37 @@ final class HomeModel {
     func load(replace: Bool = false) async {
         guard let account = services.account else { return }
         let mood = self.mood
-        if !replace {
+        let isCompanion = services.isCompanion
+        let isOtherKind = askedCompanion[mood].map { $0 != isCompanion } ?? false
+        if isOtherKind {
+            reading[mood]?.cancel()
+        } else if !replace {
             if let running = reading[mood] { return await running.value }
             if let loaded = loadedAt[mood], Date().timeIntervalSince(loaded) < Self.freshness { return }
         }
         // At once, so that the page never shows "Nothing here yet" before the read has started.
         isLoading = true
-        let task = Task { await read(account, mood: mood, replace: replace) }
+        askedCompanion[mood] = isCompanion
+        let task = Task {
+            await read(account, mood: mood, isCompanion: isCompanion, refresh: replace, showNow: replace || isOtherKind)
+        }
         reading[mood] = task
         await task.value
         if reading[mood] == task { reading[mood] = nil }
+        isLoading = reading[self.mood] != nil
     }
 
-    private func read(_ account: UserAccount, mood: String, replace: Bool) async {
-        defer { isLoading = false }
+    private func read(
+        _ account: UserAccount, mood: String, isCompanion: Bool, refresh: Bool, showNow: Bool
+    ) async {
         do {
-            let fresh = try await (services.isCompanion
-                ? services.api.fetchHome(account: account, mood: mood, refresh: replace)
+            let fresh = try await (isCompanion
+                ? services.api.fetchHome(account: account, mood: mood, refresh: refresh)
                 : services.subsonic.fetchStandaloneHome(account: account, mood: mood))
-            guard account.accountKey == services.account?.accountKey else { return }
+            guard !Task.isCancelled, account.accountKey == services.account?.accountKey else { return }
             problem = nil
             loadedAt[mood] = Date()
-            if replace || isOutdated || !isVisible || feeds[mood] == nil {
+            if showNow || isOutdated || !isVisible || feeds[mood] == nil {
                 feeds[mood] = fresh
                 pending[mood] = nil
                 if mood == self.mood { feed = fresh }
@@ -91,7 +103,7 @@ final class HomeModel {
         } catch is CancellationError {
             return
         } catch {
-            guard account.accountKey == services.account?.accountKey else { return }
+            guard !Task.isCancelled, account.accountKey == services.account?.accountKey else { return }
             problem = error.readableMessage
         }
     }

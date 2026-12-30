@@ -197,7 +197,11 @@ final class LibraryModel {
     @ObservationIgnored private var likeChanges = 0
     /// Likes on their way to the server. Until they are stored it answers with the old list.
     @ObservationIgnored private var likesOnTheWay: Set<UUID> = []
-    @ObservationIgnored private var waitingForLikes: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var waitingForLikes: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// A list that was put off until the likes on their way have arrived.
+    @ObservationIgnored private var owesLikes = false
+    /// Liking a song that the server has to save first can take a minute.
+    private static let longestWaitForLikes = Duration.seconds(5)
     @ObservationIgnored private let services: CadenceServices
 
     init(services: CadenceServices) {
@@ -249,6 +253,7 @@ final class LibraryModel {
         artists.reset()
         songs.reset()
         likesOnTheWay = []
+        owesLikes = false
         resumeWaitingForLikes()
     }
 
@@ -278,8 +283,9 @@ final class LibraryModel {
 
     /// What is on screen stays, with the newest like first, until the server knows about it too.
     func loadLiked() async {
-        while !likesOnTheWay.isEmpty {
-            await withCheckedContinuation { waitingForLikes.append($0) }
+        guard await likesArrived() else {
+            owesLikes = true
+            return
         }
         guard let account = services.account, let music = services.musicService else { return }
         let before = likeChanges
@@ -297,6 +303,19 @@ final class LibraryModel {
         }
     }
 
+    /// False when it takes longer than a page should wait. The list then follows on its own.
+    private func likesArrived() async -> Bool {
+        guard !likesOnTheWay.isEmpty else { return true }
+        let id = UUID()
+        let limit = Task {
+            try? await Task.sleep(for: Self.longestWaitForLikes)
+            waitingForLikes.removeValue(forKey: id)?.resume()
+        }
+        await withCheckedContinuation { waitingForLikes[id] = $0 }
+        limit.cancel()
+        return likesOnTheWay.isEmpty
+    }
+
     /// Call when a like goes to the server, and `likeSettled` when the server has answered.
     func likeSent() -> UUID {
         let id = UUID()
@@ -308,13 +327,17 @@ final class LibraryModel {
         guard likesOnTheWay.remove(id) != nil else { return }
         // A list asked for before this answer may be the old one, so it is asked for again.
         likeChanges += 1
-        if likesOnTheWay.isEmpty { resumeWaitingForLikes() }
+        guard likesOnTheWay.isEmpty else { return }
+        resumeWaitingForLikes()
+        guard owesLikes else { return }
+        owesLikes = false
+        Task { await loadLiked() }
     }
 
     private func resumeWaitingForLikes() {
         let waiting = waitingForLikes
-        waitingForLikes = []
-        waiting.forEach { $0.resume() }
+        waitingForLikes = [:]
+        waiting.values.forEach { $0.resume() }
     }
 
     /// The liked song as the list has it, to put back when a change doesn't reach the server.

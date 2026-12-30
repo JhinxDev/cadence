@@ -461,6 +461,35 @@ final class PlaybackControllerTests: XCTestCase {
         XCTAssertFalse(rig.decks.live.url!.isFileURL, "It streams instead")
     }
 
+    func testTheDemoPlaysItsOwnMusicAndNotAnOldDownload() async {
+        final class Library: OfflineLibrary {
+            var dropped: [String] = []
+            func localFileURL(for trackId: String) -> URL? { URL(fileURLWithPath: "/downloads/\(trackId).wav") }
+            func localArtworkURL(for trackId: String) -> URL? { nil }
+            func markPlayed(trackId: String) {}
+            func discardUnreadableFile(trackId: String) { dropped.append(trackId) }
+        }
+        let library = Library()
+        let demo = UserAccount(serverURL: "https://demo.example.com", username: "demo", password: "", isDemo: true)
+        let rig = Rig(account: demo)
+        rig.player.offline = library
+        rig.player.play(tracks: [Samples.track("a", seconds: 20)])
+        await waitUntil("the song is written", timeout: 20) { rig.decks.all.contains { $0.url != nil } }
+        let file = rig.decks.live.url!
+        XCTAssertFalse(file.path.contains("/downloads/"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+
+        // A file that can't be played ends with a message, not with one more try after the other.
+        await fail(rig)
+        XCTAssertEqual(rig.decks.live.url, file, "It is tried once more")
+        await fail(rig)
+        XCTAssertEqual(rig.player.state, .failed("This song can't be played right now."))
+        XCTAssertTrue(library.dropped.isEmpty)
+
+        rig.player.setAccount(nil)
+        await waitUntil("the demo's files are gone") { !FileManager.default.fileExists(atPath: file.path) }
+    }
+
     // MARK: - Defect 5: crossfade
 
     func testCrossfadeRampsWithEqualPowerAndHandsOver() {
