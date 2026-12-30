@@ -299,7 +299,7 @@ struct SongRows: View {
     var albumArtist: String?
     /// A one-tap Save button on every row.
     var offersSave = false
-    var onShow: (@MainActor (Track) async -> Void)?
+    var onShow: (@MainActor (Track) -> Void)?
     /// Replaces what a tap does. It gets the place of the song among the shown ones.
     var onPlay: (@MainActor (Int) -> Void)?
     @Environment(AppModel.self) private var app
@@ -321,7 +321,7 @@ struct SongRows: View {
                     app.actions.play(shown, startAt: item.index, context: context)
                 }
             }
-            .task { await onShow?(track) }
+            .onAppear { onShow?(track) }
             .plainRow(trailing: Theme.Space.s)
         }
     }

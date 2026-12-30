@@ -124,7 +124,7 @@ struct GenreView: View {
             } else {
                 PlayButtons(tracks: tracks, context: .tracks)
                     .plainRow()
-                SongRows(tracks: tracks) { await songs.loadMore(after: $0) }
+                SongRows(tracks: tracks, onShow: { songs.loadMore(after: $0) })
             }
         }
         .buttonStyle(.borderless)

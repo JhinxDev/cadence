@@ -243,7 +243,7 @@ private struct AlbumGrid: View {
             LazyVGrid(columns: tileColumns, spacing: Theme.Space.l) {
                 ForEach(albums) { album in
                     AlbumTile(album: album)
-                        .task { if filter.isEmpty { await pager.loadMore(after: album) } }
+                        .onAppear { if filter.isEmpty { pager.loadMore(after: album) } }
                 }
             }
             .padding(.horizontal, Theme.Space.l)
@@ -266,6 +266,7 @@ private struct AlbumGrid: View {
         .task(id: filter) {
             matches = nil
             guard !filter.isEmpty, let account = app.services.account else { return }
+            pager.cancelMore()
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
             let found = try? await app.services.subsonic.search(
@@ -399,9 +400,9 @@ private struct SongList: View {
             } else {
                 PlayButtons(tracks: songs, context: .tracks)
                     .plainRow()
-                SongRows(tracks: songs) { track in
-                    if filter.isEmpty { await pager.loadMore(after: track) }
-                }
+                SongRows(tracks: songs, onShow: { track in
+                    if filter.isEmpty { pager.loadMore(after: track) }
+                })
                 if pager.isLoading {
                     ProgressView().frame(maxWidth: .infinity).plainRow()
                 }
@@ -414,6 +415,7 @@ private struct SongList: View {
         .task(id: filter) {
             matches = nil
             guard !filter.isEmpty, let account = app.services.account else { return }
+            pager.cancelMore()
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
             let found = try? await app.services.subsonic.search(
