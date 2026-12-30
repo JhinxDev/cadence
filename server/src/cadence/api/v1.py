@@ -10,12 +10,14 @@ from cadence.auth import UserSession, create_user_session, require_session
 from cadence.models import (
     AlbumDetailResponse,
     ArtistProfileResponse,
+    ArtistSongsResponse,
     CapabilitiesResponse,
     DeleteTrackResponse,
     FeedbackKind,
     FeedbackRequest,
     FeedbackResponse,
     HomeFeedResponse,
+    LikesResponse,
     ListeningEventBatchRequest,
     ListeningEventBatchResponse,
     ListeningEventRequest,
@@ -43,6 +45,8 @@ from cadence.models import (
     SearchHomeResponse,
     SearchResponse,
     SearchSuggestResponse,
+    StarAlbumRequest,
+    StarAlbumResponse,
     StarTrackRequest,
     StarTrackResponse,
     StatsRange,
@@ -233,6 +237,13 @@ async def get_artist(
     return await service.artist(who, name)
 
 
+@router.get("/artists/songs")
+async def get_artist_songs(
+    service: Service, who: Session, name: Annotated[str, Query(min_length=1, max_length=200)]
+) -> ArtistSongsResponse:
+    return await service.artist_songs(who, name)
+
+
 # "Don't play this again"
 
 
@@ -309,6 +320,18 @@ async def get_artwork(
 
 
 # The library
+
+
+@router.get("/library/likes")
+async def get_likes(service: Service, who: Session) -> LikesResponse:
+    return await service.likes(who)
+
+
+@router.post("/library/star-album")
+async def star_album(
+    payload: StarAlbumRequest, service: Service, who: Session
+) -> StarAlbumResponse:
+    return await service.star_album(who, payload.album_id, starred=payload.starred)
 
 
 @router.post("/library/save")

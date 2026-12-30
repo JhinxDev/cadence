@@ -29,7 +29,7 @@ A dark, quiet room where the album covers bring the color. The interface itself 
 
 The purple appears on the main action, the current selection, the playing song and progress. It is not used for decoration. Behind Home, a mix, an album and Now Playing there may be one soft wash of the cover's own color. Moods have no colors of their own.
 
-The app icon keeps its current look.
+The app icon is a purple ring open to the right, so it reads as a "C", around a white play button on a dark purple tile. `docs/images/app-icon.svg` is the drawing every size comes from. Nothing else goes on it: no glow, no metal, no text.
 
 ## Type
 
