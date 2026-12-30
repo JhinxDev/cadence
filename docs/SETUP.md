@@ -243,7 +243,7 @@ If you have an Apple Developer account and want automated updates via Apple Test
 | `ASC_KEY_ID` | The 10-character Key ID of your App Store Connect API Key |
 | `ASC_ISSUER_ID` | Issuer UUID shown at the top of the Team Keys page |
 | `ASC_KEY_P8_BASE64` | Base64-encoded contents of `AuthKey_<KEY_ID>.p8` (`base64 -w0` on Linux, `[Convert]::ToBase64String([IO.File]::ReadAllBytes(...))` on PowerShell) |
-| `CADENCE_DEFAULT_SERVER_URL` | Optional `https://cadence.example.com` pre-filled on the iOS sign-in screen |
+| `CADENCE_DEFAULT_SERVER_URL` | Optional `https://cadence.example.com`, filled in on the iOS sign-in screen when you run the workflow with `prefill_server: true`. Leave that off for a build that goes to App Review: the address can be read by everyone who has the app. |
 
 4. Run **Actions -> TestFlight iOS Build** (`mode: upload`). To enable Apple CarPlay on physical vehicles, see **[docs/CARPLAY.md](docs/CARPLAY.md)** before toggling `enable_carplay_entitlement: true`.
 

@@ -131,12 +131,17 @@ archived_app="$archive/Products/Applications/Cadence.app"
 [[ -x "$archived_app/Cadence" ]] || fail "Archived Cadence executable missing."
 [[ $(xcrun lipo -archs "$archived_app/Cadence") == arm64 ]] || fail "Cadence is not arm64."
 
-python3 - "$archived_app/Info.plist" <<'PY'
+python3 - "$archived_app" "${server_origin:+prefilled}" <<'PY'
 import plistlib
 import sys
 from pathlib import Path
 
-app = plistlib.loads(Path(sys.argv[1]).read_bytes())
+folder = Path(sys.argv[1])
+app = plistlib.loads((folder / "Info.plist").read_bytes())
+assert sys.argv[2] or not app.get("CadenceDefaultServerURL"), "This build must not carry a server address"
+privacy = plistlib.loads((folder / "PrivacyInfo.xcprivacy").read_bytes())
+assert privacy.get("NSPrivacyTracking") is False, "PrivacyInfo.xcprivacy must say that nothing is tracked"
+assert privacy.get("NSPrivacyAccessedAPITypes"), "PrivacyInfo.xcprivacy must list the APIs that need a reason"
 assert app["CFBundleIdentifier"] == "dev.jhinx.cadence"
 assert app.get("ITSAppUsesNonExemptEncryption") is False, "ITSAppUsesNonExemptEncryption must be false"
 assert "arm64" in (app.get("UIRequiredDeviceCapabilities") or []), "Info.plist must require arm64"
