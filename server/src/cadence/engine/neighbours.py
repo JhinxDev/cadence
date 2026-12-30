@@ -232,7 +232,9 @@ def well_answered(strands: Sequence[Strand], late: Sequence[asyncio.Task]) -> bo
     A song it fails on every time must not keep the whole list from being settled.
     """
     missing = sum(not s.answered for s in strands)
-    return missing == 0 or (not late and missing * 5 <= len(strands))
+    # A mix of one artist can start from as few as two songs
+    allowed = max(len(strands) // 5, int(len(strands) > 1))
+    return missing == 0 or (not late and missing <= allowed)
 
 
 async def catalog_strands(

@@ -735,7 +735,14 @@ class DiscoveryEngine:
         """What each of today's playlists of new music starts with, as far as they are made."""
         profile = await self.profile(username, password)
         stored = await self._stored_finds(username, self.listener_day(username))
-        return [t for entry in stored.values() for t in self._usable(profile, entry)[:1]]
+        firsts = []
+        for entry in stored.values():
+            # One song at a time, because the first one nearly always is the one
+            for track in entry.get("tracks", []):
+                if usable := self._usable(profile, {"tracks": [track]}):
+                    firsts += usable
+                    break
+        return firsts
 
     async def _last_finds(self, username: str, day: date) -> dict[str, Any]:
         keys = await self.db.get_mix_snapshot_keys(username)

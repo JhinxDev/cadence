@@ -1,8 +1,10 @@
 """New songs come from songs the listener loves, not only from the artists around them."""
 
+import asyncio
 from collections import Counter
 from random import Random
 
+import pytest
 from conftest import (
     NEW_ARTISTS,
     TESTER,
@@ -147,3 +149,33 @@ def test_a_playlist_named_after_an_artist_starts_with_what_is_close_to_them() ->
 
     assert near == [own, alike]
     assert rest == [stray]
+
+
+@pytest.mark.parametrize(
+    ("songs", "missing", "late", "settles"),
+    [
+        (1, 1, False, False),
+        (2, 1, False, True),
+        (4, 1, False, True),
+        (4, 2, False, False),
+        (10, 2, False, True),
+        (10, 3, False, False),
+        (4, 1, True, False),
+        (4, 0, True, True),
+    ],
+)
+async def test_one_song_the_program_never_knows_does_not_hold_up_a_mix(
+    songs: int, missing: int, late: bool, settles: bool
+) -> None:
+    strands = [
+        neighbours.Strand(
+            seed=neighbours.Seed(catalog_track("Somebody", f"Seed {n}"), 1.0),
+            songs=[],
+            answered=n >= missing,
+        )
+        for n in range(songs)
+    ]
+    waiting = [asyncio.ensure_future(asyncio.sleep(0))] if late else []
+
+    assert neighbours.well_answered(strands, waiting) is settles
+    await asyncio.gather(*waiting)
