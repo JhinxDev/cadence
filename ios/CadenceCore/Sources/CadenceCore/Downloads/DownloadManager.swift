@@ -26,6 +26,12 @@ public final class DownloadManager: OfflineLibrary {
         var pending: [PendingRecord]
     }
 
+    /// What became of a file that arrived.
+    private enum Stored: Sendable {
+        case kept(filename: String, bytes: Int64)
+        case rejected(String, transient: Bool)
+    }
+
     private struct LegacyRecord: Decodable {
         let track: Track
         let filename: String
@@ -182,7 +188,7 @@ public final class DownloadManager: OfflineLibrary {
     private func save() {
         guard let directory else { return }
         let tracks = self.tracks, groups = self.groups, items = self.items
-        disk.write(to: directory.appendingPathComponent("manifest.json")) {
+        disk.write(to: directory.appendingPathComponent("manifest.json", isDirectory: false)) {
             let manifest = Manifest(
                 tracks: tracks.values.sorted { $0.id < $1.id },
                 groups: groups,
@@ -416,10 +422,14 @@ public final class DownloadManager: OfflineLibrary {
 
     private func deleteFiles(of trackId: String) {
         guard let directory, let record = tracks.removeValue(forKey: trackId) else { return }
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent(record.filename))
-        if let artwork = record.artworkFilename {
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(artwork))
+        for filename in [record.filename, record.artworkFilename].compactMap({ $0 }) {
+            discard(directory.appendingPathComponent(filename, isDirectory: false))
         }
+    }
+
+    /// Files are removed and stored in turn, off the main actor.
+    private func discard(_ file: URL) {
+        disk.run { try? FileManager.default.removeItem(at: file) }
     }
 
     // MARK: - Reading
@@ -622,49 +632,87 @@ public final class DownloadManager: OfflineLibrary {
 
     private func finished(id: String, file: URL, status: Int, contentType: String?, expected: Int64?) {
         guard let directory, let index = runningIndex(id) else {
-            try? FileManager.default.removeItem(at: file)
+            discard(file)
             return
         }
         let item = items[index]
         if status == 401 {
-            try? FileManager.default.removeItem(at: file)
+            discard(file)
             signInAgain(for: item.id)
             return
         }
-        let (header, size) = Self.inspect(file)
+        let source = makeSource?(item.track)
+        let urlExtension = source?.audioURL.pathExtension
+        let owner = self.owner
+        let disk = self.disk
+        run { [weak self] in
+            let stored = await disk.perform {
+                Self.store(
+                    file, in: directory, track: item.track, status: status, contentType: contentType,
+                    expected: expected, urlExtension: urlExtension
+                )
+            }
+            guard let self else { return }
+            // Cancelled, removed or signed out while the file was looked at.
+            guard self.owner == owner, let index = self.runningIndex(id) else {
+                if case .kept(let filename, _) = stored, self.tracks[item.id]?.filename != filename {
+                    self.discard(directory.appendingPathComponent(filename, isDirectory: false))
+                }
+                return
+            }
+            switch stored {
+            case .rejected(let message, let transient):
+                self.fail(index, message: message, transient: transient)
+            case .kept(let filename, let bytes):
+                self.keep(at: index, id: id, filename: filename, bytes: bytes, artwork: source?.artworkURL)
+            }
+        }
+    }
+
+    /// Checks what arrived and moves it into the account's folder.
+    nonisolated private static func store(
+        _ file: URL,
+        in directory: URL,
+        track: Track,
+        status: Int,
+        contentType: String?,
+        expected: Int64?,
+        urlExtension: String?
+    ) -> Stored {
+        let (header, size) = inspect(file)
         if let problem = AudioFileCheck.problem(
             statusCode: status, contentType: contentType, header: header, fileSize: size,
-            expectedBytes: expected, durationSec: item.track.durationSec, isPreview: item.track.isPreview
+            expectedBytes: expected, durationSec: track.durationSec, isPreview: track.isPreview
         ) {
             try? FileManager.default.removeItem(at: file)
             let permanent = (400..<500).contains(status) && status != 408 && status != 429
-            fail(index, message: problem, transient: !permanent)
-            return
+            return .rejected(problem, transient: !permanent)
         }
-        let source = makeSource?(item.track)
-        let ext = AudioFileCheck.fileExtension(
-            header: header, contentType: contentType, urlExtension: source?.audioURL.pathExtension
-        )
-        let filename = "\(MD5.hex(item.id)).\(ext)"
-        let target = directory.appendingPathComponent(filename)
+        let ext = AudioFileCheck.fileExtension(header: header, contentType: contentType, urlExtension: urlExtension)
+        let filename = "\(MD5.hex(track.id)).\(ext)"
+        let target = directory.appendingPathComponent(filename, isDirectory: false)
         try? FileManager.default.removeItem(at: target)
         do {
             try FileManager.default.moveItem(at: file, to: target)
         } catch {
             try? FileManager.default.removeItem(at: file)
-            fail(index, message: "The song could not be saved. Check the free space.", transient: false)
-            return
+            return .rejected("The song could not be saved. Check the free space.", transient: false)
         }
+        return .kept(filename: filename, bytes: size)
+    }
+
+    private func keep(at index: Int, id: String, filename: String, bytes: Int64, artwork: URL?) {
+        let item = items[index]
         // A second transfer for the same song may still run after a relaunch.
         transport.cancel(id: id)
         tracks[item.id] = DownloadedTrack(
-            track: item.track, filename: filename, bytes: size, savedAt: scheduler.now, origin: item.origin
+            track: item.track, filename: filename, bytes: bytes, savedAt: scheduler.now, origin: item.origin
         )
         items.remove(at: index)
         backoff.removeValue(forKey: item.id)?.cancel()
         enforceStorageLimit()
         save()
-        if let artwork = source?.artworkURL { fetchArtwork(artwork, for: item.id) }
+        if let artwork { fetchArtwork(artwork, for: item.id) }
         notifyIfFinished(groups(containing: [item.id]))
         pump()
     }
@@ -697,6 +745,7 @@ public final class DownloadManager: OfflineLibrary {
         guard let directory else { return }
         let loader = artworkLoader
         let owner = self.owner
+        let disk = self.disk
         let filename = "\(MD5.hex(trackId)).art"
         run { [weak self] in
             var request = URLRequest(url: url)
@@ -705,9 +754,10 @@ public final class DownloadManager: OfflineLibrary {
                   response.value(forHTTPHeaderField: "Content-Type")?.lowercased().hasPrefix("image/") ?? true,
                   !data.isEmpty,
                   let self, self.owner == owner, self.tracks[trackId] != nil else { return }
-            do {
-                try data.write(to: directory.appendingPathComponent(filename), options: .atomic)
-            } catch {
+            let file = directory.appendingPathComponent(filename, isDirectory: false)
+            guard await disk.perform({ DiskWriter.save(data, to: file) }) else { return }
+            guard self.owner == owner, self.tracks[trackId] != nil else {
+                self.discard(file)
                 return
             }
             self.tracks[trackId]?.artworkFilename = filename
@@ -744,7 +794,7 @@ public final class DownloadManager: OfflineLibrary {
         }
     }
 
-    private static func inspect(_ file: URL) -> (header: Data, size: Int64) {
+    nonisolated private static func inspect(_ file: URL) -> (header: Data, size: Int64) {
         let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
         guard let handle = try? FileHandle(forReadingFrom: file) else { return (Data(), size) }
         defer { try? handle.close() }

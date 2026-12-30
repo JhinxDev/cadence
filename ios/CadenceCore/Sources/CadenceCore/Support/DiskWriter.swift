@@ -23,6 +23,13 @@ final class DiskWriter: Sendable {
         queue.async(execute: work)
     }
 
+    /// The same, for work whose answer the caller waits for without blocking.
+    func perform<Answer: Sendable>(_ work: @escaping @Sendable () -> Answer) async -> Answer {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: work()) }
+        }
+    }
+
     @discardableResult
     static func save(_ data: Data, to url: URL) -> Bool {
         try? FileManager.default.createDirectory(
