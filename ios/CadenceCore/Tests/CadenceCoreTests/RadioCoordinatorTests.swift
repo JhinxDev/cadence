@@ -173,12 +173,28 @@ final class RadioCoordinatorTests: XCTestCase {
         rig.start().emit(.ended)
         XCTAssertEqual(rig.player.state, .loading)
 
-        source.answer(0, Samples.tracks("a1"))
+        source.answer(0, Samples.tracks("a1", "a2", "a3", "a4", "a5", "a6"))
         _ = await started.value
         await rig.player.settle()
 
         XCTAssertEqual(rig.player.currentTrack?.id, "a1")
         XCTAssertEqual(source.calls.count, 1, "It waits for the request in flight instead of asking again")
+    }
+
+    func testAShortRadioThatWasWaitedForAsksForMoreAtOnce() async {
+        let (rig, source, radio) = setUpRadio()
+        let started = Task { await radio.startRadio(from: Samples.track("a")) }
+        await waitUntil { source.calls.count == 1 }
+        rig.start().emit(.ended)
+
+        source.answer(0, Samples.tracks("a1"))
+        _ = await started.value
+        await waitUntil { source.calls.count == 2 }
+        XCTAssertEqual(rig.player.currentTrack?.id, "a1")
+        source.answer(1, Samples.tracks("a2", "a3"))
+        await rig.player.settle()
+
+        XCTAssertEqual(ids(rig), ["a", "a1", "a2", "a3"])
     }
 
     func testStartingARadioFromThePlayingSongDoesNotRestartIt() async {
