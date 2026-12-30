@@ -235,7 +235,7 @@ struct PlaylistView: View {
                     try await app.services.musicService?.deletePlaylist(id: playlist.id)
                     guard app.services.isStill(account) else { return }
                     app.services.pages.remove(key)
-                    app.router.pop()
+                    app.router.close(playlistId: playlist.id)
                     await app.library.loadPlaylists()
                 } catch {
                     guard app.services.isStill(account) else { return }

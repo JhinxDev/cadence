@@ -85,8 +85,13 @@ final class Router {
         Binding(get: { self.paths[tab] ?? [] }, set: { self.paths[tab] = $0 })
     }
 
-    func pop() {
-        if paths[tab]?.isEmpty == false { paths[tab]?.removeLast() }
+    /// Closes the pages of a playlist that is gone, on every tab, and nothing else.
+    func close(playlistId: String) {
+        for tab in paths.keys {
+            paths[tab]?.removeAll { route in
+                if case .playlist(let shown) = route { shown.id == playlistId } else { false }
+            }
+        }
     }
 
     func reset() {
