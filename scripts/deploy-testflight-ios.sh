@@ -94,7 +94,7 @@ if "CODE_SIGN_ENTITLEMENTS" not in text:
 PY
     echo "CarPlay Audio entitlement enabled (CODE_SIGN_ENTITLEMENTS=Cadence/Cadence.CarPlay.entitlements)."
 else
-    echo "Note: ENABLE_CARPLAY_ENTITLELEMENT=false; archive will sign without com.apple.developer.carplay-audio (physical CarPlay will show Apple's generic Now Playing icon until enabled)."
+    echo "Note: ENABLE_CARPLAY_ENTITLEMENT=false; archive will sign without com.apple.developer.carplay-audio (physical CarPlay will show Apple's generic Now Playing icon until enabled)."
 fi
 
 xcrun swift test --package-path "$source_dir/CadenceCore" --scratch-path "$work/swift-test"
@@ -253,7 +253,7 @@ receipt = {
     "bundle_id": app["CFBundleIdentifier"],
     "version": app.get("CFBundleShortVersionString"),
     "build_number": app.get("CFBundleVersion"),
-    "default_server_url": os.environ.get("CADENCE_DEFAULT_SERVER_URL") or None,
+    "has_default_server_url": bool(os.environ.get("CADENCE_DEFAULT_SERVER_URL")),
     "carplay_entitlement_requested": carplay_requested == "true",
     "carplay_entitlement_signed": carplay_signed == "true",
     "commit": commit,
