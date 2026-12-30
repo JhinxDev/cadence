@@ -8,11 +8,13 @@ Better recommendations, every song by an artist, likes for albums, and smoother 
 
 ### New
 
-- **Playlists of new music, made from your taste.** Weekly Finds, "If you like" lists for artists you play, and Small Artists contain only songs you don't own and haven't heard. They have a shelf of their own on Home, and no song is in two of them.
+- **Playlists of new music, made from your taste.** Weekly Finds, "If you like" lists for artists you play, and Small Artists contain only songs you don't own and haven't heard. They have a shelf of their own on Home, and no song is in two of them. A list named after an artist holds what is close to that artist.
 - **Similar songs instead of similar artists.** Radio, mixes and the new playlists start from the songs you love and look for songs that go with them. This needs a program of your own, set with `CADENCE_SIMILAR_SCRIPT`; [the setup guide](docs/SETUP.md) shows how. Without one, Cadence keeps using the artists your favourites' fans also play.
 - **Every song by an artist.** An artist's page lists all their songs, the ones you own and the ones you don't, with Play all, Shuffle and Radio.
 - **Like an album.** Liked albums stand next to liked songs on the Liked page, and in CarPlay.
 - **A new app icon** on iPhone, CarPlay and Windows.
+- **The iPhone demo has music.** It plays short pieces of its own, so you can hear the app without a server.
+- **Help and the privacy policy** are linked in the iPhone's settings.
 
 ### Changed
 
@@ -28,10 +30,13 @@ Better recommendations, every song by an artist, likes for albums, and smoother 
 - Lists and pages load covers in the size they show, up to 25 times smaller than before.
 - Pages you already opened appear at once and are brought up to date behind the scenes.
 - Saving the queue, downloads and pages no longer holds up the screen.
+- Long lists keep loading when you flick through them fast.
 
 ### Fixed
 
 - A liked album did not show up anywhere.
+- A like could be missing from Liked when you opened the page right after tapping the heart.
+- Clearing the queue while an artist's songs were still loading let the late ones come back.
 - Artists who share a name with somebody else got the other one's songs, pictures and neighbours.
 - The first Home after an update or a few days away waited for every list. It now opens within seconds and fills in the rest.
 - Opening an artist took several seconds.

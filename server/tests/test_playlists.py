@@ -3,6 +3,7 @@
 from collections import Counter
 from datetime import timedelta
 
+import pytest
 from conftest import (
     DAY,
     LIBRARY,
@@ -269,3 +270,18 @@ async def test_answers_that_come_late_join_the_radio(
     more = await service.next_radio(TESTER, _next(radio.session_id))
 
     assert {t.title for t in more.tracks} & {title for _, title in told}
+
+
+async def test_home_gets_the_first_song_of_the_new_playlists_ready(
+    service: CadenceService, program: FakeSongProgram, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await history(service)
+    lists = await _finds(service)
+    asked: list[str] = []
+    monkeypatch.setattr(
+        service, "prepare", lambda tracks, limit=3: asked.extend(t.id for t in tracks)
+    )
+
+    await service.home(TESTER)
+
+    assert {mix.tracks[0].id for mix in lists.values()} <= set(asked)

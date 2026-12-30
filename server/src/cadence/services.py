@@ -344,6 +344,7 @@ class CadenceService:
             who.username, who.password, mood=mood, refresh=refresh, local_hour=local_hour
         )
         self.prepare(feed.quick_picks, limit=2)
+        self.prepare(await self.engine.first_new_songs(who.username), limit=3)
         await self._measure_library(who)
         return feed
 

@@ -709,6 +709,11 @@ class DiscoveryEngine:
             found[mixes.WEEKLY_FINDS] = weekly
         return found
 
+    async def first_new_songs(self, username: str) -> list[TrackDTO]:
+        """What each of today's playlists of new music starts with, as far as they are made."""
+        stored = await self._stored_finds(username, self.listener_day(username))
+        return [t for entry in stored.values() for t in _load(entry["tracks"][:1])]
+
     async def _last_finds(self, username: str, day: date) -> dict[str, Any]:
         keys = await self.db.get_mix_snapshot_keys(username)
         found: dict[str, Any] = {}
