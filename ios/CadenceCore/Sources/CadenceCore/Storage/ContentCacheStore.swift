@@ -8,6 +8,7 @@ public struct ContentCacheSnapshot: Codable, Sendable {
     public let albums: [AlbumCard]
     public let artists: [ArtistCard]
     public let starredTracks: [Track]
+    public let likedAlbums: [AlbumCard]
     public let savedAt: Date
 
     public init(
@@ -18,6 +19,7 @@ public struct ContentCacheSnapshot: Codable, Sendable {
         albums: [AlbumCard],
         artists: [ArtistCard],
         starredTracks: [Track],
+        likedAlbums: [AlbumCard] = [],
         savedAt: Date = Date()
     ) {
         self.accountKey = accountKey
@@ -27,7 +29,22 @@ public struct ContentCacheSnapshot: Codable, Sendable {
         self.albums = albums
         self.artists = artists
         self.starredTracks = starredTracks
+        self.likedAlbums = likedAlbums
         self.savedAt = savedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        accountKey = try c.decode(String.self, forKey: .accountKey)
+        capabilities = try c.decode(ServerCapabilities.self, forKey: .capabilities)
+        homeFeedsByMood = try c.decode([String: HomeFeed].self, forKey: .homeFeedsByMood)
+        playlists = try c.decode([PlaylistSummary].self, forKey: .playlists)
+        albums = try c.decode([AlbumCard].self, forKey: .albums)
+        artists = try c.decode([ArtistCard].self, forKey: .artists)
+        starredTracks = try c.decode([Track].self, forKey: .starredTracks)
+        // Caches of earlier versions have none.
+        likedAlbums = try c.decodeIfPresent([AlbumCard].self, forKey: .likedAlbums) ?? []
+        savedAt = try c.decode(Date.self, forKey: .savedAt)
     }
 }
 
@@ -82,6 +99,7 @@ public final class ContentCacheStore: Sendable {
             albums: snapshot.albums,
             artists: snapshot.artists,
             starredTracks: snapshot.starredTracks,
+            likedAlbums: snapshot.likedAlbums,
             savedAt: savedAt
         )
         let encoder = JSONEncoder()

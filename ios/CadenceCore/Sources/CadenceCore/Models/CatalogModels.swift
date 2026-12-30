@@ -12,6 +12,57 @@ public enum ServerFeature: String, CaseIterable, Sendable {
     case loudness
     case stats
     case dailyMixes = "daily_mixes"
+    case likes
+    case artistSongs = "artist_songs"
+    case discoveryPlaylists = "discovery_playlists"
+}
+
+/// The liked songs and albums, the latest like first.
+public struct Likes: Codable, Hashable, Sendable {
+    public var songs: [Track]
+    public var albums: [AlbumCard]
+
+    public init(songs: [Track] = [], albums: [AlbumCard] = []) {
+        self.songs = songs
+        self.albums = albums
+    }
+
+    /// Puts both lists in order. Likes nobody knows the date of come last, as they were.
+    func newestFirst() -> Likes {
+        func sorted<Item>(_ items: [Item], by date: (Item) -> Int?) -> [Item] {
+            items.enumerated()
+                .sorted {
+                    let first = date($0.element) ?? .min, second = date($1.element) ?? .min
+                    return first == second ? $0.offset < $1.offset : first > second
+                }
+                .map(\.element)
+        }
+        return Likes(songs: sorted(songs, by: \.likedAt), albums: sorted(albums, by: \.likedAt))
+    }
+}
+
+/// Every song of an artist. `complete` is false while the server is still reading a long
+/// discography.
+public struct ArtistSongs: Codable, Hashable, Sendable {
+    public let name: String
+    public let songs: [Track]
+    public let total: Int
+    public let complete: Bool
+
+    public init(name: String, songs: [Track], total: Int? = nil, complete: Bool = true) {
+        self.name = name
+        self.songs = songs
+        self.total = total ?? songs.count
+        self.complete = complete
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        songs = try c.decodeIfPresent([Track].self, forKey: .songs) ?? []
+        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? songs.count
+        complete = try c.decodeIfPresent(Bool.self, forKey: .complete) ?? true
+    }
 }
 
 public enum ReleaseKind: String, Codable, Sendable {
@@ -82,6 +133,7 @@ public struct AlbumDetail: Identifiable, Codable, Hashable, Sendable {
     public let artworkURL: String?
     public let genre: String?
     public let inLibrary: Bool
+    public var isStarred: Bool
     public let tracks: [Track]
 
     enum CodingKeys: String, CodingKey {
@@ -89,6 +141,7 @@ public struct AlbumDetail: Identifiable, Codable, Hashable, Sendable {
         case releaseDate = "release_date"
         case artworkURL = "artwork_url"
         case inLibrary = "in_library"
+        case isStarred = "is_starred"
     }
 
     public init(
@@ -101,7 +154,8 @@ public struct AlbumDetail: Identifiable, Codable, Hashable, Sendable {
         artworkURL: String? = nil,
         genre: String? = nil,
         inLibrary: Bool = true,
-        tracks: [Track] = []
+        tracks: [Track] = [],
+        isStarred: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -113,6 +167,7 @@ public struct AlbumDetail: Identifiable, Codable, Hashable, Sendable {
         self.genre = genre
         self.inLibrary = inLibrary
         self.tracks = tracks
+        self.isStarred = isStarred
     }
 
     public init(from decoder: Decoder) throws {
@@ -126,6 +181,7 @@ public struct AlbumDetail: Identifiable, Codable, Hashable, Sendable {
         artworkURL = try c.decodeIfPresent(String.self, forKey: .artworkURL)
         genre = try c.decodeIfPresent(String.self, forKey: .genre)
         inLibrary = try c.decodeIfPresent(Bool.self, forKey: .inLibrary) ?? false
+        isStarred = try c.decodeIfPresent(Bool.self, forKey: .isStarred) ?? false
         tracks = try c.decodeIfPresent([Track].self, forKey: .tracks) ?? []
     }
 }

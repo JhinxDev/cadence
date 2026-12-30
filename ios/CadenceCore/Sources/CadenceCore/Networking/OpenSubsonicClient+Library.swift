@@ -256,7 +256,9 @@ extension OpenSubsonicClient {
         var playlistId = (sub["playlist"] as? [String: Any]).flatMap { parseId($0["id"]) }
         if playlistId == nil {
             // Older servers answer with an empty body.
-            playlistId = try await fetchPlaylists(account: account).last { $0.name == name }?.id
+            let named = try await fetchPlaylists(account: account).filter { $0.name == name }
+            // The newest comes first when the server dates them, and last when it does not.
+            playlistId = (named.first { $0.changedAt != nil } ?? named.last)?.id
         }
         return PlaylistChange(playlistId: playlistId ?? "", added: ids.count, failed: failed)
     }
