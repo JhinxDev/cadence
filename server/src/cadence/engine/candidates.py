@@ -133,15 +133,17 @@ def pick_songs(
     """
     weights: dict[str, float] = {}
     by_key: dict[str, TrackDTO] = {}
-    for position, track in enumerate(tracks):
+    for track in tracks:
         key = normalize_key(track.artist, track.title)
         if key in by_key or not is_fresh(track, profile):
             continue
         shown = profile.impressions.get(key, 0)
         if shown >= 6:
             continue
+        # Counted among the songs that qualify, so a slowed copy above the hit doesn't hide it
+        place = len(by_key)
+        rank = 0.3 if place == 0 else 1.0 / (1.0 + 0.15 * (place - 1))
         by_key[key] = track
-        rank = 0.3 if position == 0 else 1.0 / (1.0 + 0.15 * (position - 1))
         weights[key] = rank / (1.0 + 0.6 * shown)
     return [by_key[key] for key in weighted_sample(weights, count, rng, spread=1.0)]
 

@@ -72,7 +72,8 @@ def seed_songs(
 ) -> list[Seed]:
     """Songs that say what the listener likes now: finished, repeated, liked or saved ones.
 
-    Recent and much-loved songs come up most, at most two by one artist.
+    Recent and much-loved songs come up most, at most two by one artist. Songs of liked albums
+    count too, but less than a liked song.
     """
     analytics = profile.analytics
     library = profile.library
@@ -82,8 +83,11 @@ def seed_songs(
         track = stat.track
         liked = track.is_starred or key in analytics.liked_keys
         saved = key in analytics.saved_at
+        on_liked_album = track.album_id in library.liked_album_ids
         played = stat.plays_total - stat.skips
-        if not (liked or saved or played > 0) or key in analytics.skipped_keys_recent:
+        if not (liked or saved or on_liked_album or played > 0):
+            continue
+        if key in analytics.skipped_keys_recent:
             continue
         if stat.skips > stat.completes and not liked:
             continue
@@ -95,6 +99,7 @@ def seed_songs(
             1.0
             + 3.0 * liked
             + 2.0 * saved
+            + 1.0 * (on_liked_album and not liked)
             + 1.5 * math.log1p(max(0, played))
             + 0.5 * min(stat.completes, 4)
             + 0.5 * min(stat.plays_7d, 5)

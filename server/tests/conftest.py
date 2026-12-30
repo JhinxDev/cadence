@@ -1274,3 +1274,51 @@ async def settle(service: CadenceService) -> None:
             return
         await asyncio.gather(*pending, return_exceptions=True)
     raise AssertionError("Background work never finished")
+
+
+class FakeSongProgram:
+    """The operator's program for similar songs, with invented answers that never change.
+
+    ``told`` fixes the answer for one song. ``gate`` holds answers back until it is set and
+    ``failing`` makes every run fail, like a program that is down.
+    """
+
+    def __init__(self, service: CadenceService) -> None:
+        self.asked: list[dict[str, Any]] = []
+        self.told: dict[str, list[tuple[str, str]]] = {}
+        self.artists: dict[str, list[tuple[str, str]]] = {}
+        self.gate: asyncio.Event | None = None
+        self.failing = False
+        self.catalog = service.catalog
+        service.similar.script = "song-program"
+        service.similar._run_program = self._run  # type: ignore[method-assign]
+
+    async def _run(self, question: dict[str, Any]) -> dict[str, Any] | None:
+        self.asked.append(question)
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.failing:
+            return None
+        if question["action"] == "similar":
+            songs = self.songs_like(question["artist"], question["title"])
+        else:
+            songs = self.artists.get(question["artist"], [])
+        return {"songs": [{"artist": artist, "title": title} for artist, title in songs]}
+
+    def songs_like(self, artist: str, title: str) -> list[tuple[str, str]]:
+        key = normalize_key(artist, title)
+        if key in self.told:
+            return self.told[key]
+        # Three songs each by six artists, which ones depends on the seed
+        start = number_of(key)
+        near = [NEW_ARTISTS[(start + j * 7) % len(NEW_ARTISTS)] for j in range(6)]
+        return [(a, self.catalog._fresh_titles(a)[n]) for n in range(3) for a in near]
+
+    def seeds(self) -> list[tuple[str, str]]:
+        """The songs it was asked about."""
+        return [(q["artist"], q["title"]) for q in self.asked if q["action"] == "similar"]
+
+
+@pytest.fixture
+def program(service: CadenceService) -> FakeSongProgram:
+    return FakeSongProgram(service)

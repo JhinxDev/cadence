@@ -241,6 +241,7 @@ def build_taste_profile(
     if not genres:
         for song in library.songs:
             if song.genre:
-                genres[song.genre] += 1 + (song.play_count or 0) + 2 * int(song.is_starred)
+                liked = 2 if song.is_starred else int(song.album_id in library.liked_album_ids)
+                genres[song.genre] += 1 + (song.play_count or 0) + liked
     profile.top_genres = [genre for genre, _ in genres.most_common(8)]
     return profile

@@ -85,6 +85,7 @@ class UserAnalytics:
     recent_tracks: list[TrackDTO] = field(default_factory=list)
     skipped_keys_recent: set[str] = field(default_factory=set)
     liked_keys: set[str] = field(default_factory=set)
+    liked_album_ids: set[str] = field(default_factory=set)  # Library albums
     liked_at: dict[str, int] = field(default_factory=dict)
     saved_at: dict[str, int] = field(default_factory=dict)
     worth_saving: list[TrackDTO] = field(default_factory=list)
@@ -115,6 +116,7 @@ def build_user_analytics(
     bucket, label, accent = resolve_time_bucket(local_hour)
     library = library or LibrarySnapshot()
     result = UserAnalytics(time_bucket=bucket, time_label=label, time_accent=accent, now=now)
+    result.liked_album_ids = library.liked_album_ids
     artists = result.artist_stats
     tracks = result.track_stats
 
@@ -135,14 +137,16 @@ def build_user_analytics(
     # Likes and play counts from Navidrome, so a new listener starts from what they already own
     for song in library.songs:
         plays = song.play_count or 0
-        if not plays and not song.is_starred:
+        on_liked_album = song.album_id in library.liked_album_ids
+        if not plays and not song.is_starred and not on_liked_album:
             continue
         key = normalize_key(song.artist, song.title)
         stat = tracks.setdefault(key, TrackAffinity(key=key, track=song))
         stat.plays_total = max(stat.plays_total, plays)
         stat.last_played_at = max(stat.last_played_at, library.last_played.get(song.id, 0))
         for row, share in credited(song.artist):
-            row.score += share * ((2.0 if song.is_starred else 0.0) + 1.2 * min(plays, 15))
+            liked = 2.0 if song.is_starred else 0.5 if on_liked_album else 0.0
+            row.score += share * (liked + 1.2 * min(plays, 15))
 
     result.plays = build_plays(events)
     event_plays: Counter[str] = Counter()
@@ -271,6 +275,8 @@ def build_user_analytics(
 def track_affinity_score(track: TrackDTO, analytics: UserAnalytics) -> float:
     """How much this listener likes a song, before thinking about when it was last heard."""
     score = 6.0 if track.is_starred else 0.0
+    if not track.is_starred and track.album_id in analytics.liked_album_ids:
+        score += 2.0  # A liked album says less about one song than a liked song does
     artist = analytics.artist_affinity(track.artist)
     if artist is not None:
         score += 5.0 * math.log1p(max(0.0, artist.score))
