@@ -131,6 +131,8 @@ struct MixView: View {
                 let card = app.home.feed?.madeForYou.first { $0.id == id }
                 content = Content(mix: card, tracks: tracks, mode: wanted)
             }
+            // The key is the same for every account.
+            guard app.services.isStill(account) else { return }
             fetched = content
             app.services.pages.store(content, for: key)
             if let newMode { mode = newMode }
@@ -138,6 +140,7 @@ struct MixView: View {
         } catch is CancellationError {
             return
         } catch {
+            guard app.services.isStill(account) else { return }
             if fetched == nil {
                 problem = error.readableMessage
             } else {

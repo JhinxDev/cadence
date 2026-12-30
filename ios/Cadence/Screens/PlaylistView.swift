@@ -142,16 +142,18 @@ struct PlaylistView: View {
     }
 
     private func load() async {
-        guard let music = app.services.musicService else { return }
+        guard let account = app.services.account, let music = app.services.musicService else { return }
         defer { isLoading = false }
         do {
             let fresh = try await music.playlistTracks(id: playlist.id)
+            guard app.services.isStill(account) else { return }
             fetched = fresh
             app.services.pages.store(Content(tracks: fresh, stamp: stamp), for: key)
             problem = nil
         } catch is CancellationError {
             return
         } catch {
+            guard app.services.isStill(account) else { return }
             problem = error.readableMessage
             if !tracks.isEmpty { app.messages.failure("Couldn't update the playlist", error) }
         }
@@ -164,6 +166,7 @@ struct PlaylistView: View {
         failure: String,
         send: @escaping @MainActor @Sendable (MusicService) async throws -> Void
     ) {
+        guard let account = app.services.account else { return }
         let before = tracks
         fetched = updated
         // Read again on the next visit, whatever becomes of this change.
@@ -176,8 +179,11 @@ struct PlaylistView: View {
             } catch is CancellationError {
                 // Signed out in the meantime.
             } catch {
+                guard app.services.isStill(account) else { return }
                 app.messages.failure(failure, error)
-                fetched = (try? await app.services.musicService?.playlistTracks(id: id)) ?? before
+                let reread = try? await app.services.musicService?.playlistTracks(id: id)
+                guard app.services.isStill(account) else { return }
+                fetched = reread ?? before
                 app.services.pages.remove(key)
             }
         }
@@ -223,13 +229,16 @@ struct PlaylistView: View {
             message: "The playlist is removed from your server. The songs stay.",
             button: "Delete"
         ) {
+            guard let account = app.services.account else { return }
             Task {
                 do {
                     try await app.services.musicService?.deletePlaylist(id: playlist.id)
+                    guard app.services.isStill(account) else { return }
                     app.services.pages.remove(key)
                     app.router.pop()
                     await app.library.loadPlaylists()
                 } catch {
+                    guard app.services.isStill(account) else { return }
                     app.messages.failure("Couldn't delete the playlist", error)
                 }
             }

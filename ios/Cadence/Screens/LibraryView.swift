@@ -214,11 +214,13 @@ private struct PlaylistList: View {
             message: "The playlist is removed from your server. The songs stay.",
             button: "Delete"
         ) {
+            guard let account = app.services.account else { return }
             Task {
                 do {
                     try await app.services.musicService?.deletePlaylist(id: playlist.id)
                     await app.library.loadPlaylists()
                 } catch {
+                    guard app.services.isStill(account) else { return }
                     app.messages.failure("Couldn't delete the playlist", error)
                 }
             }

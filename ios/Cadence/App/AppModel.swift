@@ -161,6 +161,9 @@ final class AppModel {
 }
 
 extension CadenceServices {
+    /// False after a sign-out or another sign-in: what was asked for before is nobody's now.
+    func isStill(_ account: UserAccount) -> Bool { self.account?.accountKey == account.accountKey }
+
     /// Signed in to a Cadence server with discovery, not only a music server.
     var isCompanion: Bool { account?.bearerToken != nil && capabilities.discoveryEnabled }
     var canSave: Bool { isCompanion && capabilities.saveToLibraryEnabled }

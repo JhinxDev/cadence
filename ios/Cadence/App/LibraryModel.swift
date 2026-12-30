@@ -254,8 +254,11 @@ final class LibraryModel {
 
     /// Playlists and likes, shown first and on CarPlay.
     func loadOverview() async {
+        let account = services.account?.accountKey
         await loadPlaylists()
         await loadLiked()
+        // A read that was cut off, or made for someone else, leaves this to the next one.
+        guard !Task.isCancelled, account == services.account?.accountKey else { return }
         hasLoadedOverview = true
         onLoad?()
     }
@@ -268,6 +271,7 @@ final class LibraryModel {
             playlists = fresh
             problem = nil
         } catch {
+            guard account.accountKey == services.account?.accountKey else { return }
             if !(error is CancellationError) { problem = error.readableMessage }
         }
     }
@@ -288,6 +292,7 @@ final class LibraryModel {
             hasLoadedLikes = true
             problem = nil
         } catch {
+            guard account.accountKey == services.account?.accountKey else { return }
             if !(error is CancellationError) { problem = error.readableMessage }
         }
     }

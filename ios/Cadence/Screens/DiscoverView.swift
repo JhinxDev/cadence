@@ -164,9 +164,13 @@ private struct LeadMix: View {
                 let detail = try await app.services.api.fetchMix(
                     account: account, mixId: mix.id, mode: app.radioMode
                 )
-                app.actions.play(detail.tracks, startAt: 0, context: .mix(mix.title, id: mix.id))
+                if app.services.isStill(account) {
+                    app.actions.play(detail.tracks, startAt: 0, context: .mix(mix.title, id: mix.id))
+                }
             } catch {
-                app.messages.failure("Couldn't start \(mix.title)", error)
+                if app.services.isStill(account) {
+                    app.messages.failure("Couldn't start \(mix.title)", error)
+                }
             }
             isStarting = false
         }
