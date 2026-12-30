@@ -95,6 +95,19 @@ async def test_mixes_radio_and_artists_answer_while_the_program_hangs(
     assert (await service.artist_songs(TESTER, "Elio Varga")).complete
 
 
+async def test_the_new_release_mix_doesnt_wait_for_the_first_lookup(
+    service: CadenceService, monkeypatch
+) -> None:
+    await history(service)
+    monkeypatch.setattr(waiting, "PAGE_SEC", 1.0)
+    _slow_catalog(monkeypatch, service, 3.0)
+
+    took, mix = await _timed(service.mix(TESTER, "new-releases"))
+
+    assert took < 2.5 and mix.tracks, "made from what the library holds"
+    await settle(service)
+
+
 async def test_work_that_no_page_waits_for_takes_its_time(service: CadenceService) -> None:
     with waiting.page():
         assert 0 < waiting.time_left() <= waiting.PAGE_SEC

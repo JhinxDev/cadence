@@ -1100,12 +1100,15 @@ class DiscoveryEngine:
             username = profile.username
             day = self.listener_day(username).isoformat()
             stored = await self.db.get_mix_snapshot(username, "releases", day)
-            found = await self.releases(profile, wait=wait_for_releases)
+            found = await self._soon(
+                self.releases(profile, wait=wait_for_releases), spare=_PART_SPARE_SEC
+            )
             up_to_date = stored is not None or (
                 wait_for_releases
                 and await self.db.get_mix_snapshot(username, "releases", day) is not None
             )
-            recent = releases.current_releases(found, profile, self.local_now(username).date(), 120)
+            today = self.local_now(username).date()
+            recent = releases.current_releases(found or [], profile, today, 120)
             with count_lookups() as lookups:
                 released = await self._soon(
                     releases.released_tracks(self.catalog, recent, rng), spare=_PART_SPARE_SEC
