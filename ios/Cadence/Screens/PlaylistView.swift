@@ -254,6 +254,8 @@ private struct AddSongsView: View {
     @State private var query = ""
     @State private var found: [Track] = []
     @State private var added: Set<String> = []
+    @State private var problem: String?
+    @State private var attempt = 0
 
     var body: some View {
         NavigationStack {
@@ -277,6 +279,15 @@ private struct AddSongsView: View {
                 .plainRow()
             }
             .pageList()
+            .overlay {
+                if let problem {
+                    LoadState(
+                        isLoading: false, problem: problem,
+                        emptyTitle: "No songs", emptyText: "Songs appear here once there are some.",
+                        symbol: "music.note"
+                    ) { attempt += 1 }
+                }
+            }
             .navigationTitle("Add songs")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find songs")
@@ -286,19 +297,26 @@ private struct AddSongsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .task(id: query) {
+            .task(id: "\(attempt) \(query)") {
+                problem = nil
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let account = app.services.account else { return }
                 let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 let subsonic = app.services.subsonic
-                var songs: [Track]?
-                if text.isEmpty {
-                    songs = try? await subsonic.fetchSongs(account: account, sort: .recentlyAdded, size: 40).items
-                } else {
-                    songs = try? await subsonic.search(account: account, query: text, songCount: 60).libraryTracks
+                do {
+                    let songs: [Track]
+                    if text.isEmpty {
+                        songs = try await subsonic.fetchSongs(account: account, sort: .recentlyAdded, size: 40).items
+                    } else {
+                        songs = try await subsonic.search(account: account, query: text, songCount: 60).libraryTracks
+                    }
+                    guard !Task.isCancelled else { return }
+                    found = songs
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    found = []
+                    problem = error.readableMessage
                 }
-                guard !Task.isCancelled else { return }
-                found = songs ?? []
             }
         }
         .messageHost()

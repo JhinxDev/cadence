@@ -234,6 +234,9 @@ private struct AlbumGrid: View {
     let filter: String
     @Environment(AppModel.self) private var app
     @State private var matches: [AlbumCard]?
+    /// Why the filter has nothing to show, and how often it was tried again.
+    @State private var searchProblem: String?
+    @State private var attempt = 0
 
     var body: some View {
         let pager = app.library.albums
@@ -252,12 +255,15 @@ private struct AlbumGrid: View {
             .padding(.vertical, Theme.Space.s)
             if albums.isEmpty {
                 LoadState(
-                    isLoading: filter.isEmpty ? pager.problem == nil && !pager.hasLoaded : matches == nil,
-                    problem: filter.isEmpty ? pager.problem : nil,
+                    isLoading: filter.isEmpty
+                        ? pager.problem == nil && !pager.hasLoaded : matches == nil && searchProblem == nil,
+                    problem: filter.isEmpty ? pager.problem : searchProblem,
                     emptyTitle: filter.isEmpty ? "No albums yet" : "No albums match",
                     emptyText: filter.isEmpty ? "Albums in your library appear here." : "Try another name.",
                     symbol: "square.stack"
-                ) { await pager.reload() }
+                ) {
+                    if filter.isEmpty { await pager.reload() } else { attempt += 1 }
+                }
                 .padding(.horizontal, Theme.Space.l)
             } else if pager.isLoading {
                 ProgressView().padding()
@@ -265,17 +271,23 @@ private struct AlbumGrid: View {
         }
         .refreshable { await pager.reload() }
         .task { if !pager.hasLoaded { await pager.reload() } }
-        .task(id: filter) {
+        .task(id: "\(attempt) \(filter)") {
             matches = nil
+            searchProblem = nil
             guard !filter.isEmpty, let account = app.services.account else { return }
             pager.cancelMore()
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            let found = try? await app.services.subsonic.search(
-                account: account, query: filter, songCount: 0, albumCount: 200, artistCount: 0
-            )
-            guard !Task.isCancelled else { return }
-            matches = found?.libraryAlbums ?? []
+            do {
+                let found = try await app.services.subsonic.search(
+                    account: account, query: filter, songCount: 0, albumCount: 200, artistCount: 0
+                )
+                guard !Task.isCancelled else { return }
+                matches = found.libraryAlbums
+            } catch {
+                guard !Task.isCancelled else { return }
+                searchProblem = error.readableMessage
+            }
         }
     }
 }
@@ -381,6 +393,8 @@ private struct SongList: View {
     let filter: String
     @Environment(AppModel.self) private var app
     @State private var matches: [Track]?
+    @State private var searchProblem: String?
+    @State private var attempt = 0
 
     var body: some View {
         let pager = app.library.songs
@@ -392,12 +406,15 @@ private struct SongList: View {
             }
             if songs.isEmpty {
                 LoadState(
-                    isLoading: filter.isEmpty ? pager.problem == nil && !pager.hasLoaded : matches == nil,
-                    problem: filter.isEmpty ? pager.problem : nil,
+                    isLoading: filter.isEmpty
+                        ? pager.problem == nil && !pager.hasLoaded : matches == nil && searchProblem == nil,
+                    problem: filter.isEmpty ? pager.problem : searchProblem,
                     emptyTitle: filter.isEmpty ? "No songs yet" : "No songs match",
                     emptyText: filter.isEmpty ? "Songs in your library appear here." : "Try another title.",
                     symbol: "music.note"
-                ) { await pager.reload() }
+                ) {
+                    if filter.isEmpty { await pager.reload() } else { attempt += 1 }
+                }
                 .plainRow()
             } else {
                 PlayButtons(tracks: songs, context: .tracks)
@@ -414,17 +431,23 @@ private struct SongList: View {
         .pageList()
         .refreshable { await pager.reload() }
         .task { if !pager.hasLoaded { await pager.reload() } }
-        .task(id: filter) {
+        .task(id: "\(attempt) \(filter)") {
             matches = nil
+            searchProblem = nil
             guard !filter.isEmpty, let account = app.services.account else { return }
             pager.cancelMore()
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            let found = try? await app.services.subsonic.search(
-                account: account, query: filter, songCount: 200, albumCount: 0, artistCount: 0
-            )
-            guard !Task.isCancelled else { return }
-            matches = found?.libraryTracks ?? []
+            do {
+                let found = try await app.services.subsonic.search(
+                    account: account, query: filter, songCount: 200, albumCount: 0, artistCount: 0
+                )
+                guard !Task.isCancelled else { return }
+                matches = found.libraryTracks
+            } catch {
+                guard !Task.isCancelled else { return }
+                searchProblem = error.readableMessage
+            }
         }
     }
 }
