@@ -85,6 +85,8 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
     public let discNumber: Int?
     /// When the library added the song (ISO 8601, Navidrome only).
     public let addedAt: String?
+    /// When the listener liked it, in seconds since 1970.
+    public var likedAt: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, title, artist, album, source, reason, year, genre, bpm, isrc
@@ -105,6 +107,7 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         case trackNumber = "track_number"
         case discNumber = "disc_number"
         case addedAt = "added_at"
+        case likedAt = "liked_at"
     }
 
     public init(from decoder: Decoder) throws {
@@ -137,6 +140,7 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         self.trackNumber = try c.decodeIfPresent(Int.self, forKey: .trackNumber)
         self.discNumber = try c.decodeIfPresent(Int.self, forKey: .discNumber)
         self.addedAt = try c.decodeIfPresent(String.self, forKey: .addedAt)
+        self.likedAt = try c.decodeIfPresent(Double.self, forKey: .likedAt).map { Int($0) }
     }
 
     public init(
@@ -166,7 +170,8 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         gainDb: Double? = nil,
         trackNumber: Int? = nil,
         discNumber: Int? = nil,
-        addedAt: String? = nil
+        addedAt: String? = nil,
+        likedAt: Int? = nil
     ) {
         self.id = id
         self.title = title
@@ -195,6 +200,7 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         self.trackNumber = trackNumber
         self.discNumber = discNumber
         self.addedAt = addedAt
+        self.likedAt = likedAt
     }
 
     public var formattedDuration: String {
@@ -332,11 +338,19 @@ public struct AlbumCard: Identifiable, Codable, Hashable, Sendable {
     public let year: Int?
     public let songCount: Int
     public let artworkURL: String?
+    public var isLiked: Bool
+    /// When the listener liked it, in seconds since 1970.
+    public var likedAt: Int?
+    /// False for a liked catalog album that is not saved.
+    public let inLibrary: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, title, artist, year
         case songCount = "song_count"
         case artworkURL = "artwork_url"
+        case isLiked = "is_liked"
+        case likedAt = "liked_at"
+        case inLibrary = "in_library"
     }
 
     public init(
@@ -345,7 +359,10 @@ public struct AlbumCard: Identifiable, Codable, Hashable, Sendable {
         artist: String,
         year: Int? = nil,
         songCount: Int = 0,
-        artworkURL: String? = nil
+        artworkURL: String? = nil,
+        isLiked: Bool = false,
+        likedAt: Int? = nil,
+        inLibrary: Bool = true
     ) {
         self.id = id
         self.title = title
@@ -353,6 +370,22 @@ public struct AlbumCard: Identifiable, Codable, Hashable, Sendable {
         self.year = year
         self.songCount = songCount
         self.artworkURL = artworkURL
+        self.isLiked = isLiked
+        self.likedAt = likedAt
+        self.inLibrary = inLibrary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? ""
+        year = try c.decodeIfPresent(Int.self, forKey: .year)
+        songCount = try c.decodeIfPresent(Int.self, forKey: .songCount) ?? 0
+        artworkURL = try c.decodeIfPresent(String.self, forKey: .artworkURL)
+        likedAt = try c.decodeIfPresent(Double.self, forKey: .likedAt).map { Int($0) }
+        isLiked = try c.decodeIfPresent(Bool.self, forKey: .isLiked) ?? (likedAt != nil)
+        inLibrary = try c.decodeIfPresent(Bool.self, forKey: .inLibrary) ?? true
     }
 }
 
@@ -394,19 +427,23 @@ public struct PlaylistSummary: Identifiable, Codable, Hashable, Sendable {
     public let songCount: Int
     public let durationSec: Int
     public let artworkURL: String?
+    /// When it was last changed, or else made. Nil when the server does not say.
+    public let changedAt: Date?
 
     public init(
         id: String,
         name: String,
         songCount: Int,
         durationSec: Int = 0,
-        artworkURL: String? = nil
+        artworkURL: String? = nil,
+        changedAt: Date? = nil
     ) {
         self.id = id
         self.name = name
         self.songCount = songCount
         self.durationSec = durationSec
         self.artworkURL = artworkURL
+        self.changedAt = changedAt
     }
 }
 

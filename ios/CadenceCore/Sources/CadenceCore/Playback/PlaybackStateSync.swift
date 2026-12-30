@@ -37,6 +37,8 @@ public final class PlaybackStateSync {
     @ObservationIgnored private var capabilities: ServerCapabilities = .standaloneSubsonic
     @ObservationIgnored private var timer: ScheduledWork?
     @ObservationIgnored private var sending: Task<Void, Never>?
+    /// The last report sent, without its time.
+    @ObservationIgnored private var sent: PlaybackStateReport?
 
     public init(
         api: CadenceAPIClient,
@@ -61,6 +63,7 @@ public final class PlaybackStateSync {
         if account?.accountKey != self.account?.accountKey {
             stopTimer()
             offer = nil
+            sent = nil
         }
         self.account = account
         self.capabilities = capabilities
@@ -77,12 +80,14 @@ public final class PlaybackStateSync {
             report()
         case .stopped:
             stopTimer()
+            sent = nil
         case .queueChanged:
             break
         }
     }
 
-    /// Sends the current state. Reports go out one after the other, so an old one never wins.
+    /// Sends the current state when it differs from the last one sent. Reports go out one after
+    /// the other, so an old one never wins.
     public func report() {
         guard isAvailable, let account,
               let report = PlaybackStateReport.make(
@@ -96,12 +101,19 @@ public final class PlaybackStateSync {
                 radioSessionId: player.queue.radioSessionId,
                 now: scheduler.now
               ) else { return }
+        let content = report.updated(at: 0)
+        guard content != sent else { return }
+        sent = content
         let api = self.api
         let capabilities = self.capabilities
         let previous = sending
-        sending = Task {
+        sending = Task { [weak self] in
             await previous?.value
-            _ = try? await api.savePlaybackState(account: account, capabilities: capabilities, report: report)
+            do {
+                _ = try await api.savePlaybackState(account: account, capabilities: capabilities, report: report)
+            } catch {
+                self?.sent = nil
+            }
         }
     }
 

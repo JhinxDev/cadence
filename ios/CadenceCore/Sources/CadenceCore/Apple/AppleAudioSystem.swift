@@ -24,6 +24,7 @@ public final class AppleAudioSystem: PlaybackSystem {
     private var observers: [NSObjectProtocol] = []
     private let artwork = KeyedArtworkCache<UIImage>()
     private var latest: NowPlayingSnapshot?
+    private var isConfigured = false
     private let loader: HTTPTransport
 
     public init(loader: HTTPTransport = URLSessionTransport()) {
@@ -39,13 +40,19 @@ public final class AppleAudioSystem: PlaybackSystem {
     }
 
     private func configureSession() {
-        try? AVAudioSession.sharedInstance().setCategory(
-            .playback, mode: .default, policy: .longFormAudio, options: []
-        )
+        do {
+            try AVAudioSession.sharedInstance().setCategory(
+                .playback, mode: .default, policy: .longFormAudio, options: []
+            )
+            isConfigured = true
+        } catch {
+            isConfigured = false
+        }
     }
 
     public func activate() {
-        configureSession()
+        // Every song passes here, and setting the category again costs frames.
+        if !isConfigured { configureSession() }
         try? AVAudioSession.sharedInstance().setActive(true)
     }
 

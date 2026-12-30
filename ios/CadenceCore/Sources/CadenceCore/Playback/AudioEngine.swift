@@ -20,6 +20,8 @@ public protocol AudioDeck: AnyObject {
     var volume: Float { get set }
     var currentTime: TimeInterval? { get }
     var duration: TimeInterval? { get }
+    /// Seconds of audio loaded beyond the current position. Nil when that is not known.
+    var bufferedAhead: TimeInterval? { get }
     /// Replaces whatever was loaded. Must not start playing.
     func load(_ url: URL)
     func play()
@@ -28,6 +30,10 @@ public protocol AudioDeck: AnyObject {
     func seek(to seconds: TimeInterval, completion: @escaping @MainActor @Sendable () -> Void)
     /// Releases the item and stops reporting.
     func invalidate()
+}
+
+extension AudioDeck {
+    public var bufferedAhead: TimeInterval? { nil }
 }
 
 @MainActor

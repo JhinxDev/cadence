@@ -9,13 +9,29 @@ public struct PlaylistOutOfDate: LocalizedError, Equatable, Sendable {
     }
 }
 
+/// Thrown when an album that only the catalog has is liked without a server that can keep it.
+public struct AlbumNotInLibrary: LocalizedError, Equatable, Sendable {
+    public init() {}
+
+    public var errorDescription: String? {
+        "This album isn't in your library, so it can't be liked here."
+    }
+}
+
 /// The library actions screens need, routed to the Cadence server when it has the feature and to
 /// Navidrome otherwise. Optional features answer nil when the server does not have them.
 public struct MusicService: Sendable {
+    /// While the server is still reading a discography it is asked again this often.
+    private static let artistSongsInterval: TimeInterval = 3
+    private static let artistSongsRetries = 5
+
     public let account: UserAccount
     public let capabilities: ServerCapabilities
     public let api: CadenceAPIClient
     public let subsonic: OpenSubsonicClient
+    var wait: @Sendable (TimeInterval) async throws -> Void = { seconds in
+        try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
 
     public init(
         account: UserAccount,
@@ -41,11 +57,16 @@ public struct MusicService: Sendable {
 
     /// Library albums work on every server; `ext:` albums need the `releases` feature.
     public func albumDetail(id: String) async throws -> AlbumDetail? {
-        if let detail = try await api.fetchAlbumDetail(account: account, capabilities: capabilities, albumId: id) {
+        if var detail = try await api.fetchAlbumDetail(account: account, capabilities: capabilities, albumId: id) {
+            // A server without likes does not say; Navidrome knows about its own albums.
+            if !has(.likes), !id.hasPrefix("ext:") {
+                let found = try? await subsonic.fetchAlbum(account: account, albumId: id)
+                detail.isStarred = found?.album?.isLiked ?? false
+            }
             return detail
         }
         guard !id.hasPrefix("ext:") else { return nil }
-        let tracks = try await subsonic.fetchAlbumTracks(account: account, albumId: id)
+        let (album, tracks) = try await subsonic.fetchAlbum(account: account, albumId: id)
         guard let first = tracks.first else { return nil }
         return AlbumDetail(
             id: id,
@@ -54,8 +75,78 @@ public struct MusicService: Sendable {
             year: first.year,
             artworkURL: first.artworkURL,
             genre: first.genre,
-            tracks: tracks
+            tracks: tracks,
+            isStarred: album?.isLiked ?? false
         )
+    }
+
+    // MARK: - Likes
+
+    /// The liked songs and albums, the latest like first.
+    public func likes() async throws -> Likes {
+        if let likes = try await api.fetchLikes(account: account, capabilities: capabilities) { return likes }
+        return try await subsonic.fetchStarred(account: account)
+    }
+
+    public func setLiked(album id: String, liked: Bool) async throws {
+        if try await api.starAlbum(account: account, capabilities: capabilities, albumId: id, starred: liked) {
+            return
+        }
+        // Only the Cadence server can keep an album that is not in the library.
+        guard !id.hasPrefix("ext:") else { throw AlbumNotInLibrary() }
+        try await subsonic.starAlbum(account: account, albumId: id, starred: liked)
+    }
+
+    // MARK: - Artist songs
+
+    /// Every song of the artist, the most popular first. A long discography arrives in growing
+    /// lists, each one complete up to that point.
+    public func artistSongs(_ name: String) -> AsyncThrowingStream<ArtistSongs, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    try await readArtistSongs(name) { continuation.yield($0) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func readArtistSongs(_ name: String, publish: (ArtistSongs) -> Void) async throws {
+        guard var page = try await api.fetchArtistSongs(account: account, capabilities: capabilities, name: name) else {
+            publish(try await libraryArtistSongs(name))
+            return
+        }
+        publish(page)
+        for _ in 0..<Self.artistSongsRetries where !page.complete {
+            try await wait(Self.artistSongsInterval)
+            // What is already shown is worth more than an error.
+            guard let next = try? await api.fetchArtistSongs(
+                account: account, capabilities: capabilities, name: name
+            ) else { return }
+            if next.songs.count < page.songs.count { continue }
+            page = next
+            publish(page)
+        }
+    }
+
+    private func libraryArtistSongs(_ name: String) async throws -> ArtistSongs {
+        let found = try await subsonic.search(account: account, query: name, songCount: 0, albumCount: 0, artistCount: 20)
+        let artist = found.artists.first { $0.name.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+        guard let artist else { return ArtistSongs(name: name, songs: []) }
+        let all = try await subsonic.fetchArtistSongs(account: account, artistId: artist.id, size: 100_000).items
+        // By plays where they are known, then the newest.
+        let songs = all.enumerated()
+            .sorted {
+                let first = ($0.element.playCount ?? 0, $0.element.year ?? 0)
+                let second = ($1.element.playCount ?? 0, $1.element.year ?? 0)
+                return first == second ? $0.offset < $1.offset : first > second
+            }
+            .map(\.element)
+        return ArtistSongs(name: artist.name, songs: songs)
     }
 
     public func artistProfile(name: String) async throws -> ArtistProfile? {
