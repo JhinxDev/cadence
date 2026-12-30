@@ -103,9 +103,33 @@ privacy="$(find "$scratch/derived/Build/Products" -path '*Cadence.app/PrivacyInf
 [[ -n "$privacy" ]] || { echo "The app was built without PrivacyInfo.xcprivacy." >&2; exit 1; }
 plutil -lint "$privacy"
 
+# Stops the core tests when they stand still, and keeps a picture of what they were waiting for
+core_tests() {
+  local log="$evidence/core-tests.log" quiet=0 size=0 now pid stuck
+  swift build --build-tests --package-path "$root/ios/CadenceCore" --scratch-path "$scratch/core"
+  NSUnbufferedIO=YES swift test --skip-build --package-path "$root/ios/CadenceCore" \
+    --scratch-path "$scratch/core" > "$log" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 5
+    now="$(wc -c < "$log")"
+    if [[ "$now" == "$size" ]]; then quiet=$((quiet + 5)); else quiet=0; fi
+    size="$now"
+    if (( quiet >= 60 )); then
+      stuck="$(pgrep -n xctest || true)"
+      [[ -z "$stuck" ]] || sample "$stuck" 3 -file "$evidence/core-tests-stuck.txt" >/dev/null 2>&1 || true
+      tail -5 "$log"
+      echo "The core tests stood still for a minute." >&2
+      kill -9 $stuck "$pid" 2>/dev/null || true
+      return 1
+    fi
+  done
+  wait "$pid" || { grep -E "error:|failed" "$log" | head -40; return 1; }
+  tail -3 "$log"
+}
+
 if [[ "$phone" != small ]]; then
-  swift test --package-path "$root/ios/CadenceCore" --scratch-path "$scratch/core" \
-    2>&1 | tee "$evidence/core-tests.log"
+  core_tests
 fi
 
 # Boots a simulator with the clock, signal and battery that store pictures show
