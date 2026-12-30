@@ -112,6 +112,33 @@ final class DownloadManagerTests: XCTestCase {
         Samples.track(id, seconds: 10, artwork: artwork)
     }
 
+    func testRowsFindTheirStateAfterTheListHasChanged() {
+        let setup = setUpDownloads(network: .offline)
+        setup.manager.download([song("a"), song("b"), song("c")])
+        XCTAssertEqual(setup.manager.status(for: "c"), .queued)
+
+        setup.manager.remove(trackId: "a")
+        setup.manager.cancel(trackId: "c")
+
+        XCTAssertNil(setup.manager.status(for: "a"))
+        XCTAssertEqual(setup.manager.status(for: "b"), .queued)
+        XCTAssertEqual(setup.manager.status(for: "c"), .cancelled)
+    }
+
+    func testACoverMissingFromDiskIsNotOfferedAfterReopening() async throws {
+        let setup = setUpDownloads()
+        setup.manager.download([song("a", artwork: "https://m.example.com/a.jpg")])
+        await finish(setup, "a")
+        await waitUntil("cover") { setup.manager.localArtworkURL(for: "a") != nil }
+        await setup.manager.settle()
+        try FileManager.default.removeItem(at: XCTUnwrap(setup.manager.localArtworkURL(for: "a")))
+
+        let reopened = setUpDownloads(directory: setup.directory)
+
+        XCTAssertTrue(reopened.manager.isDownloaded("a"))
+        XCTAssertNil(reopened.manager.localArtworkURL(for: "a"))
+    }
+
     private func finish(_ setup: Setup, _ id: String, data: Data = Audio.mp3()) async {
         await waitUntil("start of \(id)") { setup.transport.running.contains(id) }
         setup.transport.finish(id, data: data)

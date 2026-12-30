@@ -383,6 +383,20 @@ public struct PlaybackStateReport: Codable, Equatable, Sendable {
         self.updatedAt = updatedAt
     }
 
+    func updated(at time: Int) -> PlaybackStateReport {
+        PlaybackStateReport(
+            deviceId: deviceId,
+            deviceName: deviceName,
+            queue: queue,
+            index: index,
+            positionSec: positionSec,
+            isPlaying: isPlaying,
+            contextLabel: contextLabel,
+            radioSessionId: radioSessionId,
+            updatedAt: time
+        )
+    }
+
     /// Keeps at most `maxTracks` around the current one and trims text to the server's limits.
     public static func make(
         deviceId: String,

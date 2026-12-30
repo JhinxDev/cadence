@@ -14,12 +14,22 @@ final class DiskWriter: Sendable {
     func write(to url: URL, _ produce: @escaping @Sendable () -> Data?) {
         queue.async {
             guard let data = produce() else { return }
-            try? FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try? data.write(to: url, options: .atomic)
+            Self.save(data, to: url)
         }
+    }
+
+    /// Runs `work` in the background, in turn with the writes.
+    func run(_ work: @escaping @Sendable () -> Void) {
+        queue.async(execute: work)
+    }
+
+    @discardableResult
+    static func save(_ data: Data, to url: URL) -> Bool {
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        return (try? data.write(to: url, options: .atomic)) != nil
     }
 
     func read(_ url: URL) -> Data? {

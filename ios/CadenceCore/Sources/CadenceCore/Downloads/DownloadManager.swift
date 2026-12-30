@@ -36,7 +36,9 @@ public final class DownloadManager: OfflineLibrary {
     public private(set) var tracks: [String: DownloadedTrack] = [:]
     public private(set) var groups: [DownloadGroup] = []
     /// Downloads in the order they will run, including failed and cancelled ones.
-    public private(set) var items: [DownloadItem] = []
+    public private(set) var items: [DownloadItem] = [] {
+        didSet { positions = nil }
+    }
     private var isOnMobileData: Bool
 
     public var wifiOnly: Bool = false {
@@ -68,6 +70,8 @@ public final class DownloadManager: OfflineLibrary {
     @ObservationIgnored private let scheduler: PlaybackScheduler
     @ObservationIgnored private let disk = DiskWriter(label: "dev.jhinx.cadence.downloads")
     @ObservationIgnored private var directory: URL?
+    /// Where each song is in `items`, so that a row of a long list finds its own at once.
+    @ObservationIgnored private var positions: [String: Int]?
     @ObservationIgnored private var owner = ""
     @ObservationIgnored private var backoff: [String: ScheduledWork] = [:]
     @ObservationIgnored private var refreshedIds: Set<String> = []
@@ -156,8 +160,13 @@ public final class DownloadManager: OfflineLibrary {
             return
         }
         var found: [String: DownloadedTrack] = [:]
-        for record in manifest.tracks
+        for var record in manifest.tracks
         where FileManager.default.fileExists(atPath: directory.appendingPathComponent(record.filename).path) {
+            // Looked at once here, so that rows never have to ask the file system.
+            if let artwork = record.artworkFilename,
+               !FileManager.default.fileExists(atPath: directory.appendingPathComponent(artwork).path) {
+                record.artworkFilename = nil
+            }
             found[record.id] = record
         }
         tracks = found
@@ -172,20 +181,21 @@ public final class DownloadManager: OfflineLibrary {
 
     private func save() {
         guard let directory else { return }
-        let manifest = Manifest(
-            tracks: tracks.values.sorted { $0.id < $1.id },
-            groups: groups,
-            pending: items.map { item in
-                var failure: String?
-                if case .failed(let message) = item.status { failure = message }
-                return PendingRecord(
-                    track: item.track, origin: item.origin,
-                    failure: failure, cancelled: item.status == .cancelled
-                )
-            }
-        )
+        let tracks = self.tracks, groups = self.groups, items = self.items
         disk.write(to: directory.appendingPathComponent("manifest.json")) {
-            try? JSONEncoder().encode(manifest)
+            let manifest = Manifest(
+                tracks: tracks.values.sorted { $0.id < $1.id },
+                groups: groups,
+                pending: items.map { item in
+                    var failure: String?
+                    if case .failed(let message) = item.status { failure = message }
+                    return PendingRecord(
+                        track: item.track, origin: item.origin,
+                        failure: failure, cancelled: item.status == .cancelled
+                    )
+                }
+            )
+            return try? JSONEncoder().encode(manifest)
         }
     }
 
@@ -420,7 +430,7 @@ public final class DownloadManager: OfflineLibrary {
 
     public func status(for trackId: String) -> DownloadStatus? {
         if tracks[trackId] != nil { return .completed }
-        guard let item = items.first(where: { $0.id == trackId }) else { return nil }
+        guard let item = item(for: trackId) else { return nil }
         if isBlockedByWiFiRule && item.status.isWaitingOrRunning { return .waitingForWiFi }
         return item.status
     }
@@ -442,8 +452,18 @@ public final class DownloadManager: OfflineLibrary {
         tracks.values.reduce(0) { $0 + ($1.origin == origin ? $1.bytes : 0) }
     }
 
+    private func item(for trackId: String) -> DownloadItem? {
+        // Reading `items` first also tells a view to redraw when they change.
+        let items = self.items
+        if positions == nil {
+            positions = Dictionary(
+                items.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first }
+            )
+        }
+        return positions?[trackId].map { items[$0] }
+    }
+
     private func progress(of ids: [String]) -> DownloadProgress {
-        let pending = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var completed = 0, failed = 0, cancelled = 0
         var partial = 0.0
         for id in ids {
@@ -451,10 +471,11 @@ public final class DownloadManager: OfflineLibrary {
                 completed += 1
                 continue
             }
-            switch pending[id]?.status {
+            let pending = item(for: id)
+            switch pending?.status {
             case .failed: failed += 1
             case .cancelled: cancelled += 1
-            default: partial += pending[id]?.progress ?? 0
+            default: partial += pending?.progress ?? 0
             }
         }
         let fraction = ids.isEmpty ? 1 : (Double(completed) + partial) / Double(ids.count)
@@ -467,14 +488,14 @@ public final class DownloadManager: OfflineLibrary {
 
     public func localFileURL(for trackId: String) -> URL? {
         guard let directory, let record = tracks[trackId] else { return nil }
-        let url = directory.appendingPathComponent(record.filename)
+        let url = directory.appendingPathComponent(record.filename, isDirectory: false)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    /// Asked by every row, so it answers from memory.
     public func localArtworkURL(for trackId: String) -> URL? {
         guard let directory, let artwork = tracks[trackId]?.artworkFilename else { return nil }
-        let url = directory.appendingPathComponent(artwork)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        return directory.appendingPathComponent(artwork, isDirectory: false)
     }
 
     public func markPlayed(trackId: String) {
