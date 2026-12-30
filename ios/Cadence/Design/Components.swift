@@ -422,6 +422,25 @@ struct Shelf<Item: Identifiable, Tile: View>: View {
     }
 }
 
+extension MixCard {
+    /// A playlist of new music only.
+    var isDiscovery: Bool { kind == "discovery" }
+}
+
+/// The playlists of new music. Nothing when there are none.
+struct NewMusicShelf: View {
+    let mixes: [MixCard]
+
+    var body: some View {
+        if !mixes.isEmpty {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
+                SectionTitle(title: "New music for you")
+                Shelf(items: mixes) { MixTile(mix: $0, width: 156) }
+            }
+        }
+    }
+}
+
 /// The grid used for albums and mixes: two columns on a phone, more when wide.
 let tileColumns = [GridItem(.adaptive(minimum: 150), spacing: Theme.Space.m, alignment: .top)]
 

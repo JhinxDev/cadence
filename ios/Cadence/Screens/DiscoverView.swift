@@ -10,7 +10,7 @@ struct DiscoverView: View {
     var body: some View {
         let discover = app.discover
         ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Space.xl) {
+            LazyVStack(alignment: .leading, spacing: Theme.Space.xl) {
                 if !app.isOnline {
                     ProblemLine(text: "You're offline. Showing what was saved.")
                 } else if let problem = discover.problem, discover.feed != nil {
@@ -42,7 +42,8 @@ struct DiscoverView: View {
     @ViewBuilder
     private func shelves(_ feed: HomeFeed) -> some View {
         let lead = feed.madeForYou.first { $0.id == "discover-mix" }
-        let others = feed.madeForYou.filter { $0.id != lead?.id }
+        let others = feed.madeForYou.filter { $0.id != lead?.id && !$0.isDiscovery }
+        NewMusicShelf(mixes: feed.madeForYou.filter(\.isDiscovery))
         if let lead {
             LeadMix(mix: lead)
         }
