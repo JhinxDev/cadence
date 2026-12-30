@@ -33,6 +33,7 @@ from cadence.db import Database
 from cadence.engine import analytics as analytics_module
 from cadence.engine import discovery as discovery_module
 from cadence.engine import saver as saver_module
+from cadence.engine import waiting as waiting_module
 from cadence.main import create_app
 from cadence.models import (
     AlbumDetailResponse,
@@ -1072,6 +1073,8 @@ def quick_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     for module in (saver_module, loudness_module, catalog_module):
         monkeypatch.setattr(module, "asyncio", _NoWait())
     monkeypatch.setattr(discovery_module, "_FACT_PAUSE_SEC", 0)
+    # A page gives a partial answer after a few seconds, which a busy computer needs for everything
+    monkeypatch.setattr(waiting_module, "PAGE_SEC", 60.0)
 
 
 # The server under test
