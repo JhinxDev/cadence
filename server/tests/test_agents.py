@@ -512,7 +512,7 @@ def test_commands_print_readable_text_or_json(server, capsys) -> None:
     code, text, _ = _run(capsys, "mixes")
     assert code == 0 and "My Supermix" in text and "[supermix]" in text
     code, out, _ = _run(capsys, "--json", "mixes")
-    assert code == 0 and json.loads(out)["mixes"][0]["id"] == "supermix"
+    assert code == 0 and json.loads(out)["mixes"][0]["id"] == "weekly-finds"
 
     code, text, _ = _run(capsys, "search", "Elio Varga")
     assert code == 0 and "Wolf Hour · Elio Varga" in text

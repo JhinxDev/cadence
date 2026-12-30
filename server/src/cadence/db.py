@@ -186,6 +186,13 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )
         """,
     ),
+    (
+        # Artists were once looked up by name alone, which could bring a namesake's facts and
+        # songs. Both are made again; nothing the listener did is touched
+        "UPDATE artist_facts SET fetched_at = 0",
+        "DELETE FROM mix_snapshots WHERE snapshot_key LIKE 'pool:%'"
+        " OR snapshot_key LIKE 'mix:%' OR snapshot_key LIKE 'shelves:%'",
+    ),
 )
 
 _RADIO_SESSION_KEEP_SEC = 14 * 86400

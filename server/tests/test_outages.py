@@ -147,6 +147,26 @@ async def test_a_page_can_hurry_up_a_background_lookup_it_waits_for(service, mon
     assert client._in_a_hurry == 0
 
 
+async def test_a_page_hurries_a_lookup_it_joins(service, monkeypatch) -> None:
+    monkeypatch.setattr(catalog_module, "asyncio", asyncio)
+    monkeypatch.setattr(catalog_module, "_DEEZER_WINDOW_SEC", 2.0)
+    asked: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.params["q"])
+        return httpx.Response(200, json={"data": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+        client = ExternalCatalogClient(service.db, http)
+        with without_hurry():
+            behind = [asyncio.create_task(client.find_artist(f"artist {n}")) for n in range(40)]
+        await asyncio.sleep(0.1)
+        assert "artist 39" not in asked
+        await asyncio.wait_for(client.find_artist("artist 39"), 1.5)  # The same lookup
+        assert asked.count("artist 39") == 1
+        await asyncio.wait_for(asyncio.gather(*behind), 3)
+
+
 async def test_a_server_that_hangs_is_left_alone_for_a_minute(service, monkeypatch) -> None:
     now = 1000.0
     monkeypatch.setattr(catalog_module.time, "monotonic", lambda: now)
@@ -268,9 +288,9 @@ async def test_home_does_not_wait_for_releases(service, catalog) -> None:
     gate = asyncio.Event()
     lookup = catalog.get_artist_releases
 
-    async def slow(name: str) -> Any:
+    async def slow(name: str, **kwargs: Any) -> Any:
         await gate.wait()
-        return await lookup(name)
+        return await lookup(name, **kwargs)
 
     catalog.get_artist_releases = slow
     home = await asyncio.wait_for(service.home(TESTER), 10)
@@ -315,10 +335,10 @@ async def test_songs_already_seen_do_not_come_back_the_next_day(service, catalog
     pool = service.engine._pool_for
     today = service.engine.listener_day(TESTER.username)
 
-    async def only_today(profile, mood, day):
+    async def only_today(profile, mood, day, **kwargs):
         if day > today:
             raise RuntimeError("The server was restarted")
-        return await pool(profile, mood, day)
+        return await pool(profile, mood, day, **kwargs)
 
     service.engine._pool_for = only_today
     await service.home(TESTER)

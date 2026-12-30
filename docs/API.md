@@ -76,6 +76,10 @@ The server then leaves that track out of mixes for a while. Players show a short
 
 `GET /mixes/{id}?mood=&mode=&style=&refresh=` returns the same tracks all day. `refresh=true` makes a new version and keeps that one. `generated_at` says when it was made.
 
+Home, mixes, radio and artist pages don't wait long for the catalog or your own song source. What isn't ready in a few seconds is left off for that visit, so a card may be missing or a mix shorter than usual, and it is there on a later one. A mix made that way isn't kept for the day.
+
+An artist mix holds the listener's songs by the artist, songs that go with them and songs by the artist that they don't have. An artist with fewer than 15 songs for one gets no card, and the next favourite takes the place. Which artist `artist-mix-0` stands for can change from day to day, so show the card's `title`.
+
 With `discovery_playlists`, `made_for_you` starts with cards of the kind `discovery`. They are playlists of new music, made from what the listener played, finished and liked lately, and they contain no song the listener owns. They open through `/mixes/{id}` like every other mix, always in the mode `discover`:
 
 | Id | What it is | Changes |
@@ -84,9 +88,11 @@ With `discovery_playlists`, `made_for_you` starts with cards of the kind `discov
 | `around-0` to `around-3` | New songs around a few songs the listener loves right now, one card for each kind of music they play | Every day |
 | `small-artists` | New songs by artists few people know yet | Every day |
 
-A card is left out when there is too little to fill it.
+A card is left out when there is too little to fill it. A song is in only one of these playlists on a day, and songs they showed in the last two weeks rest unless too few others are left.
 
-`POST /radio/start` and `POST /radio/next` are unchanged. A radio never repeats a track within one session and leaves out songs heard in the last day.
+`POST /radio/start` and `POST /radio/next` take and return what they did. A radio never repeats a track within one session and leaves out songs heard in the last day, unless little else is left.
+
+The listener's own songs in a radio belong to its seed: first those your song source names with it, then songs by the seed's artist and artists near them, then songs of its main genre. When too few fit, new songs take their place, so the share of library songs in a mode is a maximum. Songs that the last few radios played come later.
 
 ## Releases, albums and artists
 
@@ -98,7 +104,7 @@ A card is left out when there is too little to fill it.
 
 | `GET /artists/songs?name=` | `name`, `songs` (tracks), `total` and `complete`. Every song by the artist: the most popular first, then the rest, newest release first. Songs the listener owns are the library version, and nothing is listed twice |
 
-`complete` is `false` while the server is still reading a long discography. The songs so far can be shown and played at once, and the same request a few seconds later returns more.
+`complete` is `false` while the server is still reading a long discography. The songs so far can be shown and played at once, and the same request a few seconds later returns more. It is also `false` when your own song source failed. Such a list is kept for 10 minutes and then read again.
 
 A `Release` has `id`, `title`, `artist`, `kind` (`album`, `ep` or `single`), `release_date` (`YYYY-MM-DD`), `artwork_url`, `track_count` and `in_library`.
 
@@ -151,6 +157,8 @@ Send it when the track changes, on pause, and every 30 seconds while playing. Se
 
 One request takes at most 500 `track_ids`.
 
+Cadence orders playlists the most recently changed first, on Home and in the `cadence_playlists` tool (`cadence playlists`). The tool gives each one `id`, `name`, `song_count`, `duration_sec`, `changed_at` (seconds since 1970, or `null`) and `artwork_url` (or `null`). Apps that list them through `/rest/getPlaylists` can sort by `changed`.
+
 Both take library and discovery ids. A discovery track is saved to the library first, which can take a minute. The answer is `{"playlist_id", "added", "already_there", "failed": [track ids]}`. Renaming, reordering, removing and deleting use the normal Subsonic routes through `/rest`.
 
 ## Stats
@@ -159,7 +167,7 @@ Both take library and discovery ids. A discovery track is saved to the library f
 
 ## Similar songs from your own source
 
-Radio and the discovery playlists know which artists go together from the public catalog. A server owner can add a source that knows which *songs* go together: set `CADENCE_SIMILAR_SCRIPT` to a program. Cadence starts it for each question, writes one JSON object to its standard input and reads one from its standard output. It has 15 seconds. Any failure counts as "nothing found", and the catalog alone is used.
+Radio and the discovery playlists know which artists go together from the public catalog. A server owner can add a source that knows which *songs* go together: set `CADENCE_SIMILAR_SCRIPT` to a program. Cadence starts it for each question, writes one JSON object to its standard input and reads one from its standard output. It has 15 seconds. A failure is not taken for an answer: the catalog stands in, and the question is asked again later. After a few failures in a row the program gets a short rest.
 
 | Question | Answer |
 | --- | --- |
