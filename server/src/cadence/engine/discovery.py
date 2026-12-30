@@ -5,7 +5,7 @@ import logging
 import random
 import secrets
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -20,11 +20,18 @@ from cadence.clients.catalog import (
     without_hurry,
 )
 from cadence.clients.navidrome import NavidromeClient
+from cadence.clients.similar import SimilarSongs
 from cadence.db import Database
-from cadence.engine import home, mixes, releases, stats
+from cadence.engine import home, mixes, neighbours, releases, stats
 from cadence.engine.analytics import build_listening_pulse, explain, resolve_time_bucket
 from cadence.engine.cache import SingleFlight
-from cadence.engine.candidates import DiscoveryPool, build_discovery_pool
+from cadence.engine.candidates import (
+    DiscoveryPool,
+    build_discovery_pool,
+    gather_ok,
+    is_fresh,
+    unique,
+)
 from cadence.engine.library import LibrarySnapshot, load_library
 from cadence.engine.plays import build_plays, hours_from_utc
 from cadence.engine.radio import MODES, RadioBuilder, RadioPool, SessionSignals, read_signals
@@ -63,7 +70,35 @@ _FACT_PAUSE_SEC = 0.5
 _RADIO_POOL_TTL_SEC = 3600.0
 _RADIO_POOL_MAX = 32
 _OUTAGE_PAUSE_SEC = 600.0
+_LATE_PAUSE_SEC = 20.0  # The similar songs program was slow, and its answers are kept by now
+_POOL_PATIENCE_SEC = 6.0  # How long a page waits for that program
+_FINDS_PATIENCE_SEC = 4.0  # Home shows the playlists of new music next time instead
 _DAY_STARTS_AT = 4  # A late night still belongs to the day before
+_POOL_NEIGHBOURS = 130
+_GENRE_SEEDS = 8
+_GENRE_ENOUGH = 40
+_AROUND_ENOUGH = 60  # Fewer candidates than this and a kind of music is widened
+_FINDS_SIZE = 30
+_WEEKLY_SIZE = 50
+_BENCH = 80  # Candidates kept aside for "give me a new one"
+_SHOWN_REST_DAYS = 14
+_SMALL_LOOKUPS = 60
+
+
+def _keys(tracks: Iterable[TrackDTO]) -> set[str]:
+    return {normalize_key(t.artist, t.title) for t in tracks}
+
+
+def _dump(tracks: Iterable[TrackDTO]) -> list[dict[str, Any]]:
+    return [t.model_dump(mode="json", exclude_none=True) for t in tracks]
+
+
+def _load(rows: Iterable[dict[str, Any]]) -> list[TrackDTO]:
+    return [TrackDTO.model_validate(row) for row in rows]
+
+
+def _monday(day: date) -> str:
+    return (day - timedelta(days=day.weekday())).isoformat()
 
 
 class DiscoveryEngine:
@@ -73,11 +108,13 @@ class DiscoveryEngine:
         navidrome: NavidromeClient,
         catalog: ExternalCatalogClient,
         gain_for: Callable[[str], float | None] | None = None,
+        similar: SimilarSongs | None = None,
     ) -> None:
         self.db = db
         self.navidrome = navidrome
         self.catalog = catalog
         self.gain_for = gain_for
+        self.similar = similar
         self._shared = SingleFlight()
         self._background: set[asyncio.Task[Any]] = set()
         self._libraries: dict[str, LibrarySnapshot] = {}
@@ -89,10 +126,20 @@ class DiscoveryEngine:
         self._availability_version = 0
         self._hour_offset: dict[str, int] = {}
         self._radio_pools: dict[str, RadioPool] = {}
-        self._makeshift_pools: dict[tuple[str, str], tuple[float, DiscoveryPool]] = {}
+        self._makeshift: dict[tuple[str, str], tuple[float, Any]] = {}
         self._prepared: set[tuple[str, date]] = set()
         self._release_paces: dict[str, Pace] = {}
-        self._radio = RadioBuilder(catalog, navidrome, self.discovery_pool)
+        self._finds_paces: dict[tuple[str, date], Pace] = {}
+        self._finds_lock = asyncio.Lock()
+        self._shown_lock = asyncio.Lock()
+        self._radio = RadioBuilder(
+            catalog,
+            navidrome,
+            self.discovery_pool,
+            similar,
+            self._hold,
+            db.upsert_discovery_tracks,
+        )
 
     # Background work
 
@@ -108,9 +155,25 @@ class DiscoveryEngine:
             except Exception:
                 logger.exception("Background work failed: %s", name)
 
-        task = asyncio.create_task(_run())
+        self._hold(asyncio.create_task(_run()))
+
+    def _hold(self, task: asyncio.Task[Any]) -> None:
+        """Keep work that nobody waits for, so it isn't lost and closing the server stops it."""
         self._background.add(task)
         task.add_done_callback(self._background.discard)
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+
+    def _kept(self, key: tuple[str, str]) -> Any | None:
+        """Something made while the day's best wasn't to be had, still good for a moment."""
+        until, value = self._makeshift.get(key, (0.0, None))
+        return value if time.monotonic() < until else None
+
+    def _keep_for_now(
+        self, key: tuple[str, str], value: Any, seconds: float = _OUTAGE_PAUSE_SEC
+    ) -> None:
+        now = time.monotonic()
+        self._makeshift = {k: v for k, v in self._makeshift.items() if now < v[0]}
+        self._makeshift[key] = (now + seconds, value)
 
     async def aclose(self) -> None:
         for task in self._background:
@@ -238,7 +301,7 @@ class DiscoveryEngine:
 
         return await self._shared.run(("profile", key, version), _build)
 
-    async def _learn_artists(self, names: list[str]) -> None:
+    async def _learn_artists(self, names: list[str], profile: TasteProfile | None = None) -> None:
         """Fetch genres and pictures for artists we know nothing about, slowly."""
         facts = await self.facts()
         now = int(time.time())
@@ -250,8 +313,9 @@ class DiscoveryEngine:
         }
         learned = failed_in_a_row = 0
         for key, name in list(todo.items())[:_FACTS_PER_RUN]:
+            titles = profile.known_titles(name) if profile else []
             with count_lookups() as lookups:
-                known = await self.catalog.get_artist_facts(name)
+                known = await self.catalog.get_artist_facts(name, titles=titles)
             if lookups.failed:
                 failed_in_a_row += 1
                 if failed_in_a_row >= 3:
@@ -282,29 +346,48 @@ class DiscoveryEngine:
             *dict.fromkeys(lead_artist(t.artist) for t in profile.library.songs),
         ]
         self._in_background(
-            "artist genres", self._shared.run("facts", lambda: self._learn_artists(names))
+            "artist genres",
+            self._shared.run("facts", lambda: self._learn_artists(names, profile)),
         )
 
     # Discovery
 
-    async def discovery_pool(self, profile: TasteProfile, mood: str) -> DiscoveryPool:
+    async def discovery_pool(
+        self, profile: TasteProfile, mood: str, *, patience: float | None = _POOL_PATIENCE_SEC
+    ) -> DiscoveryPool:
         """Today's candidates. They are drawn once a day, so shelves stay put."""
         day = self.listener_day(profile.username)
-        pool = await self._pool_for(profile, mood, day)
+        pool = await self._pool_for(profile, mood, day, patience=patience)
         if mood == "All":
             tomorrow = day + timedelta(days=1)
             if (profile.username, tomorrow) not in self._prepared:
                 self._prepared = {p for p in self._prepared if p[1] >= day}
                 self._prepared.add((profile.username, tomorrow))
-                self._in_background("tomorrow's songs", self._pool_for(profile, mood, tomorrow))
+                self._in_background("tomorrow's songs", self._prepare(profile, tomorrow))
         return pool
 
-    async def _unseen_pool(self, username: str, mood: str, day: date) -> Any | None:
-        """Songs prepared for a day the listener stayed away, so nobody has seen them yet."""
+    async def _prepare(self, profile: TasteProfile, day: date) -> None:
+        """Look up tomorrow's songs today, so the first visit doesn't have to wait for them."""
+        username = profile.username
+        today = self.listener_day(username)
+        # Today's playlists first, so that tomorrow's don't repeat them
+        with without_hurry() as pace:
+            finds = self._start_finds(profile, today)
+        self._finds_paces.setdefault((username, today), pace)
+        await asyncio.shield(finds)
+        await self._pool_for(profile, "All", day)
+        await asyncio.shield(self._start_finds(profile, day))
+        subjects = self._mix_subjects(profile)
+        for artist in subjects["artists"]:
+            await self._artist_radio(profile, artist, day)
+        for genre in subjects["genres"]:
+            await self._genre_songs(profile, genre, day)
+
+    async def _unseen(self, username: str, prefix: str, day: date) -> Any | None:
+        """What was prepared for a day the listener stayed away, so nobody has seen it yet."""
         last_visit = await self.db.get_mix_snapshot_day(username, "subjects")
         if last_visit is None or day != self.listener_day(username):
             return None
-        prefix = f"pool:{mood}:"
         days = [
             key.removeprefix(prefix)
             for key in await self.db.get_mix_snapshot_keys(username)
@@ -313,7 +396,14 @@ class DiscoveryEngine:
         unseen = [d for d in days if last_visit < d < day.isoformat()]
         return await self.db.get_mix_snapshot(username, prefix + max(unseen)) if unseen else None
 
-    async def _pool_for(self, profile: TasteProfile, mood: str, day: date) -> DiscoveryPool:
+    @staticmethod
+    def _seed_rng(username: str, day: date, mood: str) -> random.Random:
+        """The pool and the day's playlists start from the same songs, so ask about them once."""
+        return random.Random(f"{username}:{day.isoformat()}:seeds:{mood}")
+
+    async def _pool_for(
+        self, profile: TasteProfile, mood: str, day: date, *, patience: float | None = None
+    ) -> DiscoveryPool:
         source_mood = "All" if mood == "Discover" else mood
         key = f"pool:{source_mood}:{day.isoformat()}"
         username = profile.username
@@ -321,29 +411,428 @@ class DiscoveryEngine:
         async def _build() -> DiscoveryPool:
             stored = await self.db.get_mix_snapshot(username, key)
             if stored is None:
-                stored = await self._unseen_pool(username, source_mood, day)
+                stored = await self._unseen(username, f"pool:{source_mood}:", day)
                 if stored is not None:
                     await self.db.set_mix_snapshot(username, key, day.isoformat(), stored)
             if stored is not None:
-                self._makeshift_pools.pop((username, key), None)
+                self._makeshift.pop((username, key), None)
                 return DiscoveryPool.from_payload(stored)
-            made_at, makeshift = self._makeshift_pools.get((username, key), (0.0, None))
-            if makeshift is not None and time.monotonic() - made_at < _OUTAGE_PAUSE_SEC:
+            if (makeshift := self._kept((username, key))) is not None:
                 return makeshift
+            seeds = neighbours.seed_songs(
+                profile,
+                source_mood,
+                neighbours.POOL_SEEDS,
+                self._seed_rng(username, day, source_mood),
+            )
+            late: list[asyncio.Task] = []
+
+            async def near() -> list[TrackDTO]:
+                if self.similar is None or not self.similar.is_enabled:
+                    return []
+                tracks, unanswered = await neighbours.song_neighbours(
+                    self.similar, profile, seeds, limit=_POOL_NEIGHBOURS, patience=patience
+                )
+                late.extend(unanswered)
+                return tracks
+
             rng = random.Random(f"{username}:{key}")
             with count_lookups() as lookups:
-                pool = await build_discovery_pool(self.catalog, profile, mood=source_mood, rng=rng)
-            pool.reliable = lookups.reliable
+                pool = await build_discovery_pool(
+                    self.catalog, profile, mood=source_mood, rng=rng, neighbours=near()
+                )
+            for task in late:
+                self._hold(task)
+            pool.reliable = lookups.reliable and not late
             await self.db.upsert_discovery_tracks(pool.tracks)
             if not pool.reliable:
                 # Good enough for now, but the day deserves a full choice
-                self._makeshift_pools[username, key] = (time.monotonic(), pool)
+                pause = _LATE_PAUSE_SEC if late else _OUTAGE_PAUSE_SEC
+                self._keep_for_now((username, key), pool, pause)
             elif pool.tracks:
                 await self.db.set_mix_snapshot(username, key, day.isoformat(), pool.to_payload())
             self._learn_in_background(profile, [a.name for a in pool.artists])
             return pool
 
         return await self._shared.run((username, key), _build)
+
+    # What a mix needs beyond the pool, looked up once a day
+
+    async def _daily_songs(
+        self,
+        username: str,
+        name: str,
+        day: date,
+        find: Callable[[], Awaitable[list[TrackDTO]]],
+    ) -> tuple[list[TrackDTO], bool]:
+        """A list of songs for one day, and whether it is all it should be."""
+        today = day.isoformat()
+        key = f"{name}:{today}"
+
+        async def _build() -> tuple[list[TrackDTO], bool]:
+            stored = await self.db.get_mix_snapshot(username, key, today)
+            if stored is not None:
+                return _load(stored), True
+            if (makeshift := self._kept((username, key))) is not None:
+                return makeshift, False
+            with count_lookups() as lookups:
+                songs = await find()
+            await self.db.upsert_discovery_tracks(songs)
+            if lookups.reliable:
+                await self.db.set_mix_snapshot(username, key, today, _dump(songs))
+            else:
+                self._keep_for_now((username, key), songs)
+            return songs, lookups.reliable
+
+        return await self._shared.run((username, key), _build)
+
+    async def _artist_radio(
+        self, profile: TasteProfile, artist: str, day: date
+    ) -> tuple[list[TrackDTO], bool]:
+        return await self._daily_songs(
+            profile.username,
+            f"radio-of:{artist_key(artist)}",
+            day,
+            lambda: self.catalog.get_artist_radio(
+                artist, limit=40, titles=profile.known_titles(artist)
+            ),
+        )
+
+    async def _genre_songs(
+        self, profile: TasteProfile, genre: str, day: date
+    ) -> tuple[list[TrackDTO], bool]:
+        """New songs that go with the listener's songs of one genre."""
+
+        async def _find() -> list[TrackDTO]:
+            seeds = neighbours.seed_songs(
+                profile,
+                "All",
+                _GENRE_SEEDS,
+                random.Random(f"{profile.username}:{day.isoformat()}:genre:{genre}"),
+                only=lambda t: profile.genres_of(t)[:1] == [genre],
+            )
+            strands, _ = await neighbours.asked_strands(self.similar, profile, seeds)
+            songs = neighbours.tally(profile, strands)
+            if len(songs) < _GENRE_ENOUGH:
+                artists = list(dict.fromkeys(s.artist for s in seeds))[:3]
+                radios = await gather_ok(
+                    self.catalog.get_artist_radio(a, limit=40, titles=profile.known_titles(a))
+                    for a in artists
+                )
+                around = neighbours.interleave(
+                    [t.model_copy(update={"reason": f"Goes with {artist}"}) for t in radio]
+                    for artist, radio in zip(artists, radios, strict=True)
+                )
+                songs = unique([*songs, *around])
+            fitting = [
+                t
+                for t in songs
+                if is_fresh(t, profile) and profile.genres_of(t)[:1] in ([], [genre])
+            ]
+            found = await neighbours.playable(self.similar, neighbours.capped(fitting, limit=60))
+            self._learn_in_background(profile, [lead_artist(t.artist) for t in found])
+            return found
+
+        return await self._daily_songs(profile.username, f"genre:{genre}", day, _find)
+
+    async def _openers(self, profile: TasteProfile, mood: str) -> dict[str, list[str]]:
+        """Which songs may open which of today's mixes, see ``mixes.deal_openers``."""
+        username = profile.username
+        day = self.listener_day(username).isoformat()
+        subjects = await self._subjects(profile)
+        key = f"openers:{mood}"
+
+        async def _deal() -> dict[str, list[str]]:
+            stored = await self.db.get_mix_snapshot(username, key, day)
+            if stored is not None and stored["subjects"] == subjects:
+                return stored["hands"]
+            hands = await asyncio.to_thread(
+                mixes.deal_openers, profile, mood, subjects, f"{username}:{day}"
+            )
+            payload = {"subjects": subjects, "hands": hands}
+            await self.db.set_mix_snapshot(username, key, day, payload)
+            return hands
+
+        return await self._shared.run((username, key, day), _deal)
+
+    # Playlists of new music: made together once a day, so that no song is in two of them
+
+    def _start_finds(self, profile: TasteProfile, day: date) -> asyncio.Task[Any]:
+        key = (profile.username, "finds", day)
+        return self._shared.start(key, lambda: self._build_finds(profile, day))
+
+    async def _stored_finds(self, username: str, day: date) -> dict[str, Any]:
+        daily = await self.db.get_mix_snapshot(username, f"finds:{day.isoformat()}", str(day))
+        weekly = await self.db.get_mix_snapshot(username, f"weekly:{_monday(day)}", _monday(day))
+        found = dict(daily or {})
+        if weekly is not None:
+            found[mixes.WEEKLY_FINDS] = weekly
+        return found
+
+    async def _build_finds(self, profile: TasteProfile, day: date) -> dict[str, Any]:
+        username = profile.username
+        key = f"finds:{day.isoformat()}"
+        stored = await self._stored_finds(username, day)
+        if not any(mix_id != mixes.WEEKLY_FINDS for mix_id in stored):
+            unseen = await self._unseen(username, "finds:", day)
+            if unseen is not None:
+                await self.db.set_mix_snapshot(username, key, day.isoformat(), unseen)
+                stored |= unseen
+        has_weekly = mixes.WEEKLY_FINDS in stored
+        has_daily = any(mix_id != mixes.WEEKLY_FINDS for mix_id in stored)
+        if has_weekly and has_daily:
+            return stored
+        if (makeshift := self._kept((username, key))) is not None:
+            return makeshift
+        with count_lookups() as lookups:
+            lists = await self._new_finds(profile, day, stored, has_daily=has_daily)
+        self._learn_little_known(profile, lists)
+        if not lookups.reliable:
+            self._keep_for_now((username, key), lists)
+            return lists
+        daily = {k: v for k, v in lists.items() if k != mixes.WEEKLY_FINDS}
+        if not has_weekly and lists[mixes.WEEKLY_FINDS]["tracks"]:
+            monday = _monday(day)
+            await self.db.set_mix_snapshot(
+                username, f"weekly:{monday}", monday, lists[mixes.WEEKLY_FINDS]
+            )
+        if not has_daily and any(entry["tracks"] for entry in daily.values()):
+            await self.db.set_mix_snapshot(username, key, day.isoformat(), daily)
+        return lists
+
+    async def _new_finds(
+        self,
+        profile: TasteProfile,
+        day: date,
+        stored: dict[str, Any],
+        *,
+        has_daily: bool,
+    ) -> dict[str, Any]:
+        """Fill in whatever of the week's and the day's playlists isn't there yet."""
+        username = profile.username
+        seeds = neighbours.seed_songs(
+            profile, "All", neighbours.DAY_SEEDS, self._seed_rng(username, day, "All")
+        )
+        strands, _ = await neighbours.asked_strands(self.similar, profile, seeds)
+        await neighbours.catalog_strands(self.catalog, profile, strands)
+        pool = await self._pool_for(profile, "All", day)
+        corners = neighbours.interleave([s.songs for s in strands])
+        everything = unique([*corners, *pool.new, *pool.known])
+        resting = await self._resting(username, day)
+        lists = dict(stored)
+        taken = {key for entry in lists.values() for key in _keys(_load(entry["tracks"]))}
+
+        async def _fill(
+            mix_id: str, candidates: list[TrackDTO], size: int, artists: list[str]
+        ) -> None:
+            rng = random.Random(f"{username}:{day.isoformat()}:{mix_id}")
+            entry = await self._playlist(candidates, size, rng, taken=taken, resting=resting)
+            lists[mix_id] = {**entry, "artists": artists}
+            taken.update(_keys(_load(entry["tracks"])))
+
+        if mixes.WEEKLY_FINDS not in lists:
+            await _fill(mixes.WEEKLY_FINDS, everything, _WEEKLY_SIZE, [])
+        if has_daily:
+            return lists
+        facts = await self.facts()
+        small = [t for t in everything if neighbours.little_known(facts, t)]
+        if len(small) >= neighbours.MIN_FINDS:
+            await _fill(mixes.SMALL_ARTISTS, small, _FINDS_SIZE, [])
+        named: set[str] = set()
+        for mix_id, group in zip(mixes.AROUND, neighbours.kinds(strands), strict=False):
+            songs = neighbours.tally(profile, group)
+            if len(songs) < _AROUND_ENOUGH:
+                rng = random.Random(f"{username}:{day.isoformat()}:{mix_id}:wider")
+                more = await neighbours.widen(self.catalog, profile, group, rng)
+                songs = unique([*songs, *more])
+            artists = neighbours.leading_artists(group)
+            artists.sort(key=lambda a: artist_key(a) in named)  # Never "If you like X" twice
+            named.add(artist_key(artists[0]))
+            await _fill(mix_id, songs, _FINDS_SIZE, artists)
+        return lists
+
+    async def _playlist(
+        self,
+        candidates: list[TrackDTO],
+        size: int,
+        rng: random.Random,
+        *,
+        taken: set[str],
+        resting: dict[str, str],
+    ) -> dict[str, Any]:
+        """Draw one playlist and keep the next best aside for a new version."""
+        wanted = size
+        if self.similar is not None and not self.similar.plays_anything:
+            wanted += size // 3  # Some of the program's songs aren't in the catalog
+        picked = neighbours.choose(candidates, wanted, rng, taken=taken, resting=resting)
+        tracks = (await neighbours.playable(self.similar, picked))[:size]
+        await self.db.upsert_discovery_tracks(tracks)
+        used = taken | _keys(picked)
+        bench = [t for t in candidates if normalize_key(t.artist, t.title) not in used]
+        return {"tracks": _dump(tracks), "bench": _dump(bench[:_BENCH])}
+
+    async def _resting(self, username: str, day: date) -> dict[str, str]:
+        """Songs these playlists showed lately, with the day they were last shown."""
+        log = await self.db.get_mix_snapshot(username, "finds-shown") or {}
+        since = (day - timedelta(days=_SHOWN_REST_DAYS)).isoformat()
+        resting = {key: when for when in sorted(log) if when >= since for key in log[when]}
+        today = self.listener_day(username)
+        if day > today:  # Today's may not have been opened yet
+            for entry in (await self._stored_finds(username, today)).values():
+                for key in _keys(_load(entry["tracks"])):
+                    resting.setdefault(key, today.isoformat())
+        return resting
+
+    async def _note_shown(self, username: str, day: date, tracks: list[TrackDTO]) -> None:
+        async with self._shown_lock:
+            log = await self.db.get_mix_snapshot(username, "finds-shown") or {}
+            today = day.isoformat()
+            new = _keys(tracks) - set(log.get(today, []))
+            if not new:
+                return
+            since = (day - timedelta(days=_SHOWN_REST_DAYS)).isoformat()
+            log = {when: keys for when, keys in log.items() if when >= since}
+            log[today] = sorted(new | set(log.get(today, [])))
+            await self.db.set_mix_snapshot(username, "finds-shown", today, log)
+        await self._remember_shown(username, tracks)
+
+    def _learn_little_known(self, profile: TasteProfile, lists: dict[str, Any]) -> None:
+        """Ask how many fans a few of the candidates' artists have, for the Small Artists list."""
+        known = self._facts or {}
+        names = list(
+            dict.fromkeys(
+                lead_artist(row["artist"]) for entry in lists.values() for row in entry["bench"]
+            )
+        )
+        unknown = [n for n in names if artist_key(n) not in known][:_SMALL_LOOKUPS]
+        if unknown:
+            self._in_background(
+                "small artists",
+                self._shared.run("small facts", lambda: self._learn_artists(unknown, profile)),
+            )
+
+    async def _keep_list(self, username: str, day: date, mix_id: str, entry: dict) -> None:
+        """Put one new version in the place of the old, wherever that one was kept."""
+        if mix_id == mixes.WEEKLY_FINDS:
+            key, when = f"weekly:{_monday(day)}", _monday(day)
+            stored = await self.db.get_mix_snapshot(username, key, when)
+        else:
+            key, when = f"finds:{day.isoformat()}", day.isoformat()
+            stored = await self.db.get_mix_snapshot(username, key, when)
+        if stored is None:
+            makeshift = self._kept((username, f"finds:{day.isoformat()}"))
+            if makeshift is not None:
+                makeshift[mix_id] = entry
+            return
+        payload = entry if mix_id == mixes.WEEKLY_FINDS else {**stored, mix_id: entry}
+        await self.db.set_mix_snapshot(username, key, when, payload)
+
+    async def _small_artists(
+        self, profile: TasteProfile, day: date, lists: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Made later from the candidates left over, once enough is known about their artists."""
+        facts = await self.facts()
+        candidates = [
+            t
+            for entry in lists.values()
+            for t in _load(entry["bench"])
+            if neighbours.little_known(facts, t)
+        ]
+        if len(candidates) < neighbours.MIN_FINDS:
+            return None
+        taken = {
+            key
+            for mix_id, entry in lists.items()
+            if mix_id != mixes.SMALL_ARTISTS
+            for key in _keys(_load(entry["tracks"]))
+        }
+        rng = random.Random(f"{profile.username}:{day.isoformat()}:{mixes.SMALL_ARTISTS}")
+        resting = await self._resting(profile.username, day)
+        entry = await self._playlist(candidates, _FINDS_SIZE, rng, taken=taken, resting=resting)
+        if len(entry["tracks"]) < neighbours.MIN_FINDS:
+            return None
+        await self._keep_list(profile.username, day, mixes.SMALL_ARTISTS, entry)
+        return entry
+
+    async def _redraw(
+        self,
+        profile: TasteProfile,
+        day: date,
+        mix_id: str,
+        lists: dict[str, Any],
+        seed: int | None,
+    ) -> dict[str, Any]:
+        """A new version of one playlist. With a ``seed`` it is a look that replaces nothing."""
+        entry = lists[mix_id]
+        rng = random.Random(secrets.randbits(32) if seed is None else seed)
+        size = _WEEKLY_SIZE if mix_id == mixes.WEEKLY_FINDS else _FINDS_SIZE
+        current, bench = _load(entry["tracks"]), _load(entry["bench"])
+        others = {
+            key
+            for other, listed in lists.items()
+            if other != mix_id
+            for key in _keys(_load(listed["tracks"]))
+        }
+        resting = await self._resting(profile.username, day)
+        if seed is None:
+            taken, candidates = others | _keys(current), bench
+        else:
+            taken, candidates = others, [*current, *bench]
+        fresh = await self._playlist(candidates, size, rng, taken=taken, resting=resting)
+        if len(fresh["tracks"]) < min(neighbours.MIN_FINDS, len(current)):
+            both = [*bench, *current]
+            fresh = await self._playlist(both, size, rng, taken=others, resting=resting)
+        fresh["artists"] = entry.get("artists", [])
+        if seed is None:
+            used = _keys(_load(fresh["tracks"]))
+            spare = unique([*_load(fresh["bench"]), *current])
+            left = [t for t in spare if normalize_key(t.artist, t.title) not in used]
+            fresh["bench"] = _dump(left[:_BENCH])
+            await self._keep_list(profile.username, day, mix_id, fresh)
+        return fresh
+
+    async def _finds_mix(
+        self,
+        profile: TasteProfile,
+        mix_id: str,
+        *,
+        refresh: bool = False,
+        seed: int | None = None,
+        patience: float | None = None,
+    ) -> MixDetailResponse | None:
+        """One of the day's playlists, or None when it wasn't made within ``patience``."""
+        username = profile.username
+        day = self.listener_day(username)
+        if pace := self._finds_paces.get((username, day)):
+            pace.can_wait = False  # A page waits for it now
+        task = self._start_finds(profile, day)
+        if patience is not None:
+            done, _ = await asyncio.wait({task}, timeout=patience)
+            if not done:
+                return None
+        made = await asyncio.shield(task)
+
+        def _usable(entry: dict[str, Any]) -> list[TrackDTO]:
+            return [
+                profile.present(t)
+                for t in profile.playable(_load(entry.get("tracks", [])))
+                if normalize_key(t.artist, t.title) not in profile.library.by_key
+            ]
+
+        async with self._finds_lock:
+            lists = made | await self._stored_finds(username, day)
+            entry = lists.get(mix_id)
+            if mix_id == mixes.SMALL_ARTISTS and (
+                entry is None or len(_usable(entry)) < neighbours.MIN_FINDS
+            ):
+                entry = await self._small_artists(profile, day, lists) or entry
+            if entry is not None and (refresh or seed is not None):
+                entry = await self._redraw(profile, day, mix_id, lists | {mix_id: entry}, seed)
+        tracks = _usable(entry or {})
+        if seed is None:
+            await self._note_shown(username, day, tracks)
+        artists = (entry or {}).get("artists", [])
+        return mixes.finds_mix(profile, mix_id, artists, tracks, int(time.time()))
 
     # Mixes
 
@@ -385,7 +874,12 @@ class DiscoveryEngine:
         wait_for_releases: bool,
     ) -> tuple[mixes.MixSources, bool]:
         """What a mix is made from, and whether that is everything it should be made from."""
-        sources = mixes.MixSources(pool=await self.discovery_pool(profile, mood))
+        today = self.listener_day(profile.username)
+        sources = mixes.MixSources(
+            pool=await self.discovery_pool(profile, mood),
+            openers=await self._openers(profile, mood),
+            salt=f"{profile.username}:{today.isoformat()}",
+        )
         complete = sources.pool.reliable
         kind, _, number = mix_id.rpartition("-")
         if kind in ("artist-mix", "genre-mix") and number.isdigit():
@@ -394,13 +888,12 @@ class DiscoveryEngine:
             subject = names[int(number)] if int(number) < len(names) else None
             if subject and kind == "artist-mix":
                 sources.artist = subject
-                with count_lookups() as lookups:
-                    songs = await self.catalog.get_artist_radio(subject, limit=40)
-                complete = complete and lookups.reliable
-                sources.artist_radio = songs
-                await self.db.upsert_discovery_tracks(songs)
+                sources.artist_radio, found = await self._artist_radio(profile, subject, today)
+                complete = complete and found
             elif subject:
                 sources.genre = subject
+                sources.genre_songs, found = await self._genre_songs(profile, subject, today)
+                complete = complete and found
         elif mix_id == "new-releases":
             username = profile.username
             day = self.listener_day(username).isoformat()
@@ -431,6 +924,11 @@ class DiscoveryEngine:
         local_hour: int | None = None,
     ) -> MixDetailResponse:
         profile = await self.profile(username, password, local_hour=local_hour)
+        if mix_id in mixes.DISCOVERY_MIXES:
+            # Always new music only, whatever mode, mood or style was asked for
+            found = await self._finds_mix(profile, mix_id, refresh=refresh, seed=seed)
+            assert found is not None  # Only a limited wait gives up
+            return found
         return await self._mix(
             profile,
             mix_id,
@@ -525,7 +1023,9 @@ class DiscoveryEngine:
         cards, (tiles, picks), found = await asyncio.gather(
             asyncio.gather(
                 *(
-                    self._mix(
+                    self._finds_mix(profile, m, patience=_FINDS_PATIENCE_SEC)
+                    if m in mixes.DISCOVERY_MIXES
+                    else self._mix(
                         profile,
                         m,
                         mood,
@@ -551,7 +1051,10 @@ class DiscoveryEngine:
             speed_dial=tiles,
             quick_picks=picks,
             made_for_you=[
-                d.mix for d in cards if isinstance(d, MixDetailResponse) and len(d.tracks) >= 3
+                d.mix
+                for d in cards
+                if isinstance(d, MixDetailResponse)
+                and len(d.tracks) >= (neighbours.MIN_FINDS if d.mix.kind == "discovery" else 3)
             ],
             listen_again=home.visible_albums(profile, profile.library.recent_albums)[:12],
             recommended_artists=home.recommended_artists(profile, pool),
@@ -776,6 +1279,7 @@ class DiscoveryEngine:
 
         signals = read_signals(profile, session["created_at"])
         after = [p.track.artist for p in profile.analytics.plays[-3:]]
+        await self._radio.follow(pool, profile, signals.finished_songs, random.Random())
         if replace:
             # The listener changed the mode. What they heard stays out, the unheard rest may return
             return await self._serve_all_modes(

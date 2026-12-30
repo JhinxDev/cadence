@@ -7,7 +7,13 @@ from typing import Any
 from cadence.clients.catalog import artist_key, lead_artist, normalize_key
 from cadence.engine.analytics import explain, plural
 from cadence.engine.candidates import DiscoveryPool
-from cadence.engine.mixes import discoveries, favourites, forgotten, replayed
+from cadence.engine.mixes import (
+    FAMILIAR_SHARE,
+    discoveries,
+    favourites,
+    forgotten,
+    replayed,
+)
 from cadence.engine.sequence import blend
 from cadence.engine.taste import MOOD_GENRES, TasteProfile, is_vibe
 from cadence.models import (
@@ -28,7 +34,7 @@ def quick_picks(
 ) -> list[TrackDTO]:
     fresh = discoveries(profile, pool, rng)
     known = favourites(profile, profile.mood_songs(mood), rng)
-    share = 0.0 if mood == "Discover" else 0.5
+    share = 0.0 if mood == "Discover" else FAMILIAR_SHARE["balanced"]
     return blend(known, fresh, first_share=share, limit=PICKS_SIZE + 8, max_per_artist=2)
 
 

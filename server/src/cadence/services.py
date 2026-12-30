@@ -86,6 +86,7 @@ FEATURES = (
     "playlists",
     "stats",
     "daily_mixes",
+    "discovery_playlists",
 )
 _FAILURES_THAT_MEAN_AN_OUTAGE = 4
 _LONGEST_OFFLINE_SEC = 60 * 86400
@@ -183,7 +184,7 @@ class CadenceService:
             plays_anything=provider.supports_full_save,
         )
         self.engine = engine or DiscoveryEngine(
-            db, navidrome, catalog, loudness.gain_for if loudness else None
+            db, navidrome, catalog, loudness.gain_for if loudness else None, self.similar
         )
         self.artwork_cache = ArtworkCache(
             settings.artwork_cache_dir, settings.cadence_artwork_cache_mb

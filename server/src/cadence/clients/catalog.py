@@ -7,7 +7,7 @@ import re
 import time
 import unicodedata
 from collections import defaultdict, deque
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -405,27 +405,64 @@ class ExternalCatalogClient:
                 tracks.append(dto)
         return tracks
 
-    async def find_artist(self, name: str) -> dict[str, Any] | None:
+    async def find_artist(self, name: str, titles: Iterable[str] = ()) -> dict[str, Any] | None:
+        """The artist of exactly this name, never a different one.
+
+        Several artists can share a name. ``titles``, songs the listener has by theirs, tell which.
+        """
+        target = artist_key(name)
+        if not target:
+            return None
         data = await self._get_json(
             f"{self.DEEZER_BASE}/search/artist",
-            {"q": name, "limit": 5},
+            {"q": name, "limit": 25},
             ttl_seconds=14 * _DAY,
         )
-        if not data or not data.get("data"):
-            return None
-        target = artist_key(name)
-        same_name = [r for r in data["data"] if artist_key(r.get("name") or "") == target]
-        if same_name:
-            # Several artists can share a name; the listener almost always means the known one.
-            return max(same_name, key=lambda r: int(r.get("nb_fan") or 0))
-        return data["data"][0]
+        same_name = [
+            row
+            for row in (data or {}).get("data") or []
+            if row.get("id") and artist_key(row.get("name") or "") == target
+        ]
+        known = list(titles)[:3]
+        if known and len(same_name) != 1:
+            artist_id = await self._artist_of_a_song(target, name, known)
+            if artist_id is None:
+                return None
+            listed = next((row for row in same_name if row["id"] == artist_id), None)
+            return listed or await self._artist_by_id(artist_id, name)
+        # Without a song to go by, the listener almost always means the well-known one
+        return max(same_name, key=lambda r: int(r.get("nb_fan") or 0), default=None)
 
-    async def find_exact_artist(self, name: str) -> dict[str, Any] | None:
-        """Like ``find_artist`` but never returns a different artist."""
-        row = await self.find_artist(name)
-        if row and artist_key(row.get("name") or "") == artist_key(name):
-            return row
+    async def _artist_of_a_song(self, target: str, name: str, titles: list[str]) -> int | None:
+        """Who made a song the listener has, for artists the name alone doesn't pin down."""
+        for title in titles:
+            wanted = normalize_key("", title)
+            if not wanted:
+                continue
+            data = await self._get_json(
+                f"{self.DEEZER_BASE}/search",
+                {"q": f"{name} {title}", "limit": 25},
+                ttl_seconds=14 * _DAY,
+            )
+            for row in (data or {}).get("data") or []:
+                artist = row.get("artist") or {}
+                if (
+                    artist.get("id")
+                    and artist_key(artist.get("name") or "") == target
+                    and normalize_key("", row.get("title") or "") == wanted
+                ):
+                    return artist["id"]
         return None
+
+    async def _artist_by_id(self, artist_id: int, name: str) -> dict[str, Any]:
+        row = await self._get_json(f"{self.DEEZER_BASE}/artist/{artist_id}", ttl_seconds=14 * _DAY)
+        return row if row and row.get("id") else {"id": artist_id, "name": name}
+
+    async def find_exact_artist(
+        self, name: str, *, titles: Iterable[str] = ()
+    ) -> dict[str, Any] | None:
+        """The same as ``find_artist``, which never returns a different artist either."""
+        return await self.find_artist(name, titles)
 
     async def search_artists(self, query: str, limit: int = 4) -> list[ArtistCardDTO]:
         data = await self._get_json(
@@ -452,8 +489,10 @@ class ExternalCatalogClient:
             )
         return cards
 
-    async def get_related_artists(self, artist_name: str, limit: int = 8) -> list[ArtistCardDTO]:
-        artist = await self.find_artist(artist_name)
+    async def get_related_artists(
+        self, artist_name: str, limit: int = 8, *, titles: Iterable[str] = ()
+    ) -> list[ArtistCardDTO]:
+        artist = await self.find_artist(artist_name, titles)
         if not artist:
             return []
         data = await self._get_json(
@@ -482,12 +521,17 @@ class ExternalCatalogClient:
         return cards
 
     async def get_artist_top_tracks(
-        self, artist_id_or_name: str, limit: int = 10, reason: str | None = None
+        self,
+        artist_id_or_name: str,
+        limit: int = 10,
+        reason: str | None = None,
+        *,
+        titles: Iterable[str] = (),
     ) -> list[TrackDTO]:
         # Only the prefix marks an id. "311" and "1975" are bands
         artist_id = artist_id_or_name.removeprefix("ext:deezer-artist:")
         if artist_id == artist_id_or_name:
-            found = await self.find_artist(artist_id_or_name)
+            found = await self.find_artist(artist_id_or_name, titles)
             if not found:
                 return []
             artist_id = str(found["id"])
@@ -507,10 +551,15 @@ class ExternalCatalogClient:
         return out
 
     async def get_artist_radio(
-        self, artist_name: str, limit: int = 25, reason: str | None = None
+        self,
+        artist_name: str,
+        limit: int = 25,
+        reason: str | None = None,
+        *,
+        titles: Iterable[str] = (),
     ) -> list[TrackDTO]:
         """Tracks by this artist and the artists around it, as the catalog would play them."""
-        artist = await self.find_artist(artist_name)
+        artist = await self.find_artist(artist_name, titles)
         if not artist:
             return []
         data = await self._get_json(
@@ -542,9 +591,11 @@ class ExternalCatalogClient:
         )
         return list((data or {}).get("data") or [])
 
-    async def get_artist_releases(self, artist_name: str) -> list[ReleaseDTO]:
+    async def get_artist_releases(
+        self, artist_name: str, *, titles: Iterable[str] = ()
+    ) -> list[ReleaseDTO]:
         """Full discography, newest first."""
-        artist = await self.find_exact_artist(artist_name)
+        artist = await self.find_exact_artist(artist_name, titles=titles)
         if not artist:
             return []
         rows = await self._artist_albums(artist["id"])
@@ -615,9 +666,11 @@ class ExternalCatalogClient:
             tracks=tracks,
         )
 
-    async def get_artist_facts(self, artist_name: str) -> dict[str, Any] | None:
+    async def get_artist_facts(
+        self, artist_name: str, *, titles: Iterable[str] = ()
+    ) -> dict[str, Any] | None:
         """Genres (most common first), picture and reach, taken from the artist's own albums."""
-        artist = await self.find_exact_artist(artist_name)
+        artist = await self.find_exact_artist(artist_name, titles=titles)
         if not artist:
             return None
         counts: dict[str, int] = {}

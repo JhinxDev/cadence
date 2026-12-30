@@ -68,6 +68,7 @@ class TasteProfile:
     unplayable_ids: set[str] = field(default_factory=set)
     impressions: dict[str, int] = field(default_factory=dict)
     gain_for: Callable[[str], float | None] = lambda _track_id: None
+    _titles: dict[str, list[str]] | None = field(default=None, repr=False)
 
     def genres_of(self, track: TrackDTO) -> list[str]:
         if track.genre:
@@ -95,6 +96,12 @@ class TasteProfile:
             return True
         stat = self.analytics.artist_affinity(credit)
         return stat is not None and stat.plays_total > 0
+
+    def known_titles(self, artist: str, limit: int = 5) -> list[str]:
+        """Songs the listener has by an artist. They tell apart artists who share a name."""
+        if self._titles is None:
+            self._titles = _titles_by_artist(self.library, self.analytics)
+        return self._titles.get(artist_key(artist), [])[:limit]
 
     def present(self, track: TrackDTO) -> TrackDTO:
         """The same song with everything we know right now: owned copy, like, genre, level."""
@@ -168,6 +175,33 @@ class TasteProfile:
             if weights:
                 return weights
         return {row.name: row.score for row in liked.values()}
+
+
+def _titles_by_artist(
+    library: LibrarySnapshot, analytics: UserAnalytics
+) -> dict[str, list[str]]:
+    """Owned songs first, then catalog songs they liked or played. Skipped ones prove nothing:
+    they may be what a mix-up of two artists put in front of them."""
+    owned = sorted(library.songs, key=lambda t: t.play_count or 0, reverse=True)
+    enjoyed = sorted(
+        (
+            s
+            for s in analytics.track_stats.values()
+            if s.key not in library.by_key
+            and (s.key in analytics.liked_keys or s.plays_total > s.skips)
+        ),
+        key=lambda s: (s.key in analytics.liked_keys, s.plays_total, s.completes, s.last_played_at),
+        reverse=True,
+    )
+    tracks = [*owned, *(s.track for s in enjoyed)]
+    found: dict[str, dict[str, None]] = {}
+    # A song an artist leads is found under their name in the catalog, a guest spot often isn't
+    for track in tracks:
+        found.setdefault(artist_key(lead_artist(track.artist)), {})[track.title] = None
+    for track in tracks:
+        for key in artist_keys(track.artist):
+            found.setdefault(key, {})[track.title] = None
+    return {key: list(titles) for key, titles in found.items()}
 
 
 def build_taste_profile(

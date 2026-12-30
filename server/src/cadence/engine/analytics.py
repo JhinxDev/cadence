@@ -85,6 +85,8 @@ class UserAnalytics:
     recent_tracks: list[TrackDTO] = field(default_factory=list)
     skipped_keys_recent: set[str] = field(default_factory=set)
     liked_keys: set[str] = field(default_factory=set)
+    liked_at: dict[str, int] = field(default_factory=dict)
+    saved_at: dict[str, int] = field(default_factory=dict)
     worth_saving: list[TrackDTO] = field(default_factory=list)
 
     def artist_affinity(self, credit: str) -> ArtistAffinity | None:
@@ -206,8 +208,12 @@ def build_user_analytics(
             continue
         if kind == "star":
             result.liked_keys.add(key)
+            result.liked_at[key] = int(row["created_at"])
         elif kind == "unstar":
             result.liked_keys.discard(key)
+            result.liked_at.pop(key, None)
+        else:
+            result.saved_at[key] = int(row["created_at"])
         track = track_from_event(row)
         tracks.setdefault(key, TrackAffinity(key=key, track=library.by_key.get(key, track)))
         age = max(0, now - int(row["created_at"]))
