@@ -85,6 +85,7 @@ class TrackDTO(BaseModel):
     artist_id: str | None = None
     track_number: int | None = None
     disc_number: int | None = None
+    liked_at: int | None = None
 
 
 class SpeedDialItemDTO(BaseModel):
@@ -121,6 +122,8 @@ class AlbumCardDTO(BaseModel):
     year: int | None = None
     song_count: int = 0
     artwork_url: str | None = None
+    in_library: bool = True
+    liked_at: int | None = None
 
 
 class ArtistCardDTO(BaseModel):
@@ -156,6 +159,7 @@ class AlbumDetailResponse(BaseModel):
     genre: str | None = None
     in_library: bool = False
     tracks: list[TrackDTO] = Field(default_factory=list)
+    is_starred: bool = False
 
 
 class ArtistProfileResponse(BaseModel):
@@ -170,6 +174,20 @@ class ArtistProfileResponse(BaseModel):
     top_tracks: list[TrackDTO] = Field(default_factory=list)
     releases: list[ReleaseDTO] = Field(default_factory=list)
     related_artists: list[ArtistCardDTO] = Field(default_factory=list)
+
+
+class ArtistSongsResponse(BaseModel):
+    name: str
+    songs: list[TrackDTO] = Field(default_factory=list)
+    total: int = 0
+    complete: bool = True
+
+
+class LikesResponse(BaseModel):
+    """Everything the listener liked, the latest first."""
+
+    songs: list[TrackDTO] = Field(default_factory=list)
+    albums: list[AlbumCardDTO] = Field(default_factory=list)
 
 
 class ReleasesResponse(BaseModel):
@@ -389,6 +407,16 @@ class StarTrackResponse(BaseModel):
     track_id: str
     starred: bool
     saved_navidrome_id: str | None = None
+
+
+class StarAlbumRequest(BaseModel):
+    album_id: str = Field(min_length=1)
+    starred: bool = True
+
+
+class StarAlbumResponse(BaseModel):
+    album_id: str
+    starred: bool
 
 
 class PrefetchRequest(BaseModel):

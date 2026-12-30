@@ -171,6 +171,21 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         """,
         "CREATE INDEX IF NOT EXISTS idx_radio_sessions_created ON radio_sessions(created_at)",
     ),
+    (
+        """
+        CREATE TABLE IF NOT EXISTS liked_albums (
+            username TEXT NOT NULL,
+            album_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            artist TEXT NOT NULL,
+            year INTEGER,
+            song_count INTEGER NOT NULL DEFAULT 0,
+            artwork_url TEXT,
+            liked_at INTEGER NOT NULL,
+            PRIMARY KEY (username, album_id)
+        )
+        """,
+    ),
 )
 
 _RADIO_SESSION_KEEP_SEC = 14 * 86400
@@ -613,6 +628,70 @@ class Database:
         async with self.conn.execute(query, params) as cur:
             rows = await cur.fetchall()
         return [dict(row) for row in rows]
+
+    async def get_like_events(self, username: str) -> list[dict[str, Any]]:
+        """Every like and unlike ever noted, oldest first. Likes don't age like plays do."""
+        async with self.conn.execute(
+            "SELECT * FROM listening_events WHERE username = ? "
+            "AND event_type IN ('star', 'unstar') ORDER BY created_at, id",
+            (username,),
+        ) as cur:
+            return [dict(row) for row in await cur.fetchall()]
+
+    # Catalog albums the listener liked. Library albums are liked in Navidrome
+
+    async def like_album(
+        self,
+        username: str,
+        album_id: str,
+        *,
+        title: str,
+        artist: str,
+        year: int | None,
+        song_count: int,
+        artwork_url: str | None,
+    ) -> None:
+        """Liking an album again keeps the day it was first liked."""
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO liked_albums(
+                    username, album_id, title, artist, year, song_count, artwork_url, liked_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(username, album_id) DO UPDATE SET
+                    title = excluded.title,
+                    artist = excluded.artist,
+                    year = excluded.year,
+                    song_count = excluded.song_count,
+                    artwork_url = excluded.artwork_url
+                """,
+                (
+                    username,
+                    album_id,
+                    title,
+                    artist,
+                    year,
+                    song_count,
+                    artwork_url,
+                    int(time.time()),
+                ),
+            )
+            await self.conn.commit()
+
+    async def unlike_album(self, username: str, album_id: str) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                "DELETE FROM liked_albums WHERE username = ? AND album_id = ?",
+                (username, album_id),
+            )
+            await self.conn.commit()
+
+    async def get_liked_albums(self, username: str) -> list[dict[str, Any]]:
+        async with self.conn.execute(
+            "SELECT * FROM liked_albums WHERE username = ? ORDER BY liked_at DESC, rowid DESC",
+            (username,),
+        ) as cur:
+            return [dict(row) for row in await cur.fetchall()]
 
     async def record_search_history(
         self,

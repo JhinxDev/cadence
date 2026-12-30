@@ -591,6 +591,24 @@ class ExternalCatalogClient:
         )
         return list((data or {}).get("data") or [])
 
+    async def get_discography(self, artist: dict[str, Any], limit: int = 300) -> list[ReleaseDTO]:
+        """Every release of an artist the caller has identified, newest first, page by page."""
+        rows: list[dict[str, Any]] = []
+        while len(rows) < limit:
+            data = await self._get_json(
+                f"{self.DEEZER_BASE}/artist/{artist['id']}/albums",
+                {"limit": min(100, limit - len(rows)), "index": len(rows)},
+                ttl_seconds=8 * _HOUR,
+            )
+            page = (data or {}).get("data") or []
+            rows += page
+            if not page or not data.get("next"):
+                break
+        found = (self._album_to_release(row, artist["name"]) for row in rows)
+        return sorted(
+            (r for r in found if r is not None), key=lambda r: r.release_date, reverse=True
+        )
+
     async def get_artist_releases(
         self, artist_name: str, *, titles: Iterable[str] = ()
     ) -> list[ReleaseDTO]:

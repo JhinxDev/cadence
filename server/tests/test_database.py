@@ -108,6 +108,7 @@ _NEW_TABLES = (
     "mix_snapshots",
     "playback_state",
     "loudness",
+    "liked_albums",
 )
 
 
@@ -252,6 +253,49 @@ async def test_new_columns_and_tables_work_after_an_upgrade(tmp_path: Path) -> N
         assert await db.get_loudness() == {"ext:deezer:1": (-9.0, -0.5)}
     finally:
         await db.close()
+
+
+async def test_upgrading_from_0_6_adds_liked_albums(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "six.db"
+    with monkeypatch.context() as older:
+        older.setattr("cadence.db.MIGRATIONS", MIGRATIONS[:1])
+        db = Database(path)
+        await db.connect()
+        await db.set_feedback("tester", kind="artist", item_key="somebody", label="Somebody")
+        await db.close()
+
+    db = Database(path)
+    await db.connect()
+    try:
+        assert (await db.get_feedback("tester"))[0]["label"] == "Somebody"
+        assert await db.get_liked_albums("tester") == []
+    finally:
+        await db.close()
+
+
+async def test_liking_an_album_again_keeps_its_day(db: Database, clock: Clock) -> None:
+    async def _like(title: str) -> None:
+        await db.like_album(
+            "tester",
+            "ext:deezer-album:1",
+            title=title,
+            artist="Somebody",
+            year=2020,
+            song_count=8,
+            artwork_url=None,
+        )
+
+    await _like("First Name")
+    [first] = await db.get_liked_albums("tester")
+    clock.advance(days=3)
+    await _like("Better Name")
+    [again] = await db.get_liked_albums("tester")
+
+    assert (again["title"], again["liked_at"]) == ("Better Name", first["liked_at"])
+    await db.unlike_album("other", "ext:deezer-album:1")
+    assert await db.get_liked_albums("tester"), "only the owner can unlike it"
 
 
 async def test_opening_a_database_again_changes_nothing(tmp_path: Path) -> None:

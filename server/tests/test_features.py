@@ -63,6 +63,28 @@ async def test_playlists_are_listed_with_their_size(service) -> None:
         "Liked Music",
     ]
     assert rows[0]["song_count"] == 9 and rows[0]["duration_sec"] > 0
+    assert rows[0]["changed_at"] is None
+    assert rows[0]["artwork_url"] == "/api/v1/artwork/al-06_6a1b2c3d"
+
+
+async def test_playlists_changed_last_come_first(client, auth, service) -> None:
+    playlists = service.navidrome.playlists
+    playlists["pl-chill"].update(changed="2026-03-01T10:00:00Z", created="2026-09-01T10:00:00Z")
+    playlists["pl-gym"]["changed"] = "2026-05-01T10:00:00Z"
+    playlists["pl-rap"]["created"] = "2026-04-01T10:00:00Z"
+    by_change = ["pl-gym", "pl-rap", "pl-chill", "pl-liked"]
+
+    rows = await service.playlists(TESTER)
+    library = await service.engine.library("tester", "secret123")
+    proxied = await client.get(
+        "/rest/getPlaylists.view", params={"u": "tester", "p": "secret123", "f": "json"}
+    )
+
+    assert [r["id"] for r in rows] == by_change
+    assert [p["id"] for p in library.playlists] == by_change
+    assert rows[0]["changed_at"] == 1777629600 and rows[-1]["changed_at"] is None
+    theirs = proxied.json()["subsonic-response"]["playlists"]["playlist"]
+    assert [p["id"] for p in theirs] == list(playlists), "other apps get Navidrome's order"
 
 
 async def test_a_new_playlist_takes_library_songs_and_saves_new_ones(client, auth, service) -> None:
@@ -765,6 +787,7 @@ async def test_capabilities_describe_the_server(client) -> None:
     assert body["provider"] == "command"
     assert body["full_discovery_streaming"] and body["save_to_library_enabled"]
     assert body["library_delete_enabled"] is True
+    assert {"likes", "artist_songs"} <= set(body["features"])
 
 
 @pytest.mark.parametrize("path", ["/health", "/api/health"])
