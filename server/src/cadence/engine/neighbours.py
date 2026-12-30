@@ -382,6 +382,17 @@ def leading_artists(group: Sequence[Strand]) -> list[str]:
     return [artist for artist, _ in weights.most_common()]
 
 
+def closest_to(group: Sequence[Strand], artist: str) -> tuple[list[Strand], list[Strand]]:
+    """A group split into the artist's own seeds with those like them, and the rest.
+
+    With few groups to make, one of them collects what fits nowhere else. A playlist that names
+    the artist must not be filled with that.
+    """
+    own = [s for s in group if artist_key(s.seed.artist) == artist_key(artist)]
+    near = [s for s in group if s in own or any(_likeness(s, o) >= _SAME_KIND for o in own)]
+    return near, [s for s in group if s not in near]
+
+
 async def widen(
     catalog: ExternalCatalogClient,
     profile: TasteProfile,

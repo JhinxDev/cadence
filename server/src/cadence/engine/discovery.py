@@ -801,14 +801,15 @@ class DiscoveryEngine:
             await _fill(mixes.SMALL_ARTISTS, small, _FINDS_SIZE, [])
         named: set[str] = set()
         for mix_id, group in zip(mixes.AROUND, neighbours.kinds(strands), strict=False):
-            songs = neighbours.tally(profile, group)
-            if len(songs) < _AROUND_ENOUGH:
-                rng = random.Random(f"{username}:{day.isoformat()}:{mix_id}:wider")
-                more = await neighbours.widen(self.catalog, profile, group, rng)
-                songs = unique([*songs, *more])
             artists = neighbours.leading_artists(group)
             artists.sort(key=lambda a: artist_key(a) in named)  # Never "If you like X" twice
             named.add(artist_key(artists[0]))
+            near, rest = neighbours.closest_to(group, artists[0])
+            songs = neighbours.tally(profile, near)
+            if len([t for t in songs if not _keys([t]) & taken]) < _AROUND_ENOUGH:
+                rng = random.Random(f"{username}:{day.isoformat()}:{mix_id}:wider")
+                songs = unique([*songs, *await neighbours.widen(self.catalog, profile, near, rng)])
+            songs = unique([*songs, *neighbours.tally(profile, rest)])
             await _fill(mix_id, songs, _FINDS_SIZE, artists)
         return lists, answered, late
 

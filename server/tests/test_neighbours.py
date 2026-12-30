@@ -132,3 +132,18 @@ async def test_a_program_that_is_down_leaves_the_pool_as_full(
     pool = await service.engine.discovery_pool(await _profile(service), "All")
 
     assert len(pool.tracks) >= POOL_ENOUGH
+
+
+def test_a_playlist_named_after_an_artist_starts_with_what_is_close_to_them() -> None:
+    def strand(artist: str, *others: str) -> neighbours.Strand:
+        seed = neighbours.Seed(track=catalog_track(artist, f"{artist} song"), weight=1.0)
+        return neighbours.Strand(seed=seed, artists={artist_key(name) for name in others})
+
+    own = strand("Mira", "Nils", "Oda")
+    alike = strand("Nils", "Mira", "Nils", "Oda")
+    stray = strand("Pike", "Quill")
+
+    near, rest = neighbours.closest_to([stray, own, alike], "Mira")
+
+    assert near == [own, alike]
+    assert rest == [stray]
