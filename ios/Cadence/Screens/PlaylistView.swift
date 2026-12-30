@@ -142,16 +142,18 @@ struct PlaylistView: View {
     }
 
     private func load() async {
-        guard let music = app.services.musicService else { return }
+        guard let account = app.services.account, let music = app.services.musicService else { return }
         defer { isLoading = false }
         do {
             let fresh = try await music.playlistTracks(id: playlist.id)
+            guard app.services.isStill(account) else { return }
             fetched = fresh
             app.services.pages.store(Content(tracks: fresh, stamp: stamp), for: key)
             problem = nil
         } catch is CancellationError {
             return
         } catch {
+            guard app.services.isStill(account) else { return }
             problem = error.readableMessage
             if !tracks.isEmpty { app.messages.failure("Couldn't update the playlist", error) }
         }
@@ -164,6 +166,7 @@ struct PlaylistView: View {
         failure: String,
         send: @escaping @MainActor @Sendable (MusicService) async throws -> Void
     ) {
+        guard let account = app.services.account else { return }
         let before = tracks
         fetched = updated
         // Read again on the next visit, whatever becomes of this change.
@@ -176,8 +179,11 @@ struct PlaylistView: View {
             } catch is CancellationError {
                 // Signed out in the meantime.
             } catch {
+                guard app.services.isStill(account) else { return }
                 app.messages.failure(failure, error)
-                fetched = (try? await app.services.musicService?.playlistTracks(id: id)) ?? before
+                let reread = try? await app.services.musicService?.playlistTracks(id: id)
+                guard app.services.isStill(account) else { return }
+                fetched = reread ?? before
                 app.services.pages.remove(key)
             }
         }
@@ -223,13 +229,16 @@ struct PlaylistView: View {
             message: "The playlist is removed from your server. The songs stay.",
             button: "Delete"
         ) {
+            guard let account = app.services.account else { return }
             Task {
                 do {
                     try await app.services.musicService?.deletePlaylist(id: playlist.id)
+                    guard app.services.isStill(account) else { return }
                     app.services.pages.remove(key)
-                    app.router.pop()
+                    app.router.close(playlistId: playlist.id)
                     await app.library.loadPlaylists()
                 } catch {
+                    guard app.services.isStill(account) else { return }
                     app.messages.failure("Couldn't delete the playlist", error)
                 }
             }
@@ -245,6 +254,8 @@ private struct AddSongsView: View {
     @State private var query = ""
     @State private var found: [Track] = []
     @State private var added: Set<String> = []
+    @State private var problem: String?
+    @State private var attempt = 0
 
     var body: some View {
         NavigationStack {
@@ -268,6 +279,15 @@ private struct AddSongsView: View {
                 .plainRow()
             }
             .pageList()
+            .overlay {
+                if let problem {
+                    LoadState(
+                        isLoading: false, problem: problem,
+                        emptyTitle: "No songs", emptyText: "Songs appear here once there are some.",
+                        symbol: "music.note"
+                    ) { attempt += 1 }
+                }
+            }
             .navigationTitle("Add songs")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find songs")
@@ -277,19 +297,26 @@ private struct AddSongsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .task(id: query) {
+            .task(id: "\(attempt) \(query)") {
+                problem = nil
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let account = app.services.account else { return }
                 let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 let subsonic = app.services.subsonic
-                var songs: [Track]?
-                if text.isEmpty {
-                    songs = try? await subsonic.fetchSongs(account: account, sort: .recentlyAdded, size: 40).items
-                } else {
-                    songs = try? await subsonic.search(account: account, query: text, songCount: 60).libraryTracks
+                do {
+                    let songs: [Track]
+                    if text.isEmpty {
+                        songs = try await subsonic.fetchSongs(account: account, sort: .recentlyAdded, size: 40).items
+                    } else {
+                        songs = try await subsonic.search(account: account, query: text, songCount: 60).libraryTracks
+                    }
+                    guard !Task.isCancelled else { return }
+                    found = songs
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    found = []
+                    problem = error.readableMessage
                 }
-                guard !Task.isCancelled else { return }
-                found = songs ?? []
             }
         }
         .messageHost()

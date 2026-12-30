@@ -181,6 +181,7 @@ struct ArtistView: View {
             } else {
                 content = try await fromLibrary(account)
             }
+            guard app.services.isStill(account) else { return }
             fetched = content
             app.services.pages.store(content, for: key)
             problem = nil

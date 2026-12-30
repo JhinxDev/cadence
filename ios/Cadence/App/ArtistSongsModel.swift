@@ -10,6 +10,8 @@ final class ArtistSongsModel {
         var songs: [Track] = []
         var isLoading = false
         var problem: String?
+        /// False while there may be more songs than these.
+        var isWhole = false
     }
 
     private(set) var listings: [String: Listing] = [:]
@@ -58,7 +60,9 @@ final class ArtistSongsModel {
         guard reading[name] == nil, let music = services.musicService, let account = services.account else { return }
         let key = "artistSongs:\(name)"
         if let kept = services.pages.entry(key, as: ArtistSongs.self) {
-            if listings[name] == nil { listings[name] = Listing(songs: kept.value.songs) }
+            if listings[name] == nil {
+                listings[name] = Listing(songs: kept.value.songs, isWhole: kept.value.complete)
+            }
             if kept.isFresh && kept.value.complete { return }
         }
         listings[name, default: Listing()].isLoading = true
@@ -70,6 +74,7 @@ final class ArtistSongsModel {
                     // A list that is read again never gets shorter on the way.
                     guard page.complete || page.songs.count >= (listings[name]?.songs.count ?? 0) else { continue }
                     listings[name]?.songs = page.songs
+                    listings[name]?.isWhole = page.complete
                     services.pages.store(page, for: key)
                     follow(name, page.songs)
                 }
@@ -79,7 +84,8 @@ final class ArtistSongsModel {
             guard !Task.isCancelled else { return }
             listings[name]?.isLoading = false
             reading[name] = nil
-            if follower?.artist == name { follower = nil }
+            // Until the whole list is here, Retry or a later visit can still bring songs for the queue.
+            if follower?.artist == name, listings[name]?.isWhole == true { follower = nil }
         }
     }
 
@@ -87,16 +93,23 @@ final class ArtistSongsModel {
     func play(_ name: String, songs: [Track], startAt index: Int = 0, shuffled: Bool = false) {
         guard songs.indices.contains(index) else { return }
         actions.play(songs, startAt: shuffled ? nil : index, context: Self.context(name), shuffled: shuffled)
-        follower = reading[name] == nil ? nil : Follower(
+        let isAllHere = reading[name] == nil && listings[name]?.isWhole == true
+        follower = isAllHere ? nil : Follower(
             artist: name, generation: services.player.queueGeneration, shuffled: shuffled,
             queued: Set(songs.flatMap { Self.keys($0) })
         )
     }
 
+    /// For when the listener clears the queue: what is still on the way stays out of it.
+    func stopFollowing() {
+        follower = nil
+    }
+
     private func follow(_ name: String, _ songs: [Track]) {
         guard var playing = follower, playing.artist == name else { return }
-        // Something else was put on in the meantime.
-        guard services.player.queueGeneration == playing.generation else {
+        // Something else was put on in the meantime, or a radio took over what comes next.
+        guard services.player.queueGeneration == playing.generation,
+              services.player.context == Self.context(name) else {
             follower = nil
             return
         }

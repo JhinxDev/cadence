@@ -9,7 +9,8 @@ struct HomeView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.Space.xl) {
                 if !app.isOnline {
-                    ProblemLine(text: "You're offline. Showing what was saved.")
+                    ProblemLine(text: home.feed == nil
+                        ? "You're offline." : "You're offline. Showing what was saved.")
                 } else if let problem = home.problem, home.feed != nil {
                     ProblemLine(text: problem) { await home.load(replace: true) }
                 }

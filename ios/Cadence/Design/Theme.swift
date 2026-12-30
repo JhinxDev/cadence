@@ -53,6 +53,18 @@ struct PressableStyle: ButtonStyle {
     }
 }
 
+/// Icon and title close together. A list gives the system's icon a wide column of its own, and three
+/// buttons in a row then cut their words off.
+private struct ActionLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) {
+            // The title says it all to VoiceOver.
+            configuration.icon.accessibilityHidden(true)
+            configuration.title
+        }
+    }
+}
+
 /// The main action of a screen (filled) or the one next to it (quiet).
 struct ActionStyle: ButtonStyle {
     var filled = false
@@ -61,6 +73,7 @@ struct ActionStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .labelStyle(ActionLabelStyle())
             .font(.body.weight(.semibold))
             .lineLimit(1)
             .minimumScaleFactor(0.8)

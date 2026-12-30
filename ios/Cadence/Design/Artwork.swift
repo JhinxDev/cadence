@@ -58,12 +58,33 @@ final class ArtworkLoader {
         let pixels: Int
     }
 
+    /// The cover files, changed one at a time, so that a load that ends late brings nothing back.
+    private actor Files {
+        private var clearings = 0
+
+        func write(_ data: Data, to file: URL, loadedAfter clearing: Int) {
+            guard clearing >= clearings else { return }
+            try? FileManager.default.createDirectory(
+                at: ArtworkLoader.directory, withIntermediateDirectories: true
+            )
+            try? data.write(to: file, options: .atomic)
+        }
+
+        func remove(clearing: Int) {
+            clearings = max(clearings, clearing)
+            try? FileManager.default.removeItem(at: ArtworkLoader.directory)
+        }
+    }
+
     private let transport: HTTPTransport
     private let memory = NSCache<NSString, UIImage>()
     private var running: [String: Task<UIImage?, Never>] = [:]
     /// Every drawing of every row asks where its cover is, so that is worked out once.
     private var sources: [Address: Source] = [:]
     private var account: UserAccount?
+    private let files = Files()
+    /// How often the covers were cleared, to tell the loads from before.
+    private var clearings = 0
     private nonisolated static let directory = FileManager.default
         .urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("covers", isDirectory: true)
@@ -101,11 +122,15 @@ final class ArtworkLoader {
         if let image = cached(source) { return image }
         if let task = running[source.key] { return await task.value }
         let transport = transport
+        let files = files
+        let before = clearings
         let task = Task.detached(priority: .userInitiated) {
-            await Self.load(source, transport: transport)
+            await Self.load(source, transport: transport, files: files, clearing: before)
         }
         running[source.key] = task
         let image = await task.value
+        // Cleared meanwhile: the picture is not kept.
+        guard before == clearings else { return image }
         running[source.key] = nil
         if let image {
             let cost = Int(image.size.width * image.size.height * image.scale * image.scale) * 4
@@ -114,7 +139,9 @@ final class ArtworkLoader {
         return image
     }
 
-    private nonisolated static func load(_ source: Source, transport: HTTPTransport) async -> UIImage? {
+    private nonisolated static func load(
+        _ source: Source, transport: HTTPTransport, files: Files, clearing: Int
+    ) async -> UIImage? {
         let pixels = source.pixels
         if source.url.isFileURL {
             return (try? Data(contentsOf: source.url)).flatMap { downsample($0, pixels: pixels) }
@@ -128,8 +155,7 @@ final class ArtworkLoader {
             guard let reply = try? await transport.send(URLRequest(url: url)),
                   (200..<300).contains(reply.1.statusCode),
                   let image = downsample(reply.0, pixels: pixels) else { continue }
-            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try? reply.0.write(to: file, options: .atomic)
+            await files.write(reply.0, to: file, loadedAfter: clearing)
             return image
         }
         return nil
@@ -154,7 +180,9 @@ final class ArtworkLoader {
         memory.removeAllObjects()
         running = [:]
         sources = [:]
-        try? FileManager.default.removeItem(at: Self.directory)
+        clearings += 1
+        let clearing = clearings
+        Task { await files.remove(clearing: clearing) }
     }
 
     nonisolated static func diskBytes() -> Int64 {

@@ -67,7 +67,7 @@ struct LikedView: View {
 
     private func header(_ title: String, note: String? = nil, more: Route? = nil) -> some View {
         SectionTitle(title: title, note: note, more: more)
-            .padding(.top, Theme.Space.s)
+            .padding(.top, Theme.Space.l)
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
@@ -124,7 +124,7 @@ struct GenreView: View {
             } else {
                 PlayButtons(tracks: tracks, context: .tracks)
                     .plainRow()
-                SongRows(tracks: tracks) { await songs.loadMore(after: $0) }
+                SongRows(tracks: tracks, onShow: { songs.loadMore(after: $0) })
             }
         }
         .buttonStyle(.borderless)

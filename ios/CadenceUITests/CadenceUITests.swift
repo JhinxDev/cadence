@@ -314,6 +314,16 @@ final class CadenceUITests: XCTestCase {
         XCTAssertTrue(element("queue.current").waitForExistence(timeout: patience))
         XCTAssertGreaterThanOrEqual(queueOrder().count, 5)
         capture("queue")
+
+        tap("queue.clear")
+        XCTAssertTrue(element("queue.empty").waitForExistence(timeout: patience))
+        tap("queue.close")
+        // The message about it lies over the player's buttons until it closes by itself.
+        XCTAssertTrue(element("message.bar").waitForNonExistence(timeout: patience))
+        tap("player.queue")
+        XCTAssertTrue(element("queue.empty").waitForExistence(timeout: patience), "A cleared queue stays cleared")
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'queue.row.'"))
+        XCTAssertFalse(rows.firstMatch.exists)
     }
 
     func testOpeningADiscoveryMix() {

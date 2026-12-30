@@ -31,6 +31,8 @@ final class AppModel {
     }
 
     @ObservationIgnored private var started = false
+    /// `start` is still reading, so coming to the front asks for nothing more.
+    @ObservationIgnored private var isLaunching = false
     private static let radioModeKey = "cadence.radioMode"
     /// Where 0.5 kept the same choice.
     private static let oldRadioModeKey = "cadence.preferredRadioMode"
@@ -66,9 +68,11 @@ final class AppModel {
             library.seed(cached)
         }
         guard services.account != nil else { return }
+        isLaunching = true
         Task {
             await services.refreshCapabilities()
             await refresh()
+            isLaunching = false
         }
     }
 
@@ -110,7 +114,7 @@ final class AppModel {
 
     func becameActive() {
         services.sceneBecameActive()
-        guard started, services.account != nil else { return }
+        guard started, !isLaunching, services.account != nil else { return }
         Task { await refresh() }
     }
 
@@ -161,6 +165,9 @@ final class AppModel {
 }
 
 extension CadenceServices {
+    /// False after a sign-out or another sign-in: what was asked for before is nobody's now.
+    func isStill(_ account: UserAccount) -> Bool { self.account?.accountKey == account.accountKey }
+
     /// Signed in to a Cadence server with discovery, not only a music server.
     var isCompanion: Bool { account?.bearerToken != nil && capabilities.discoveryEnabled }
     var canSave: Bool { isCompanion && capabilities.saveToLibraryEnabled }

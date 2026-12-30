@@ -104,13 +104,15 @@ struct AlbumView: View {
     }
 
     private func load() async {
-        guard let music = app.services.musicService else { return }
+        guard let account = app.services.account, let music = app.services.musicService else { return }
         isLoading = true
         defer { isLoading = false }
         do {
-            fetched = try await music.albumDetail(id: id)
-            if let fetched {
-                app.services.pages.store(fetched, for: key)
+            let detail = try await music.albumDetail(id: id)
+            guard app.services.isStill(account) else { return }
+            fetched = detail
+            if let detail {
+                app.services.pages.store(detail, for: key)
             } else {
                 app.services.pages.remove(key)
             }
