@@ -9,6 +9,7 @@ import { IconButton } from "../ui/Button";
 import { Cover } from "../ui/Cover";
 import { useWidth } from "../ui/hooks";
 import { openMenu, type MenuEntry } from "../ui/menuStore";
+import { coverPixels, sizedCover } from "../../lib/artwork";
 import { plural } from "../../lib/format";
 
 export function PageHeader({ title, children }: { title: string; children?: React.ReactNode }) {
@@ -39,6 +40,34 @@ export function Section({
       </div>
       {children}
     </section>
+  );
+}
+
+/** The width of the cover in a page header. */
+const HEADER_COVER = 200;
+export const includes = (needle: string, ...values: Array<string | null | undefined>) =>
+  values.some((v) => v?.toLowerCase().includes(needle));
+
+export function SortSelect<T extends string>({
+  value,
+  options,
+  onChange,
+}: {
+  value: T;
+  options: Array<[T, string]>;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <label className="sort">
+      <span className="faint">Sort by</span>
+      <select className="select" value={value} onChange={(e) => onChange(e.target.value as T)}>
+        {options.map(([key, label]) => (
+          <option key={key} value={key}>
+            {label}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 
@@ -268,11 +297,12 @@ export function CollectionHeader({
 }) {
   const resolve = useArtworkUrl();
   const first = resolve(Array.isArray(cover) ? cover[0] : (cover as string | null | undefined));
+  const wash = first ? sizedCover(first, coverPixels(HEADER_COVER)) : null;
   return (
     <header className="collection-header">
-      {first ? <div className="wash" aria-hidden="true" style={{ backgroundImage: `url("${first}")` }} /> : null}
+      {wash ? <div className="wash" aria-hidden="true" style={{ backgroundImage: `url("${wash}")` }} /> : null}
       <div className="collection-cover">
-        <Cover src={cover} kind={kind} shape={round ? "round" : "large"} />
+        <Cover src={cover} kind={kind} shape={round ? "round" : "large"} shown={HEADER_COVER} />
       </div>
       <div className="collection-text">
         <h1>{title}</h1>
