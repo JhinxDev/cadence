@@ -35,14 +35,15 @@
 ## Screenshots
 
 <p align="center">
-  <img src="docs/images/windows-home.png" width="92%" alt="Cadence for Windows, Home with shortcuts, quick picks and mixes" />
+  <img src="docs/images/windows-home.png" width="92%" alt="Cadence for Windows, Home with new music, shortcuts and quick picks" />
 </p>
 
 <p align="center">
-  <img src="docs/images/iphone-home.png" width="22%" alt="Cadence for iPhone, Home" />
-  <img src="docs/images/iphone-now-playing.png" width="22%" alt="Cadence for iPhone, Now Playing" />
-  <img src="docs/images/iphone-discover.png" width="22%" alt="Cadence for iPhone, Discover" />
-  <img src="docs/images/iphone-library.png" width="22%" alt="Cadence for iPhone, Library" />
+  <img src="docs/images/iphone-home.png" width="18%" alt="Cadence for iPhone, Home" />
+  <img src="docs/images/iphone-now-playing.png" width="18%" alt="Cadence for iPhone, Now Playing" />
+  <img src="docs/images/iphone-discover.png" width="18%" alt="Cadence for iPhone, Discover" />
+  <img src="docs/images/iphone-artist.png" width="18%" alt="Cadence for iPhone, an artist with all their songs" />
+  <img src="docs/images/iphone-library.png" width="18%" alt="Cadence for iPhone, Library" />
 </p>
 
 The pictures show the apps with well-known albums as an example. The built-in demo uses made-up music instead. Covers belong to their artists and labels.
