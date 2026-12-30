@@ -162,6 +162,7 @@ class FakeNavidromeClient(NavidromeClient):
         self.offline = False
         self.calls: list[tuple[str, dict[str, list[str]]]] = []
         self.stars: list[tuple[str, bool]] = []
+        self.starred_albums: dict[str, str] = {}
         self.scans = 0
         self.lyrics: dict[tuple[str, str], str] = {}
         self._scanned: dict[str, str] = {}
@@ -259,11 +260,15 @@ class FakeNavidromeClient(NavidromeClient):
             album["songCount"] += 1
             album["plays"] += song.get("playCount", 0)
             album["played"] = max(album["played"], song.get("played", ""))
+        for album_id, when in self.starred_albums.items():
+            if album_id in albums:
+                albums[album_id]["starred"] = when
         return albums
 
     def _playlist_row(self, playlist: dict[str, Any]) -> dict[str, Any]:
         songs = [self.songs[i] for i in playlist["song_ids"] if i in self.songs]
         return {
+            **{k: playlist[k] for k in ("changed", "created") if k in playlist},
             "id": playlist["id"],
             "name": playlist["name"],
             "songCount": len(songs),
@@ -321,7 +326,12 @@ class FakeNavidromeClient(NavidromeClient):
         return {"albumList2": {"album": albums[offset : offset + size]}}
 
     def _do_getStarred2(self, one: dict, many: dict) -> dict[str, Any]:
-        return {"starred2": {"song": [dict(s) for s in self.songs.values() if s.get("starred")]}}
+        return {
+            "starred2": {
+                "song": [dict(s) for s in self.songs.values() if s.get("starred")],
+                "album": [dict(a) for a in self._albums().values() if a.get("starred")],
+            }
+        }
 
     def _do_getPlaylists(self, one: dict, many: dict) -> dict[str, Any]:
         return {"playlists": {"playlist": [self._playlist_row(p) for p in self.playlists.values()]}}
@@ -353,13 +363,26 @@ class FakeNavidromeClient(NavidromeClient):
         playlist["song_ids"] += many.get("songIdToAdd", [])
         return {}
 
+    def _star_album(self, album_id: str, starred: bool) -> dict[str, Any]:
+        if album_id not in self._albums():
+            raise NavidromeError("Album not found", NavidromeError.NOT_FOUND)
+        if starred:
+            self.starred_albums[album_id] = _iso(0)
+        else:
+            self.starred_albums.pop(album_id, None)
+        return {}
+
     def _do_star(self, one: dict, many: dict) -> dict[str, Any]:
+        if "albumId" in one:
+            return self._star_album(one["albumId"], True)
         song = self._song(one["id"])
         song["starred"] = _iso(0)
         self.stars.append((one["id"], True))
         return {}
 
     def _do_unstar(self, one: dict, many: dict) -> dict[str, Any]:
+        if "albumId" in one:
+            return self._star_album(one["albumId"], False)
         self._song(one["id"]).pop("starred", None)
         self.stars.append((one["id"], False))
         return {}
@@ -658,6 +681,10 @@ class FakeCatalogClient(ExternalCatalogClient):
             self._albums[release.id] = self._album(release, name)
         releases += self.extra_releases.get(name, [])
         return sorted(releases, key=lambda r: r.release_date, reverse=True)
+
+    async def get_discography(self, artist: dict[str, Any], limit: int = 300) -> list[ReleaseDTO]:
+        self.calls.append(("discography", artist["name"]))
+        return (await self.get_artist_releases(artist["name"]))[:limit]
 
     def _album(self, release: ReleaseDTO, name: str) -> AlbumDetailResponse:
         owned = next((row[3] for row in LIBRARY if row[2] == release.title), None)
@@ -1211,6 +1238,7 @@ async def settle(service: CadenceService) -> None:
             *service.engine._background,
             *service.engine._shared._running.values(),
             *service._preparing.values(),
+            *service.discography._running._running.values(),
         ]
         pending = [t for t in tasks if not t.done()]
         if not pending:
