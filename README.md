@@ -45,7 +45,7 @@
   <img src="docs/images/iphone-library.png" width="22%" alt="Cadence for iPhone, Library" />
 </p>
 
-The pictures show the built-in demo, with made-up music.
+The pictures show the apps with well-known albums as an example. The built-in demo uses made-up music instead. Covers belong to their artists and labels.
 
 ## What Is Navidrome vs. What Is Cadence?
 
