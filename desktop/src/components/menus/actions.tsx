@@ -7,6 +7,7 @@ import {
   CircleCheck,
   Disc3,
   Download,
+  Heart,
   ListEnd,
   ListMinus,
   ListMusic,
@@ -39,6 +40,11 @@ export function canDelete(app: CadenceApp): boolean {
   if (!account) return false;
   if (account.isDemo) return true;
   return Boolean(account.bearerToken && (caps.library_delete_enabled ?? caps.save_to_library_enabled));
+}
+
+/** A catalog album can only be liked where the server keeps likes itself. */
+export function canLikeAlbum(app: CadenceApp, albumId: string): boolean {
+  return app.session.account?.isDemo === true || !albumId.startsWith("ext:") || app.library.usesServerLikes();
 }
 
 export function canSave(app: CadenceApp): boolean {
@@ -265,6 +271,9 @@ export interface CollectionMenu {
   artist?: string;
   playlist?: PlaylistSummary;
   hideArtist?: string;
+  album?: AlbumCard;
+  /** What the album's own answer says about it, see `TrackActions.isAlbumLiked`. */
+  albumHint?: boolean;
 }
 
 /** Albums, artists, mixes and playlists, with what applies to each. */
@@ -276,7 +285,17 @@ export function collectionMenu(app: CadenceApp, target: CollectionMenu): MenuEnt
     addToQueueItem(app, target.tracks),
   ];
   if (target.radio) items.push({ label: "Start radio", icon: <Radio size={ICON} />, onSelect: target.radio });
-  items.push(addToPlaylistItem(app, target.tracks), null);
+  items.push(addToPlaylistItem(app, target.tracks));
+  const { album, albumHint } = target;
+  if (album && canLikeAlbum(app, album.id)) {
+    const liked = app.actions.isAlbumLiked(album.id, albumHint);
+    items.push({
+      label: liked ? "Unlike" : "Like",
+      icon: <Heart size={ICON} fill={liked ? "currentColor" : "none"} />,
+      onSelect: () => void app.actions.toggleAlbumStar(album, albumHint),
+    });
+  }
+  items.push(null);
   if (target.artist && hasArtistPage(app, target.artist)) {
     const name = target.artist;
     items.push({

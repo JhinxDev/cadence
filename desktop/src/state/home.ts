@@ -2,6 +2,7 @@ import * as cadenceApi from "../api/cadenceClient";
 import { DEMO_DISCOVERY_TRACKS, DEMO_HOME_FEED, DEMO_LIBRARY_TRACKS, DEMO_SEARCH_HOME } from "../api/demoCatalog";
 import * as subsonicApi from "../api/subsonicClient";
 import { errorMessage } from "../api/errors";
+import { Recent } from "../lib/recent";
 import { readJson, scopedKey, STORAGE_KEYS, writeJson } from "../lib/storage";
 import { createStore } from "../lib/store";
 import type {
@@ -150,7 +151,7 @@ export class HomeController {
   private requests: Record<string, number> = {};
   private day = "";
   private searchHomeAt = 0;
-  private mixes = new Map<string, MixDetail>();
+  private mixes = new Recent<MixDetail>(30);
   /** Songs a like put under "Worth saving", so taking the like back takes them out again. */
   private likedIntoWorthSaving = new Set<string>();
 
@@ -312,9 +313,7 @@ export class HomeController {
       worth_saving: (feed.worth_saving ?? []).filter((t) => t.id !== trackId),
       speed_dial: feed.speed_dial.filter((item) => item.target_id !== trackId),
     }));
-    for (const [key, detail] of this.mixes) {
-      this.mixes.set(key, { ...detail, tracks: detail.tracks.filter((t) => t.id !== trackId) });
-    }
+    this.mixes.update((detail) => ({ ...detail, tracks: detail.tracks.filter((t) => t.id !== trackId) }));
   }
 
   /* ---------------------------------------------------------------- search start page */
@@ -403,7 +402,7 @@ export class HomeController {
     if (account.isDemo) {
       const effectiveMode: RadioMode =
         mode ??
-        (mixId === "discover-mix" || mixId === "new-releases"
+        (card.kind === "discovery" || mixId === "discover-mix" || mixId === "new-releases"
           ? "discover"
           : mixId === "replay-mix" || mixId === "forgotten-favorites"
             ? "familiar"

@@ -18,7 +18,6 @@ import { useStore, useStoreSelector } from "../lib/store";
 import type { ServerFeature, Track } from "../types/cadence";
 import { createCadenceApp, type CadenceApp } from "./app";
 import { visibleMoods as toVisibleMoods } from "./settings";
-import { sortAlbums, sortArtists, sortSongs } from "./sort";
 import type { UiController, UiState } from "./ui";
 
 export type { AppRoute } from "./router";
@@ -194,21 +193,13 @@ export function useLibrary() {
   const app = useApp();
   const state = useStore(app.library.store);
   const library = app.library;
-  const sortedAlbums = useMemo(() => sortAlbums(state.albums, state.albumSort), [state.albums, state.albumSort]);
-  const sortedArtists = useMemo(
-    () => sortArtists(state.artists, state.artistSort),
-    [state.artists, state.artistSort]
-  );
-  const sortedSongs = useMemo(() => sortSongs(state.songs, state.songSort), [state.songs, state.songSort]);
   return {
     ...state,
-    sortedAlbums,
-    sortedArtists,
-    sortedSongs,
     loadSongs: useCallback((force?: boolean) => library.loadSongs(force), [library]),
     setAlbumSort: library.setAlbumSort,
     setArtistSort: library.setArtistSort,
     setSongSort: library.setSongSort,
+    setLikedSort: library.setLikedSort,
     loadAlbumTracks: library.loadAlbumTracks,
     getCachedAlbumTracks: library.getCachedAlbumTracks,
     loadPlaylistTracks: library.loadPlaylistTracks,
@@ -263,6 +254,14 @@ export function useTrackFlags(track: Track) {
   const inLibrary = useStoreSelector(store, (s) => track.in_library || Boolean(s.savedMap[track.id]));
   const saving = useStoreSelector(store, (s) => s.savingTrackIds.has(track.id));
   return { starred, inLibrary, saving };
+}
+
+/** Whether an album's heart is filled, see `TrackActions.isAlbumLiked`. */
+export function useAlbumLiked(albumId: string, hint = false): boolean {
+  const app = useApp();
+  const chosen = useStoreSelector(app.actions.store, (s) => s.albumOverrides[albumId]);
+  const listed = useStoreSelector(app.library.store, (s) => s.likedAlbums.some((a) => a.id === albumId));
+  return chosen ?? (listed || hint);
 }
 
 /** Changes about four times a second. Use it only in the small component that shows the time. */

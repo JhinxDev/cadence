@@ -7,6 +7,7 @@ import type {
   AlbumDetail,
   ArtistCard,
   ArtistProfile,
+  ArtistSongList,
   HomeFeed,
   ListeningPulse,
   ListeningStats,
@@ -273,7 +274,7 @@ export function demoPlaylistTracks(id: string): Track[] {
   return (seed?.[2] ?? []).map((n) => DEMO_LIBRARY_TRACKS[(n - 1) % DEMO_LIBRARY_TRACKS.length]);
 }
 
-export const DEMO_PLAYLISTS: PlaylistSummary[] = PLAYLIST_SEEDS.map(([id, name]) => {
+export const DEMO_PLAYLISTS: PlaylistSummary[] = PLAYLIST_SEEDS.map(([id, name], index) => {
   const tracks = demoPlaylistTracks(id);
   return {
     id,
@@ -281,6 +282,7 @@ export const DEMO_PLAYLISTS: PlaylistSummary[] = PLAYLIST_SEEDS.map(([id, name])
     songCount: tracks.length,
     durationSec: tracks.reduce((sum, t) => sum + t.duration_sec, 0),
     artworkUrl: tracks[0]?.artwork_url ?? null,
+    changed: new Date(Date.UTC(2026, 11, 24 - index * 3)).toISOString(),
   };
 });
 
@@ -305,6 +307,18 @@ export const DEMO_MIXES: MixCard[] = [
   mix("new-releases", "New Release Mix", "Out this month", DEMO_DISCOVERY_TRACKS.slice(4), "Recent releases from artists you know"),
   mix("time-mix", "Evening Mix", "Slower songs for the end of the day", DEMO_LIBRARY_TRACKS.slice(36), "What you tend to play after six"),
   mix("artist-mix-0", "Marlowe Vale Mix", "Marlowe Vale and similar artists", byArtist("Marlowe Vale"), "Built around one artist"),
+];
+
+const discovery = (id: string, title: string, subtitle: string, tracks: Track[], reason: string): MixCard => ({
+  ...mix(id, title, subtitle, tracks, reason),
+  kind: "discovery",
+});
+
+/** Playlists of songs that are not in the library. */
+export const DEMO_DISCOVERY_MIXES: MixCard[] = [
+  discovery("weekly-finds", "Weekly finds", "New every Monday", DEMO_DISCOVERY_TRACKS, "New songs from every corner of your taste"),
+  discovery("around-0", "Around Low Tide", "Close to The Quiet Harbours", DEMO_DISCOVERY_TRACKS.slice(2), "New songs close to what you love right now"),
+  discovery("small-artists", "Small artists", "Artists few people know yet", DEMO_DISCOVERY_TRACKS.slice(8), "New songs by artists with few listeners"),
 ];
 
 const release = (i: number, title: string, artist: string, kind: string, days: number): Release => ({
@@ -396,7 +410,7 @@ export const DEMO_HOME_FEED: HomeFeed = {
   quick_picks: [1, 9, 17, 24, 30, 37, 43, 50, 57, 62, 68, 74].map(
     (n) => DEMO_LIBRARY_TRACKS[(n - 1) % DEMO_LIBRARY_TRACKS.length]
   ),
-  made_for_you: DEMO_MIXES,
+  made_for_you: [...DEMO_MIXES, ...DEMO_DISCOVERY_MIXES],
   listen_again: DEMO_ALBUMS.slice(0, 8),
   recommended_artists: RECOMMENDED_ARTISTS,
   new_in_library: [...DEMO_ALBUMS].reverse().slice(0, 8),
@@ -463,6 +477,27 @@ export function demoAlbumDetail(id: string): AlbumDetail {
       track_number: i + 1,
     })),
   };
+}
+
+const LIKED_FROM = Date.UTC(2026, 11, 24) / 1000;
+const likedDaysAgo = (days: number) => LIKED_FROM - days * 86_400;
+
+export const DEMO_LIKED_TRACKS: Track[] = DEMO_LIBRARY_TRACKS.filter((t) => t.is_starred)
+  .reverse()
+  .map((t, i) => ({ ...t, liked_at: likedDaysAgo(i) }));
+
+export const DEMO_LIKED_ALBUMS: AlbumCard[] = [
+  DEMO_ALBUMS[7],
+  { ...DEMO_RELEASES[0], song_count: DEMO_RELEASES[0].track_count, year: 2026 },
+  DEMO_ALBUMS[1],
+  DEMO_ALBUMS[4],
+].map((album, i) => ({ ...album, liked_at: likedDaysAgo(i * 2) }));
+
+export function demoArtistSongs(name: string): ArtistSongList {
+  const outside = DEMO_DISCOVERY_TRACKS.filter((t) => t.artist === name);
+  const owned = [...byArtist(name)].sort((a, b) => (b.play_count ?? 0) - (a.play_count ?? 0));
+  const songs = [...outside, ...owned];
+  return { name, songs, total: songs.length, complete: true };
 }
 
 export function demoArtistProfile(name: string): ArtistProfile {

@@ -1,9 +1,9 @@
 /* The pieces pages are built from. */
 import React, { useRef, useState } from "react";
-import { Play, Search, X } from "lucide-react";
-import { useApp, useArtworkUrl, usePlaybackActions } from "../../state/CadenceContext";
+import { Heart, Play, Search, X } from "lucide-react";
+import { useAlbumLiked, useApp, useArtworkUrl, usePlaybackActions } from "../../state/CadenceContext";
 import type { AlbumCard, ArtistCard, MixCard, PlaylistSummary, Release, Track } from "../../types/cadence";
-import { collectionMenu } from "../menus/actions";
+import { canLikeAlbum, collectionMenu } from "../menus/actions";
 import { SongTable, type SongTableProps } from "../table/SongTable";
 import { IconButton } from "../ui/Button";
 import { Cover } from "../ui/Cover";
@@ -45,6 +45,12 @@ export function Section({
 const CARD_MIN = 160;
 const CARD_GAP = 16;
 
+/** How many cards stand side by side in the element. */
+export function useCardsPerRow(ref: React.RefObject<HTMLElement | null>, min = CARD_MIN): number {
+  const width = useWidth(ref, 900);
+  return Math.max(2, Math.floor((width + CARD_GAP) / (min + CARD_GAP)));
+}
+
 /** Equal cards. With `oneRow` only as many as fit side by side are shown. */
 export function CardGrid<T>({
   items,
@@ -59,8 +65,7 @@ export function CardGrid<T>({
   min?: number;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const width = useWidth(ref, 900);
-  const fit = Math.max(2, Math.floor((width + CARD_GAP) / (min + CARD_GAP)));
+  const fit = useCardsPerRow(ref, min);
   return (
     <div ref={ref} className="card-grid" style={{ "--card-min": `${min}px` } as React.CSSProperties}>
       {(oneRow ? items.slice(0, fit) : items).map(render)}
@@ -116,9 +121,44 @@ export function AlbumTile({ album, subtitle }: { album: AlbumCard; subtitle?: st
       onOpen={() => app.router.navigate({ view: "album", album })}
       onPlay={() => play(false)}
       menu={() =>
-        collectionMenu(app, { tracks: () => app.library.loadAlbumTracks(album.id), play, artist: album.artist })
+        collectionMenu(app, {
+          tracks: () => app.library.loadAlbumTracks(album.id),
+          play,
+          artist: album.artist,
+          album,
+        })
       }
     />
+  );
+}
+
+/** A release as the liked list holds albums. */
+export function releaseCard(release: Release, artwork = release.artwork_url): AlbumCard {
+  return {
+    id: release.id,
+    title: release.title,
+    artist: release.artist,
+    year: Number(release.release_date.slice(0, 4)) || null,
+    song_count: release.track_count,
+    artwork_url: artwork,
+    in_library: release.in_library,
+  };
+}
+
+/** The heart of an album. `hint` is what the album's own answer says about it. */
+export function AlbumHeart({ album, hint }: { album: AlbumCard; hint?: boolean }) {
+  const app = useApp();
+  const liked = useAlbumLiked(album.id, hint);
+  if (!canLikeAlbum(app, album.id)) return null;
+  return (
+    <IconButton
+      label={liked ? "Unlike this album" : "Like this album"}
+      className={liked ? "is-liked" : ""}
+      aria-pressed={liked}
+      onClick={() => void app.actions.toggleAlbumStar(album, hint)}
+    >
+      <Heart size={20} fill={liked ? "currentColor" : "none"} />
+    </IconButton>
   );
 }
 
@@ -140,6 +180,7 @@ export function ReleaseTile({ release, byArtist }: { release: Release; byArtist?
           tracks: async () => (await app.companion.album(release.id)).tracks,
           play,
           artist: release.artist,
+          album: releaseCard(release),
         })
       }
     />
@@ -160,30 +201,14 @@ export function ArtistTile({ artist, subtitle }: { artist: ArtistCard; subtitle?
       onPlay={radio}
       menu={() =>
         collectionMenu(app, {
-          tracks: async () => artistSongs(app, artist.name),
-          play: (shuffle) =>
-            void artistSongs(app, artist.name).then((tracks) =>
-              tracks.length
-                ? app.playback.playTracks(tracks, 0, { contextTitle: artist.name, shuffle })
-                : radio()
-            ),
+          tracks: () => app.artists.allSongs(artist.name),
+          play: (shuffle) => void app.playArtist(artist.name, shuffle),
           radio,
           hideArtist: artist.name,
         })
       }
     />
   );
-}
-
-/** The songs of one artist: the server's artist page when it has one, else the library. */
-export async function artistSongs(app: ReturnType<typeof useApp>, name: string): Promise<Track[]> {
-  if (app.session.capabilities.features?.includes("artist_pages")) {
-    const profile = await app.companion.artist(name);
-    return profile.library_tracks.length ? profile.library_tracks : profile.top_tracks;
-  }
-  await app.library.loadSongs();
-  const needle = name.toLowerCase();
-  return app.library.store.get().songs.filter((t) => t.artist.toLowerCase() === needle);
 }
 
 export function MixTile({ mix }: { mix: MixCard }) {

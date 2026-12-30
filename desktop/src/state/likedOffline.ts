@@ -8,6 +8,7 @@ import type { CachedTrackRecord, Track } from "../types/cadence";
 import type { DownloadManager } from "./downloads";
 import type { LibraryController } from "./library";
 import type { Settings } from "./settings";
+import { likedAt } from "./sort";
 
 /** A generous guess for a song of unknown size (320 kbit/s). */
 const BYTES_PER_SECOND = 40_000;
@@ -32,8 +33,6 @@ export interface LikedOfflinePlan {
   download: Track | null;
   remove: string[];
 }
-
-const likedAt = (track: Track): number => Date.parse(track.starred_at ?? "") || 0;
 
 /** Newest like first. Songs without a date keep the order they came in, in which new likes lead. */
 export function newestLikesFirst(liked: Track[]): Track[] {
