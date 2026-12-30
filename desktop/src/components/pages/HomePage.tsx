@@ -80,8 +80,17 @@ export function HomePage() {
 
   const moods = visibleMoods.map((mood) => ({ value: mood, label: mood }));
   const feed = homeFeed;
+  const mixes = feed?.made_for_you ?? [];
+  // Playlists of songs the listener does not have yet, apart from the mixes of their own music.
+  const discovery = mixes.filter((m) => m.kind === "discovery");
+  const own = mixes.filter((m) => m.kind !== "discovery");
   const empty =
-    feed && !feed.speed_dial.length && !feed.quick_picks.length && !feed.listen_again.length && !feed.new_in_library.length;
+    feed &&
+    !discovery.length &&
+    !feed.speed_dial.length &&
+    !feed.quick_picks.length &&
+    !feed.listen_again.length &&
+    !feed.new_in_library.length;
 
   return (
     <div className="page">
@@ -101,6 +110,12 @@ export function HomePage() {
         </EmptyState>
       ) : (
         <>
+          {discovery.length ? (
+            <Section title="New music for you">
+              <CardGrid items={discovery} render={(mix) => <MixTile key={mix.id} mix={mix} />} />
+            </Section>
+          ) : null}
+
           {feed.speed_dial.length ? (
             <Section title="Shortcuts">
               <div className="shortcuts">
@@ -124,9 +139,9 @@ export function HomePage() {
             </Section>
           ) : null}
 
-          {feed.made_for_you.length ? (
+          {own.length ? (
             <Section title="Made for you">
-              <CardGrid items={feed.made_for_you} render={(mix) => <MixTile key={mix.id} mix={mix} />} />
+              <CardGrid items={own} render={(mix) => <MixTile key={mix.id} mix={mix} />} />
             </Section>
           ) : null}
 
