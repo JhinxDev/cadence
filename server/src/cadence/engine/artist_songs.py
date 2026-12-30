@@ -1,7 +1,8 @@
 """Every song by one artist, from every place that knows some.
 
 The catalog's top list, the songs on each release and the operator's own source are read once per
-artist in the background, and what they found is kept for a day. What the listener owns and likes
+artist in the background, and what they found is kept for a day, or for a few minutes when
+the operator's source failed. What the listener owns and likes
 is laid over that each time it is shown.
 """
 
@@ -30,6 +31,7 @@ logger = logging.getLogger("cadence.engine")
 
 _WAIT_SEC = 2.5
 _KEEP_SEC = 86400
+_KEEP_SHORT_SEC = 600  # For a list the operator's source is missing from
 _TOP_SONGS = 100
 _RELEASES = 300
 _FROM_SOURCE = 500
@@ -137,6 +139,7 @@ class _Reading:
     songs: dict[str, Song] = field(default_factory=dict)
     waiting: int = 0
     task: asyncio.Task[None] | None = None
+    short: bool = False  # The operator's source failed or is resting
 
 
 class ArtistSongs:
@@ -150,19 +153,20 @@ class ArtistSongs:
     async def aclose(self) -> None:
         await self._running.aclose()
 
-    async def read(self, name: str, titles: list[str]) -> Discography:
+    async def read(self, name: str, titles: list[str], *, listener: str) -> Discography:
         """Every song known by now. A long discography is finished in the background.
 
-        ``titles`` are songs the artist is known for, which tell apart artists who share a name.
+        ``titles`` are songs the listener knows the artist for, which tell apart artists who share
+        a name. That makes a list the listener's own: another may mean another artist.
         """
-        key = artist_key(name)
+        key = f"{listener}:{artist_key(name)}"
         stored = await self.db.get_cache(f"artist-songs:{key}")
         if stored is not None:
             songs = [
                 Song(TrackDTO.model_validate(s["track"]), s["rank"], s["released"])
                 for s in stored["songs"]
             ]
-            return Discography(stored["name"], songs, complete=True)
+            return Discography(stored["name"], songs, stored.get("complete", True))
 
         reading = self._readings.get(key) or self._start(key, name, titles)
         assert reading.task is not None
@@ -174,7 +178,8 @@ class ArtistSongs:
             reading.waiting -= 1
             # Once nobody waits for it, other pages' lookups go first
             reading.pace.can_wait = reading.waiting == 0
-        return Discography(reading.name, list(reading.songs.values()), reading.task.done())
+        complete = reading.task.done() and not reading.short
+        return Discography(reading.name, list(reading.songs.values()), complete)
 
     def _start(self, key: str, name: str, titles: list[str]) -> _Reading:
         with without_hurry() as pace:
@@ -188,7 +193,7 @@ class ArtistSongs:
 
     async def _identify(self, name: str, titles: list[str]) -> dict[str, Any] | None:
         """The catalog's artist of exactly this name. ``titles`` can tell namesakes apart."""
-        return await self.catalog.find_exact_artist(name)
+        return await self.catalog.find_exact_artist(name, titles=titles)
 
     async def _collect(self, key: str, name: str, titles: list[str], reading: _Reading) -> None:
         wanted = artist_key(name)
@@ -215,7 +220,7 @@ class ArtistSongs:
                 sources.append(self._releases(artist, wanted, reading))
             await asyncio.gather(*(_part(source) for source in sources))
 
-        if whole and lookups.reliable:
+        if reading.short or (whole and lookups.reliable):
             songs = [
                 {
                     "track": s.track.model_dump(mode="json", exclude_none=True),
@@ -224,8 +229,9 @@ class ArtistSongs:
                 }
                 for s in reading.songs.values()
             ]
-            payload = {"name": reading.name, "songs": songs}
-            await self.db.set_cache(f"artist-songs:{key}", payload, _KEEP_SEC)
+            payload = {"name": reading.name, "songs": songs, "complete": not reading.short}
+            keep = _KEEP_SHORT_SEC if reading.short else _KEEP_SEC
+            await self.db.set_cache(f"artist-songs:{key}", payload, keep)
 
     async def _add(self, reading: _Reading, songs: list[Song]) -> None:
         # Stored first, so a song can be played as soon as it is listed
@@ -271,6 +277,7 @@ class ArtistSongs:
         self, name: str, titles: list[str], wanted: str, reading: _Reading
     ) -> None:
         found = await self.similar.artist_songs(name, titles, limit=_FROM_SOURCE)
-        credited = [s for s in found if credits(s.artist, s.title, wanted)]
+        reading.short = found is None
+        credited = [s for s in found or [] if credits(s.artist, s.title, wanted)]
         tracks = await self.similar.to_tracks(credited, limit=_FROM_SOURCE)
         await self._add(reading, [Song(t, released=str(t.year or "")) for t in tracks])

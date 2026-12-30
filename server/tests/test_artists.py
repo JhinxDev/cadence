@@ -301,9 +301,9 @@ async def test_the_page_looks_the_artist_up_once_and_the_rest_together(
     looked_up: list[str] = []
     find = service.catalog.find_exact_artist
 
-    async def _find(name: str):
+    async def _find(name: str, **kwargs):
         looked_up.append(name)
-        return await find(name)
+        return await find(name, **kwargs)
 
     monkeypatch.setattr(service.catalog, "find_exact_artist", _find)
     for part in (
@@ -351,7 +351,7 @@ async def test_a_part_that_hangs_is_left_out_and_asked_again(
 async def test_a_hanging_identity_lookup_still_shows_the_library(service, monkeypatch) -> None:
     monkeypatch.setattr(services_module, "_ARTIST_PAGE_WAIT_SEC", 0.2)
 
-    async def _hang(name: str):
+    async def _hang(name: str, **kwargs):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(service.catalog, "find_exact_artist", _hang)

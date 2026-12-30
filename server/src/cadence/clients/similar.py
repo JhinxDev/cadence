@@ -19,7 +19,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from cadence.clients.catalog import ExternalCatalogClient, normalize_key
+from cadence.clients.catalog import ExternalCatalogClient, current_pace, normalize_key
 from cadence.db import Database
 from cadence.engine.cache import SingleFlight
 from cadence.models import TrackDTO
@@ -29,6 +29,7 @@ logger = logging.getLogger("cadence.similar")
 _DAY = 86400
 _TIMEOUT_SEC = 15.0
 _AT_ONCE = 4
+_AT_ONCE_UNHURRIED = 2  # So that a page's question never queues behind them all
 _SIMILAR_TTL_SEC = 5 * _DAY
 _SONGS_TTL_SEC = _DAY
 _NOTHING_TTL_SEC = 6 * 3600
@@ -111,6 +112,7 @@ class SimilarSongs:
         self.plays_anything = plays_anything
         self._running = SingleFlight()
         self._slots = asyncio.Semaphore(_AT_ONCE)
+        self._unhurried = asyncio.Semaphore(_AT_ONCE_UNHURRIED)
         self._failed_in_a_row = 0
         self._resting_until = 0.0
 
@@ -120,8 +122,11 @@ class SimilarSongs:
 
     async def similar(
         self, artist: str, title: str, *, album: str = "", duration_sec: int = 0, limit: int = 50
-    ) -> list[SimilarSong]:
-        """Songs that go with this one, the closest first, without the song itself."""
+    ) -> list[SimilarSong] | None:
+        """Songs that go with this one, the closest first, without the song itself.
+
+        None when the program failed or is resting, which says nothing about the song.
+        """
         question = {
             "action": "similar",
             "artist": artist,
@@ -132,12 +137,23 @@ class SimilarSongs:
         }
         own = normalize_key(artist, title)
         songs = await self._ask(f"similar:{own}:{limit}", question, _SIMILAR_TTL_SEC)
-        return [s for s in songs if s.key != own]
+        return None if songs is None else [s for s in songs if s.key != own]
+
+    async def kept_similar(
+        self, artist: str, title: str, *, limit: int = 50
+    ) -> list[SimilarSong] | None:
+        """What it said before, without asking. None when there is no such answer."""
+        own = normalize_key(artist, title)
+        songs = await self._kept(f"similar:{own}:{limit}")
+        return None if songs is None else [s for s in songs if s.key != own]
 
     async def artist_songs(
         self, artist: str, titles: Iterable[str] = (), *, limit: int = 300
-    ) -> list[SimilarSong]:
-        """Every song by an artist. ``titles`` tells apart artists who share a name."""
+    ) -> list[SimilarSong] | None:
+        """Every song by an artist. ``titles`` tells apart artists who share a name.
+
+        None when the program failed or is resting.
+        """
         known = list(titles)[:5]
         question = {"action": "artist_songs", "artist": artist, "titles": known, "limit": limit}
         key = f"artist_songs:{normalize_key(artist, '')}:{limit}"
@@ -165,25 +181,30 @@ class SimilarSongs:
         rows = await self.catalog.search_tracks(f"{song.artist} {song.title}", limit=5)
         return next((t for t in rows if normalize_key(t.artist, t.title) == song.key), None)
 
-    async def _ask(self, key: str, question: dict[str, Any], ttl: int) -> list[SimilarSong]:
+    async def _kept(self, key: str) -> list[SimilarSong] | None:
+        cached = await self.db.get_cache(f"song-source:{key}")
+        return None if cached is None else self._read({"songs": cached})
+
+    async def _ask(self, key: str, question: dict[str, Any], ttl: int) -> list[SimilarSong] | None:
         if not self.is_enabled:
             return []
         cache_key = f"song-source:{key}"
-        cached = await self.db.get_cache(cache_key)
-        if cached is not None:
-            return self._read({"songs": cached})
+        if (kept := await self._kept(key)) is not None:
+            return kept
         if time.monotonic() < self._resting_until:
-            return []
+            return None
 
-        async def _run() -> list[SimilarSong]:
-            async with self._slots:
+        async def _run() -> list[SimilarSong] | None:
+            pace = current_pace()
+            behind = pace is not None and pace.can_wait
+            async with self._unhurried if behind else contextlib.nullcontext(), self._slots:
                 answer = await self._run_program(question)
             if answer is None:
                 self._failed_in_a_row += 1
                 if self._failed_in_a_row >= _REST_AFTER:
                     self._resting_until = time.monotonic() + _REST_SEC
                     self._failed_in_a_row = 0
-                return []
+                return None
             self._failed_in_a_row = 0
             songs = self._read(answer)
             payload = [s.model_dump(exclude_none=True) for s in songs]

@@ -24,6 +24,7 @@ from cadence.engine.mixes import FAMILIAR_SHARE, discoveries, favourites
 from cadence.engine.neighbours import Seed, asked_strands, interleave, playable
 from cadence.engine.sequence import blend
 from cadence.engine.taste import TasteProfile, normalize_mood
+from cadence.engine.waiting import own_time, time_left
 from cadence.models import RadioMode, TrackDTO
 
 logger = logging.getLogger("cadence.engine")
@@ -31,8 +32,8 @@ logger = logging.getLogger("cadence.engine")
 MODES: tuple[RadioMode, ...] = ("familiar", "balanced", "discover")
 _DAY = 86400
 _KNOWN_SONGS = 300  # Many hours of music. The whole library in every radio would fill the memory
-_PATIENCE_SEC = 3.0  # The longest a new radio waits for the similar songs program
 _ENOUGH = 20  # Songs from the program that let a radio start while the catalog is still looking
+_PATIENCE_SEC = 3.0  # The longest a radio waits for the similar songs program
 _SEEDS = 3
 _PROGRAM_SONGS = 80
 _COMES_BACK_EVERY = 5
@@ -114,6 +115,7 @@ class RadioBuilder:
 
     def _start(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         async def _run() -> None:
+            own_time()  # The radio stops waiting, the work goes on
             try:
                 await work
             except Exception:
@@ -122,7 +124,10 @@ class RadioBuilder:
         return asyncio.create_task(_run())
 
     async def _wait(self, *tasks: asyncio.Task[None]) -> None:
-        await asyncio.wait(tasks, timeout=_PATIENCE_SEC)
+        left = time_left()
+        await asyncio.wait(
+            tasks, timeout=_PATIENCE_SEC if left is None else min(left, _PATIENCE_SEC)
+        )
 
     async def create(
         self, profile: TasteProfile, password: str, seed: dict[str, Any], rng: random.Random
@@ -133,7 +138,7 @@ class RadioBuilder:
         mood = normalize_mood(seed.get("mood"))
 
         if not credit:
-            shelf = await self.discovery_pool(profile, mood, patience=_PATIENCE_SEC)
+            shelf = await self.discovery_pool(profile, mood)
             pool.known = self._rested(profile, favourites(profile, profile.mood_songs(mood), rng))
             pool.fresh = discoveries(profile, shelf, rng, limit=90)
             return pool
@@ -162,7 +167,7 @@ class RadioBuilder:
             await explored
         if len(pool.fresh) < 12:
             # A seed the catalog barely knows still deserves more than a handful of songs
-            shelf = await self.discovery_pool(profile, "All", patience=_PATIENCE_SEC)
+            shelf = await self.discovery_pool(profile, "All")
             pool.fresh += discoveries(profile, shelf, rng, limit=40)
             pool.fresh = unique(pool.fresh)
 
@@ -234,7 +239,9 @@ class RadioBuilder:
         self, profile: TasteProfile, seeds: list[TrackDTO], rng: random.Random
     ) -> tuple[list[TrackDTO], list[TrackDTO]]:
         """New and owned songs that go with these, the closest first."""
-        strands, _ = await asked_strands(self.similar, profile, [Seed(t, 1.0) for t in seeds])
+        strands, _ = await asked_strands(
+            self.similar, profile, [Seed(t, 1.0) for t in seeds], unhurried=True
+        )
         fresh = unique(interleave([s.songs for s in strands]))
         # Closest first, with only a light shuffle, so two radios from one song differ a little
         order = sorted(range(len(fresh)), key=lambda i: i + rng.uniform(0.0, 3.0))

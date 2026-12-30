@@ -107,21 +107,22 @@ async def test_nothing_found_is_an_answer_too(source) -> None:
 
 
 @pytest.mark.parametrize("title", ["Crash", "Gibberish", "List", "Hang"])
-async def test_a_program_that_fails_finds_nothing(source, monkeypatch, title) -> None:
+async def test_a_program_that_fails_says_so(source, monkeypatch, title) -> None:
     if title == "Hang":
         monkeypatch.setattr(similar, "_TIMEOUT_SEC", 0.5)
-    assert await source.similar("Amber Vessel", title) == []
+    assert await source.similar("Amber Vessel", title) is None, "not the same as nothing"
 
 
 async def test_a_broken_program_gets_a_rest(source) -> None:
     for number in range(5):
-        assert await source.similar(f"Artist {number}", "Crash") == []
+        assert await source.similar(f"Artist {number}", "Crash") is None
+    assert await source.artist_songs("Amber Vessel") is None, "resting"
     assert len(_runs(source)) == 3
 
 
-async def test_a_missing_program_finds_nothing(service, tmp_path) -> None:
+async def test_a_missing_program_counts_as_failed(service, tmp_path) -> None:
     source = SimilarSongs(service.db, service.catalog, str(tmp_path / "missing"))
-    assert await source.similar("Amber Vessel", "Kite") == []
+    assert await source.similar("Amber Vessel", "Kite") is None
 
 
 async def test_every_song_by_an_artist(source) -> None:

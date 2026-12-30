@@ -178,7 +178,7 @@ def is_discovery(track_id: str) -> bool:
 
 
 class ArtistCatalog(BaseModel):
-    """What the catalog says about an artist. The same for every listener, so kept a while."""
+    """What the catalog says about an artist, kept a while."""
 
     facts: dict[str, Any] | None = None
     top: list[TrackDTO] = []
@@ -1147,9 +1147,9 @@ class CadenceService:
         )
 
     async def artist(self, who: Listener, name: str) -> ArtistProfileResponse:
-        profile, catalog = await asyncio.gather(
-            self.engine.profile(who.username, who.password), self._artist_catalog(name)
-        )
+        profile = await self.engine.profile(who.username, who.password)
+        titles = profile.known_titles(name)
+        catalog = await self._artist_catalog(name, titles, listener=who.username)
         key = artist_key(name)
         info = catalog.facts or profile.facts.get(key) or {}
         own = sorted(profile.library.songs_by(name), key=lambda t: t.play_count or 0, reverse=True)
@@ -1182,26 +1182,32 @@ class CadenceService:
             ],
         )
 
-    async def _artist_catalog(self, name: str) -> ArtistCatalog:
-        """The catalog's side of an artist page. A part that hangs is left out and asked again."""
-        cache_key = f"artist-page:{artist_key(name)}"
+    async def _artist_catalog(
+        self, name: str, titles: list[str], *, listener: str
+    ) -> ArtistCatalog:
+        """The catalog's side of an artist page. A part that hangs is left out and asked again.
+
+        ``titles``, songs the listener knows the artist for, decide between namesakes. So the
+        page is kept for that listener: another may mean another artist of this name.
+        """
+        cache_key = f"artist-page:{listener}:{artist_key(name)}"
         if (stored := await self.db.get_cache(cache_key)) is not None:
             return ArtistCatalog.model_validate(stored)
         deadline = asyncio.get_running_loop().time() + _ARTIST_PAGE_WAIT_SEC
         with count_lookups() as lookups:
             try:
                 # Asked first and once: the other lookups then find the answer waiting
-                found = await _by(deadline, self.catalog.find_exact_artist(name))
+                found = await _by(deadline, self.catalog.find_exact_artist(name, titles=titles))
             except TimeoutError:
                 return ArtistCatalog()
             if found is None:
                 return ArtistCatalog()
             top_of = f"ext:deezer-artist:{found['id']}"
             parts = await asyncio.gather(
-                _by(deadline, self.catalog.get_artist_facts(name)),
+                _by(deadline, self.catalog.get_artist_facts(name, titles=titles)),
                 _by(deadline, self.catalog.get_artist_top_tracks(top_of, limit=20)),
-                _by(deadline, self.catalog.get_artist_releases(name)),
-                _by(deadline, self.catalog.get_related_artists(name, limit=12)),
+                _by(deadline, self.catalog.get_artist_releases(name, titles=titles)),
+                _by(deadline, self.catalog.get_related_artists(name, limit=12, titles=titles)),
                 return_exceptions=True,
             )
         for part in parts:
@@ -1225,7 +1231,7 @@ class CadenceService:
             self.db.get_like_events(who.username),
         )
         own = sorted(profile.library.songs_by(name), key=lambda t: t.play_count or 0, reverse=True)
-        found = await self.discography.read(name, [t.title for t in own[:5]])
+        found = await self.discography.read(name, profile.known_titles(name), listener=who.username)
         if found.complete and not own and not found.songs:
             raise ServiceError(404, f"Nothing found for {name}.")
         liked = catalog_likes(events)

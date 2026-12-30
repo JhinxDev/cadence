@@ -20,6 +20,7 @@ from cadence.clients.similar import SimilarSong, SimilarSongs
 from cadence.engine.candidates import gather_ok, is_fresh, pick_songs, unique, weighted_sample
 from cadence.engine.sequence import blend, sampled
 from cadence.engine.taste import TasteProfile, is_vibe
+from cadence.engine.waiting import program_patience
 from cadence.models import ArtistCardDTO, TrackDTO
 
 POOL_SEEDS = 16
@@ -60,6 +61,7 @@ class Strand:
     artists: set[str] = field(default_factory=set)  # Who is around it
     genre: str | None = None
     owned: list[TrackDTO] = field(default_factory=list)  # The listener's songs among the named
+    answered: bool = True  # False when the program failed or hasn't answered yet
 
 
 def seed_songs(
@@ -127,25 +129,32 @@ def seed_songs(
 
 
 async def ask(
-    similar: SimilarSongs, songs: Sequence[TrackDTO], *, patience: float | None = None
-) -> tuple[list[list[SimilarSong]], list[asyncio.Task]]:
-    """What goes with each song, all asked at once.
+    similar: SimilarSongs, songs: Sequence[TrackDTO], *, unhurried: bool = False
+) -> tuple[list[list[SimilarSong] | None], list[asyncio.Task]]:
+    """What goes with each song, all asked at once. None: it failed or hasn't answered yet.
 
-    Answers slower than ``patience`` count as empty for now. Their tasks keep running and are
-    returned, so the caller can hold on to them.
+    Answers that were kept cost nothing. When a page may be waiting, the others get a short while.
+    Those still running are returned as tasks, so the caller can hold on to them.
     """
-    tasks = [
-        asyncio.create_task(
+    answers = [
+        await similar.kept_similar(t.artist, t.title, limit=ASKED) if similar.is_enabled else []
+        for t in songs
+    ]
+    tasks = {
+        i: asyncio.create_task(
             similar.similar(
                 t.artist, t.title, album=t.album, duration_sec=t.duration_sec, limit=ASKED
             )
         )
-        for t in songs
-    ]
+        for i, t in enumerate(songs)
+        if answers[i] is None
+    }
     if tasks:
-        await asyncio.wait(tasks, timeout=patience)
-    answers = [t.result() if t.done() and not t.exception() else [] for t in tasks]
-    return answers, [t for t in tasks if not t.done()]
+        await asyncio.wait(tasks.values(), timeout=None if unhurried else program_patience())
+    for i, task in tasks.items():
+        if task.done() and not task.exception():
+            answers[i] = task.result()
+    return answers, [t for t in tasks.values() if not t.done()]
 
 
 async def asked_strands(
@@ -153,16 +162,17 @@ async def asked_strands(
     profile: TasteProfile,
     seeds: Sequence[Seed],
     *,
-    patience: float | None = None,
+    unhurried: bool = False,
 ) -> tuple[list[Strand], list[asyncio.Task]]:
     """The program's side of each seed. Its songs aren't playable yet, see ``playable``."""
-    answers: list[list[SimilarSong]] = [[] for _ in seeds]
+    answers: list[list[SimilarSong] | None] = [[] for _ in seeds]
     late: list[asyncio.Task] = []
     if similar is not None and similar.is_enabled:
-        answers, late = await ask(similar, [s.track for s in seeds], patience=patience)
+        answers, late = await ask(similar, [s.track for s in seeds], unhurried=unhurried)
     own = {normalize_key(s.track.artist, s.track.title) for s in seeds}
     strands = []
-    for seed, songs in zip(seeds, answers, strict=True):
+    for seed, answer in zip(seeds, answers, strict=True):
+        songs = answer or []
         named = [
             song.to_track().model_copy(update={"reason": f"Goes with {seed.label}"})
             for song in songs
@@ -178,6 +188,7 @@ async def asked_strands(
                 owned=[
                     profile.library.by_key[s.key] for s in songs if s.key in profile.library.by_key
                 ],
+                answered=answer is not None,
             )
         )
     return strands, late
@@ -285,17 +296,16 @@ async def playable(similar: SimilarSongs | None, tracks: list[TrackDTO]) -> list
 
 
 async def song_neighbours(
-    similar: SimilarSongs,
-    profile: TasteProfile,
-    seeds: Sequence[Seed],
-    *,
-    limit: int,
-    patience: float | None = None,
-) -> tuple[list[TrackDTO], list[asyncio.Task]]:
-    """New songs that go with the seeds, at most two by one artist, best first."""
-    strands, late = await asked_strands(similar, profile, seeds, patience=patience)
+    similar: SimilarSongs, profile: TasteProfile, seeds: Sequence[Seed], *, limit: int
+) -> tuple[list[TrackDTO], list[asyncio.Task], bool]:
+    """New songs that go with the seeds, at most two by one artist, best first.
+
+    Also the questions still running, and whether every seed was answered.
+    """
+    strands, late = await asked_strands(similar, profile, seeds)
     tracks = await playable(similar, capped(tally(profile, strands), limit=limit))
-    return [t for t in tracks if is_fresh(t, profile)], late
+    fresh = [t for t in tracks if is_fresh(t, profile)]
+    return fresh, late, all(s.answered for s in strands)
 
 
 def _overlap(a: set[str], b: set[str]) -> float:

@@ -77,6 +77,17 @@ class Pace:
 _pace: ContextVar[Pace] = ContextVar("catalog_pace")
 
 
+def current_pace() -> Pace | None:
+    return _pace.get(None)
+
+
+def hurry(pace: Pace | None) -> None:
+    """Call when joining work another caller started: if a page is waiting now, so is the work."""
+    mine = _pace.get(None)
+    if pace is not None and (mine is None or not mine.can_wait):
+        pace.can_wait = False
+
+
 @contextmanager
 def without_hurry() -> Iterator[Pace]:
     """Lookups made inside, also by tasks started there, let everyone else go first."""
@@ -256,11 +267,11 @@ class ExternalCatalogClient:
         self._recent_calls: deque[float] = deque(maxlen=_DEEZER_BURST)
         self._in_a_hurry = 0
         self._servers: defaultdict[str, _Server] = defaultdict(_Server)
-        self._inflight: dict[str, asyncio.Task[Any]] = {}
+        self._inflight: dict[str, tuple[asyncio.Task[Any], Pace | None]] = {}
 
     async def aclose(self) -> None:
         """Stop running lookups, so none of them writes to a closed database."""
-        running = list(self._inflight.values())
+        running = [task for task, _ in self._inflight.values()]
         for task in running:
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
@@ -280,10 +291,12 @@ class ExternalCatalogClient:
             return cached
         running = self._inflight.get(cache_key)
         if running is None:
-            running = asyncio.create_task(self._fetch(cache_key, url, params, ttl_seconds))
-            self._inflight[cache_key] = running
-            running.add_done_callback(lambda _: self._inflight.pop(cache_key, None))
-        answer = await asyncio.shield(running)
+            task = asyncio.create_task(self._fetch(cache_key, url, params, ttl_seconds))
+            running = self._inflight[cache_key] = (task, current_pace())
+            task.add_done_callback(lambda _: self._inflight.pop(cache_key, None))
+        else:
+            hurry(running[1])
+        answer = await asyncio.shield(running[0])
         if answer is _NO_ANSWER:
             if counted is not None:
                 counted.failed += 1
