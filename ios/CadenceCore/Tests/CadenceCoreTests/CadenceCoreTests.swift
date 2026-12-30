@@ -426,23 +426,65 @@ final class CadenceCoreTests: XCTestCase {
     }
 
     @MainActor
-    func testAudioPlaybackControllerDemoTogglePlayPauseAndRepeatOne() {
-        let rig = Rig(account: DemoCatalog.demoAccount)
+    func testTheDemoPlaysItsOwnMusic() async throws {
+        let rig = Rig(account: DemoCatalog.demoAccount, network: .offline)
         let controller = rig.player
+        defer { controller.setAccount(nil) }
         controller.play(tracks: DemoCatalog.libraryTracks, startAt: 0)
+        XCTAssertEqual(controller.state, .loading)
+        await controller.settle()
+
+        let deck = rig.start(duration: 204)
+        let file = try XCTUnwrap(deck.url)
+        XCTAssertTrue(file.isFileURL)
+        XCTAssertEqual(try Data(contentsOf: file).prefix(4), Data("RIFF".utf8))
         XCTAssertTrue(controller.isPlaying)
+        XCTAssertGreaterThan(rig.system.activations, 0, "Sound needs the audio session")
+        rig.listen(to: 10)
+        XCTAssertEqual(controller.currentTime, 10, "The clock moves")
 
         controller.togglePlayPause()
         XCTAssertFalse(controller.isPlaying)
-
         controller.togglePlayPause()
         XCTAssertTrue(controller.isPlaying)
 
         controller.setRepeatMode(.one)
         controller.next()
+        await controller.settle()
         XCTAssertEqual(controller.queue.currentTrack?.id, "demo-lib-2")
+        rig.start(duration: 180)
         XCTAssertTrue(controller.isPlaying)
-        XCTAssertTrue(rig.decks.all.isEmpty, "The demo plays no audio")
+        XCTAssertNotEqual(rig.decks.live.url, file)
+    }
+
+    @MainActor
+    func testADemoSongSkippedWhileItIsWrittenDoesNotStart() async {
+        let rig = Rig(account: DemoCatalog.demoAccount)
+        defer { rig.player.setAccount(nil) }
+        rig.player.play(tracks: DemoCatalog.libraryTracks, startAt: 0)
+        rig.player.next()
+        rig.player.pause()
+        await rig.player.settle()
+
+        XCTAssertEqual(rig.player.queue.currentTrack?.id, "demo-lib-2")
+        XCTAssertEqual(rig.decks.live.url?.lastPathComponent, "demo-lib-2.wav")
+        rig.decks.live.ready(duration: 180)
+        XCTAssertFalse(rig.decks.live.isPlaying)
+    }
+
+    func testDemoTunesLastAsLongAsTheirSongAndDiffer() {
+        let first = DemoTune.wav(id: "demo-lib-1", seconds: 60)
+        XCTAssertEqual(first.count, 44 + 60 * DemoTune.rate * 2)
+        XCTAssertEqual(first, DemoTune.wav(id: "demo-lib-1", seconds: 60))
+        XCTAssertNotEqual(first, DemoTune.wav(id: "demo-lib-2", seconds: 60))
+
+        let samples = first.dropFirst(44).withUnsafeBytes { bytes in
+            (0..<(bytes.count / 2)).map { Int(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self))) }
+        }
+        let peak = samples.map(abs).max() ?? 0
+        XCTAssertGreaterThan(peak, 9_000, "Loud enough to hear")
+        XCTAssertLessThan(peak, 32_000, "Never clipped")
+        XCTAssertLessThan(abs(samples.last ?? 0), 50, "Fades out")
     }
 
     func testHomeFeedAndSearchHomeBackwardAndV040Decoding() throws {

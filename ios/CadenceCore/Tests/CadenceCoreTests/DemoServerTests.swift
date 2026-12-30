@@ -328,7 +328,7 @@ final class DemoServerTests: XCTestCase {
     }
 
     func testDemoDownloadsFinishOrFailWithAReason() async throws {
-        let server = DemoServer()
+        let server = DemoServer(unavailable: ["ext:deezer:2004"])
         let services = makeServices(
             server, downloads: DemoDownloadTransport(demo: server, live: FakeDownloadTransport(), delay: 0.01)
         )

@@ -249,7 +249,9 @@ struct Rig {
             scheduler: scheduler,
             system: system,
             makeDeck: { decks.make() },
-            settings: settings
+            settings: settings,
+            demoSongsDirectory: FileManager.default.temporaryDirectory
+                .appendingPathComponent("cadence-demo-songs-\(UUID().uuidString)")
         )
         player.setAccount(account, capabilities: capabilities)
         self.transport = transport

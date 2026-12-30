@@ -135,6 +135,7 @@ public final class AudioPlaybackController {
     @ObservationIgnored private var isSeeking = false
     @ObservationIgnored private var seekSerial = 0
     @ObservationIgnored private var loadSerial = 0
+    @ObservationIgnored private let demoSongs: DemoSongs
 
     @ObservationIgnored private var standby: Standby?
     @ObservationIgnored private var failedStandbyEntryId: String?
@@ -179,7 +180,8 @@ public final class AudioPlaybackController {
         scheduler: PlaybackScheduler? = nil,
         system: PlaybackSystem? = nil,
         makeDeck: (@MainActor () -> AudioDeck)? = nil,
-        settings: PlaybackSettings = PlaybackSettings()
+        settings: PlaybackSettings = PlaybackSettings(),
+        demoSongsDirectory: URL? = nil
     ) {
         let network = network ?? NetworkStatusCenter()
         self.apiClient = apiClient
@@ -189,6 +191,7 @@ public final class AudioPlaybackController {
         self.system = system
         self.makeDeck = makeDeck ?? Self.defaultDeck
         self.settings = settings
+        self.demoSongs = DemoSongs(directory: demoSongsDirectory)
         network.addObserver { [weak self] status in
             self?.networkChanged(status)
         }
@@ -226,6 +229,7 @@ public final class AudioPlaybackController {
             // Its address carries the old token.
             discardStandby()
         }
+        if self.account?.isDemo == true, account?.isDemo != true { demoSongs.removeAll() }
         self.account = account
         self.capabilities = capabilities
         applyVolumes()
@@ -687,7 +691,16 @@ public final class AudioPlaybackController {
 
     /// Asks the server to get the coming catalog songs ready. Each one is asked for once.
     public func prefetchUpcoming(limit: Int = 3) {
-        guard let account, network.status.isOnline else { return }
+        guard let account else { return }
+        if account.isDemo {
+            let next = queue.upNextTracks.prefix(2).filter { demoSongs.file(for: $0) == nil }
+            guard !next.isEmpty else { return }
+            run { [demoSongs] in
+                for track in next { _ = await demoSongs.make(track) }
+            }
+            return
+        }
+        guard network.status.isOnline else { return }
         var coming: [String] = []
         for track in queue.upNextTracks where !track.inLibrary && track.id.hasPrefix("ext:") {
             if offline?.localFileURL(for: track.id) != nil { continue }
@@ -718,6 +731,7 @@ public final class AudioPlaybackController {
     private func sourceURL(for track: Track) -> URL? {
         if let local = offline?.localFileURL(for: track.id) { return local }
         guard let account else { return track.previewURL.flatMap(URL.init(string:)) }
+        if account.isDemo { return demoSongs.file(for: track) }
         let quality = network.status.isExpensive ? settings.mobileQuality : settings.wifiQuality
         return apiClient.streamURL(account: account, track: track, subsonic: subsonicClient, quality: quality)
     }
@@ -761,14 +775,12 @@ public final class AudioPlaybackController {
         currentTime = position
         duration = TimeInterval(max(track.durationSec, 1))
 
-        if account?.isDemo == true {
-            state = wantsToPlay ? .playing : .paused
-            announceTrack()
-            publishNowPlaying()
-            return
-        }
         guard let url = sourceURL(for: track) else {
-            unplayable("This song has no audio source.")
+            if account?.isDemo == true {
+                writeDemoSong(for: entry)
+            } else {
+                unplayable("This song has no audio source.")
+            }
             return
         }
         if !url.isFileURL && !network.status.isOnline {
@@ -811,6 +823,28 @@ public final class AudioPlaybackController {
         announceTrack()
         publishNowPlaying()
         persist(force: true)
+    }
+
+    /// The demo's music is written when a song is played for the first time.
+    private func writeDemoSong(for entry: QueueEntry) {
+        releaseDeck()
+        if wantsToPlay {
+            system?.activate()
+            beginBackground()
+        }
+        state = wantsToPlay ? .loading : .paused
+        announceTrack()
+        publishNowPlaying()
+        let serial = loadSerial
+        run { [weak self, demoSongs] in
+            let file = await demoSongs.make(entry.track)
+            guard let self, serial == self.loadSerial, self.queue.currentEntry?.id == entry.id else { return }
+            if file != nil {
+                self.startCurrent(at: self.currentTime)
+            } else {
+                self.unplayable("This song could not be stored on this iPhone.")
+            }
+        }
     }
 
     /// Makes the prepared deck the playing one. The queue already stands on its song. With `fade`

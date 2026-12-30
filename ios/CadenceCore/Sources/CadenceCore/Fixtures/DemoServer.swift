@@ -51,14 +51,14 @@ public final class DemoServer: HTTPTransport {
         }
     }
 
-    /// The download of this song fails, so the Downloads screen has a failure to show.
-    static let unavailableSongId = "ext:deezer:2004"
-
     private let fallback: HTTPTransport?
+    private let unavailable: Set<String>
     private let state = Locked(State())
 
-    public init(fallback: HTTPTransport? = nil) {
+    /// Downloads of the songs in `unavailable` fail, for tests.
+    public init(fallback: HTTPTransport? = nil, unavailable: Set<String> = []) {
         self.fallback = fallback
+        self.unavailable = unavailable
     }
 
     public func handles(_ url: URL?) -> Bool {
@@ -770,30 +770,11 @@ public final class DemoServer: HTTPTransport {
     // MARK: - Files
 
     private func audio(_ id: String) -> Reply {
-        if id == Self.unavailableSongId {
+        if unavailable.contains(id) {
             return .missing("This song is not available on the server right now.")
         }
         let seconds = DemoCatalog.allSongs.first { $0.id == id }?.durationSec ?? 180
-        return Reply(type: "audio/wav", data: Self.silence(seconds: seconds))
-    }
-
-    /// An 8-bit mono WAV at 1 kHz: small, and long enough to pass as the song.
-    private static func silence(seconds: Int) -> Data {
-        let count = max(2, seconds) * 1000
-        var data = Data("RIFF".utf8)
-        data.append(little: UInt32(36 + count))
-        data.append(Data("WAVEfmt ".utf8))
-        data.append(little: UInt32(16))
-        data.append(little: UInt16(1))
-        data.append(little: UInt16(1))
-        data.append(little: UInt32(1000))
-        data.append(little: UInt32(1000))
-        data.append(little: UInt16(1))
-        data.append(little: UInt16(8))
-        data.append(Data("data".utf8))
-        data.append(little: UInt32(count))
-        data.append(Data(repeating: 128, count: count))
-        return data
+        return Reply(type: "audio/wav", data: DemoTune.wav(id: id, seconds: seconds))
     }
 
     private func cover(_ id: String, size: Int) -> Reply {
@@ -872,7 +853,7 @@ public final class DemoServer: HTTPTransport {
     }
 }
 
-private extension Data {
+extension Data {
     mutating func append(little value: some FixedWidthInteger) {
         Swift.withUnsafeBytes(of: value.littleEndian) { append(contentsOf: $0) }
     }
