@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="ios/Cadence/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png" width="88" height="88" alt="Cadence" />
+  <img src="desktop/app-icon.png" width="88" height="88" alt="Cadence" />
 </p>
 
 <h1 align="center">Cadence</h1>
