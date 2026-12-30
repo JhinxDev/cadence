@@ -37,6 +37,8 @@ Better recommendations, every song by an artist, likes for albums, and smoother 
 - A liked album did not show up anywhere.
 - A like could be missing from Liked when you opened the page right after tapping the heart.
 - Clearing the queue while an artist's songs were still loading let the late ones come back.
+- Filtering albums or songs said that nothing matches when the server could not be reached. It now says why and offers to try again.
+- Deleting a playlist could close another page instead of its own.
 - Artists who share a name with somebody else got the other one's songs, pictures and neighbours.
 - The first Home after an update or a few days away waited for every list. It now opens within seconds and fills in the rest.
 - Opening an artist took several seconds.
