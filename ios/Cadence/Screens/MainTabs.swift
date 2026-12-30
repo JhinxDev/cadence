@@ -21,7 +21,7 @@ struct MainTabs: View {
 
     var body: some View {
         let router = app.router
-        let hasTrack = app.services.player.currentTrack != nil
+        let hasTrack = app.currentTrackId != nil
 
         TabView(selection: Binding(get: { router.tab }, set: { router.select($0) })) {
             TabStack(tab: .home) { HomeView() }
@@ -78,7 +78,9 @@ struct RouteView: View {
         case .mix(let id, let title): MixView(id: id, title: title)
         case .genre(let name): GenreView(genre: name)
         case .songs(let title, let tracks): SongListView(title: title, tracks: tracks)
-        case .likedSongs: LikedSongsView()
+        case .liked: LikedView()
+        case .likedAlbums: LikedAlbumsView()
+        case .artistSongs(let name): ArtistSongsView(name: name)
         case .releases: ReleasesView()
         case .searchResults(let category): SearchResultsView(category: category)
         case .stats: StatsView()
@@ -108,7 +110,7 @@ private struct PageBottom: ViewModifier {
 
     private var needsPlayer: Bool {
         if #available(iOS 26.1, *) { return false }
-        return app.services.player.currentTrack != nil
+        return app.currentTrackId != nil
     }
 
     func body(content: Content) -> some View {

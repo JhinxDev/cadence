@@ -189,8 +189,8 @@ private struct SearchSections: View {
         }
         if !songs.isEmpty {
             SearchHeader(title: "Songs", more: songs.count > 6 ? .searchResults(.songs) : nil)
-            ForEach(Array(songs.prefix(6).enumerated()), id: \.offset) { index, song in
-                SongRow(track: song) { play(songs, at: index) }
+            ForEach(songs.listed.prefix(6)) { item in
+                SongRow(track: item.track) { play(songs, at: item.index) }
                     .plainRow(trailing: Theme.Space.s)
             }
         }

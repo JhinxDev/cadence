@@ -18,8 +18,12 @@ final class AppModel {
     let library: LibraryModel
     let search: SearchModel
     let actions: LibraryActions
+    let artistSongs: ArtistSongsModel
 
     private(set) var isOnline = true
+    /// The song that is playing. Rows and bars follow this, so that a change to the rest of the
+    /// queue does not draw them again.
+    private(set) var currentTrackId: String?
 
     /// How familiar a new radio or mix is.
     var radioMode: RadioMode {
@@ -40,6 +44,7 @@ final class AppModel {
         library = LibraryModel(services: services)
         search = SearchModel(services: services)
         actions = LibraryActions(services: services, messages: messages, router: router, library: library)
+        artistSongs = ArtistSongsModel(services: services, actions: actions)
         let defaults = UserDefaults.standard
         if let old = defaults.string(forKey: Self.oldRadioModeKey) {
             if defaults.string(forKey: Self.radioModeKey) == nil { defaults.set(old, forKey: Self.radioModeKey) }
@@ -74,6 +79,7 @@ final class AppModel {
         services.player.onTrackUnplayable = { [weak self] track, reason in
             self?.messages.show("\(track.title): \(reason)", isError: true)
         }
+        followCurrentTrack()
         isOnline = services.network.status.isOnline
         services.network.addObserver { [weak self] status in
             guard let self, self.isOnline != status.isOnline else { return }
@@ -84,6 +90,15 @@ final class AppModel {
         }
         home.onLoad = { [weak self] in self?.saveCache() }
         library.onLoad = { [weak self] in self?.saveCache() }
+    }
+
+    private func followCurrentTrack() {
+        let id = withObservationTracking {
+            services.player.currentTrack?.id
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.followCurrentTrack() }
+        }
+        if id != currentTrackId { currentTrackId = id }
     }
 
     func refresh() async {
@@ -114,7 +129,8 @@ final class AppModel {
             playlists: library.playlists,
             albums: Array(library.albums.items.prefix(120)),
             artists: library.artists.items,
-            starredTracks: library.liked
+            starredTracks: library.liked,
+            likedAlbums: library.likedAlbums
         ))
     }
 
@@ -137,6 +153,7 @@ final class AppModel {
         library.reset()
         search.reset()
         actions.reset()
+        artistSongs.reset()
         router.reset()
         messages.dismiss()
         artwork.clear()

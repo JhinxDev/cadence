@@ -8,6 +8,8 @@ final class LibraryActions {
     private(set) var savingIds: Set<String> = []
     /// Heart state changed in this session, by track id.
     private var likes: [String: Bool] = [:]
+    /// The same for albums, by album id.
+    private var albumLikes: [String: Bool] = [:]
     /// Discovery songs saved in this session: track id to library id.
     private var savedIds: [String: String] = [:]
     /// Hidden or deleted in this session. Lists leave these out.
@@ -29,6 +31,7 @@ final class LibraryActions {
     func reset() {
         savingIds = []
         likes = [:]
+        albumLikes = [:]
         savedIds = [:]
         removedIds = []
         hiddenArtists = []
@@ -37,6 +40,15 @@ final class LibraryActions {
     // MARK: - State
 
     func isLiked(_ track: Track) -> Bool { likes[track.id] ?? track.isStarred }
+
+    func isLiked(album: AlbumCard) -> Bool {
+        albumLikes[album.id] ?? (album.isLiked || library.likedAlbums.contains { $0.id == album.id })
+    }
+
+    func isLiked(album: AlbumDetail) -> Bool { albumLikes[album.id] ?? album.isStarred }
+
+    /// A server without likes can only keep likes for albums that are in the library.
+    func canLike(albumId: String) -> Bool { services.has(.likes) || !albumId.hasPrefix("ext:") }
 
     func isInLibrary(_ track: Track) -> Bool { track.inLibrary || savedIds[track.id] != nil }
 
@@ -90,7 +102,11 @@ final class LibraryActions {
     func toggleLike(_ track: Track) async {
         guard let account = services.account else { return }
         let liked = !isLiked(track)
+        let before = library.likedEntry(of: track)
         apply(liked: liked, to: track)
+        var entry = current(track)
+        entry.likedAt = nil
+        library.likeChanged(entry, liked: liked)
         do {
             if services.isCompanion {
                 let result = try await services.api.starTrack(
@@ -107,15 +123,41 @@ final class LibraryActions {
             }
             services.record(liked ? .star : .unstar, track: track)
             services.subsonic.clearCachedListings()
-            library.likeChanged(current(track), liked: liked)
             if !liked {
-                messages.show("Removed from Liked songs", undo: { [weak self] in
+                messages.show("Removed from Liked", undo: { [weak self] in
                     Task { await self?.toggleLike(track) }
                 })
             }
         } catch {
             apply(liked: !liked, to: track)
+            library.likeChanged(before ?? entry, liked: !liked)
             messages.failure(liked ? "Couldn't like this song" : "Couldn't remove the like", error)
+        }
+    }
+
+    func toggleLike(album: AlbumCard) async {
+        await setLiked(!isLiked(album: album), album: album)
+    }
+
+    func setLiked(_ liked: Bool, album: AlbumCard) async {
+        guard let music = services.musicService else { return }
+        let before = library.likedAlbums.first { $0.id == album.id }
+        var entry = album
+        entry.likedAt = nil
+        albumLikes[album.id] = liked
+        library.likeChanged(album: entry, liked: liked)
+        do {
+            try await music.setLiked(album: album.id, liked: liked)
+            services.subsonic.clearCachedListings()
+            if !liked {
+                messages.show("Removed from Liked", undo: { [weak self] in
+                    Task { await self?.setLiked(true, album: album) }
+                })
+            }
+        } catch {
+            albumLikes[album.id] = !liked
+            library.likeChanged(album: before ?? entry, liked: !liked)
+            messages.failure(liked ? "Couldn't like this album" : "Couldn't remove the like", error)
         }
     }
 

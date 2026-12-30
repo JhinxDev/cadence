@@ -4,9 +4,14 @@ import SwiftUI
 struct PlaylistView: View {
     let playlist: PlaylistSummary
 
+    /// The list as last seen, and the state of the playlist it was read at.
+    private struct Content {
+        var tracks: [Track]
+        var stamp: String
+    }
+
     @Environment(AppModel.self) private var app
-    /// The whole list as the server has it. Positions sent to the server refer to this.
-    @State private var tracks: [Track] = []
+    @State private var fetched: [Track]?
     @State private var isLoading = true
     @State private var problem: String?
     @State private var editMode = EditMode.inactive
@@ -14,16 +19,30 @@ struct PlaylistView: View {
     @State private var isAdding = false
     @State private var newName = ""
 
-    private var name: String {
-        app.library.playlists.first { $0.id == playlist.id }?.name ?? playlist.name
+    private var summary: PlaylistSummary {
+        app.library.playlists.first { $0.id == playlist.id } ?? playlist
+    }
+
+    private var name: String { summary.name }
+
+    /// Changes when songs were added, removed or moved.
+    private var stamp: String {
+        "\(summary.songCount) \(summary.changedAt?.timeIntervalSince1970 ?? 0)"
+    }
+
+    private var key: String { "playlist:\(playlist.id)" }
+
+    /// The whole list as the server has it. Positions sent to the server refer to this.
+    private var tracks: [Track] {
+        fetched ?? app.services.pages.entry(key, as: Content.self)?.value.tracks ?? []
     }
 
     var body: some View {
         let context = PlaybackContext.playlist(name, id: playlist.id)
         // Row numbers only mean something together with the list this drawing shows.
         let shown = tracks
-        let visible = shown.enumerated().filter { !app.actions.removedIds.contains($0.element.id) }
-        let songs = visible.map(\.element)
+        let visible = shown.listed.filter { !app.actions.removedIds.contains($0.track.id) }
+        let songs = visible.map(\.track)
 
         List {
             CollectionHeader(title: name, url: playlist.artworkURL ?? tracks.first?.artworkURL) {
@@ -57,7 +76,8 @@ struct PlaylistView: View {
                 ) { await load() }
                 .plainRow()
             } else if editMode == .active {
-                ForEach(Array(shown.enumerated()), id: \.offset) { _, track in
+                ForEach(shown.listed) { item in
+                    let track = item.track
                     LinkRow(title: track.title, subtitle: track.artist, url: track.artworkURL)
                         .listRowBackground(Color.clear)
                         .accessibilityElement(children: .combine)
@@ -66,11 +86,11 @@ struct PlaylistView: View {
                 .onMove { move(from: $0, to: $1, of: shown) }
                 .onDelete { remove(at: Array($0), from: shown) }
             } else {
-                ForEach(Array(visible.enumerated()), id: \.offset) { shownIndex, item in
+                ForEach(Array(visible.enumerated()), id: \.element.id) { shownIndex, item in
                     SongRow(
-                        track: item.element,
+                        track: item.track,
                         extra: [SongAction("Remove from playlist", "minus.circle") {
-                            remove(at: [item.offset], from: shown)
+                            remove(at: [item.index], from: shown)
                         }]
                     ) {
                         app.actions.play(songs, startAt: shownIndex, context: context)
@@ -111,15 +131,23 @@ struct PlaylistView: View {
                 .environment(app)
         }
         .refreshable { await load() }
-        // A song added from a menu changes the count and brings the new list.
-        .task(id: app.library.playlists.first { $0.id == playlist.id }?.songCount) { await load() }
+        // A song added from a menu changes the playlist and brings the new list.
+        .task(id: stamp) {
+            if let kept = app.services.pages.entry(key, as: Content.self) {
+                fetched = kept.value.tracks
+                if kept.isFresh && kept.value.stamp == stamp { return }
+            }
+            await load()
+        }
     }
 
     private func load() async {
         guard let music = app.services.musicService else { return }
         defer { isLoading = false }
         do {
-            tracks = try await music.playlistTracks(id: playlist.id)
+            let fresh = try await music.playlistTracks(id: playlist.id)
+            fetched = fresh
+            app.services.pages.store(Content(tracks: fresh, stamp: stamp), for: key)
             problem = nil
         } catch is CancellationError {
             return
@@ -137,7 +165,9 @@ struct PlaylistView: View {
         send: @escaping @MainActor @Sendable (MusicService) async throws -> Void
     ) {
         let before = tracks
-        tracks = updated
+        fetched = updated
+        // Read again on the next visit, whatever becomes of this change.
+        app.services.pages.store(Content(tracks: updated, stamp: ""), for: key)
         let id = playlist.id
         Task {
             do {
@@ -147,7 +177,8 @@ struct PlaylistView: View {
                 // Signed out in the meantime.
             } catch {
                 app.messages.failure(failure, error)
-                tracks = (try? await app.services.musicService?.playlistTracks(id: id)) ?? before
+                fetched = (try? await app.services.musicService?.playlistTracks(id: id)) ?? before
+                app.services.pages.remove(key)
             }
         }
     }
@@ -195,6 +226,7 @@ struct PlaylistView: View {
             Task {
                 do {
                     try await app.services.musicService?.deletePlaylist(id: playlist.id)
+                    app.services.pages.remove(key)
                     app.router.pop()
                     await app.library.loadPlaylists()
                 } catch {

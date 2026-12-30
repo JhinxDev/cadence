@@ -343,7 +343,7 @@ public enum DemoCatalog {
             mix("weekly-finds", "Weekly Finds", "New songs from every corner of your taste",
                 reason: "Made from what you played lately", covers: ["ext-9001", "ext-9004", "ext-9002", "ext-9005"],
                 count: allDiscoverySongs.count, kind: "discovery"),
-            mix("around-0", "Around Glass Satellites", "New songs close to what you love right now",
+            mix("around-0", "If you like Marlow Vey", "New songs close to what you love right now",
                 reason: "You finish these often", covers: ["ext-9003", "ext-9001", "ext-9005", "ext-9002"],
                 count: allDiscoverySongs.count, kind: "discovery"),
             mix("supermix", "My Supermix", "Your favorites with some new songs",

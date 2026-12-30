@@ -65,7 +65,8 @@ struct ActionStyle: ButtonStyle {
             .lineLimit(1)
             .minimumScaleFactor(0.8)
             .foregroundStyle(filled ? Color.white : Theme.ink)
-            .padding(.horizontal, Theme.Space.l)
+            // Three buttons have to fit side by side on the narrowest phone.
+            .padding(.horizontal, Theme.Space.m)
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(
                 filled ? (configuration.isPressed ? Theme.accentHover : Theme.accent) : Theme.surfaceRaised,

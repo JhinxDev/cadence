@@ -98,6 +98,11 @@ xcodebuild_args=(
 xcodebuild build-for-testing "${xcodebuild_args[@]}" -destination "platform=iOS Simulator,id=${device:-$small}" \
   2>&1 | tee "$evidence/ios-build.log"
 
+# Apple refuses an app without its privacy file
+privacy="$(find "$scratch/derived/Build/Products" -path '*Cadence.app/PrivacyInfo.xcprivacy' -print -quit)"
+[[ -n "$privacy" ]] || { echo "The app was built without PrivacyInfo.xcprivacy." >&2; exit 1; }
+plutil -lint "$privacy"
+
 if [[ "$phone" != small ]]; then
   swift test --package-path "$root/ios/CadenceCore" --scratch-path "$scratch/core" \
     2>&1 | tee "$evidence/core-tests.log"

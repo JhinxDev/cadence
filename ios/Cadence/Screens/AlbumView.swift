@@ -6,13 +6,22 @@ struct AlbumView: View {
     let title: String
 
     @Environment(AppModel.self) private var app
-    @State private var album: AlbumDetail?
+    @State private var fetched: AlbumDetail?
     @State private var isLoading = true
     @State private var problem: String?
 
+    private var key: String { "album:\(id)" }
+
     var body: some View {
+        let album = fetched ?? app.services.pages.entry(key, as: AlbumDetail.self)?.value
         List {
             if let album {
+                if let problem {
+                    ProblemLine(text: problem) { await load() }
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
                 content(album)
             } else {
                 LoadState(
@@ -28,7 +37,11 @@ struct AlbumView: View {
         .navigationTitle(album?.title ?? title)
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            guard album == nil else { return }
+            // A page seen a moment ago is shown as it is; an older one is shown and read again.
+            if let kept = app.services.pages.entry(key, as: AlbumDetail.self) {
+                fetched = kept.value
+                if kept.isFresh { return }
+            }
             await load()
         }
     }
@@ -51,6 +64,9 @@ struct AlbumView: View {
         .plainRow()
 
         PlayButtons(tracks: album.tracks, context: context) {
+            if app.actions.canLike(albumId: album.id) {
+                AlbumLikeButton(album: album)
+            }
             DownloadButton(tracks: album.tracks, groupId: "album:\(album.id)", title: album.title, kind: .album)
         }
         .plainRow()
@@ -92,7 +108,12 @@ struct AlbumView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            album = try await music.albumDetail(id: id)
+            fetched = try await music.albumDetail(id: id)
+            if let fetched {
+                app.services.pages.store(fetched, for: key)
+            } else {
+                app.services.pages.remove(key)
+            }
             problem = nil
         } catch is CancellationError {
             return
