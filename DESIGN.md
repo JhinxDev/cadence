@@ -77,12 +77,14 @@ Leave out: vibe, flow, blend, tune, dial, pulse, companion, percent matches, and
 
 Both apps have the same four places plus Stats and Settings.
 
-1. **Home** is the listener's own music: mood filter (All, Chill, Energize, Discover), *Continue from another device* when there is one, Shortcuts (the speed dial), Quick picks, Made for you, Worth saving, Listen again, Recently added.
+1. **Home** is the listener's own music: mood filter (All, Chill, Energize, Discover), *Continue from another device* when there is one, New music for you (the playlists of songs they don't own, when the server makes them), Shortcuts (the speed dial), Quick picks, Made for you, Worth saving, Listen again, Recently added.
 2. **Discover** is everything new to them: Discover Mix, New releases, Artists you might like, radio by mood.
-3. **Library** has Playlists, Albums, Artists, Songs and Downloads (iPhone), each complete, sortable and searchable.
+3. **Library** has Playlists, Albums, Artists, Songs and Downloads (iPhone), each complete, sortable and searchable. Playlists start with the one that changed last. Liked shows liked albums above liked songs, the latest like first.
 4. **Search** covers the library and the catalog at once. Before typing it shows recent searches, suggestions, moods and genres.
 
 Against a plain Navidrome server Discover is hidden, Home shows library shelves, and nothing offers an action that server cannot do.
+
+An artist's page has Play, Shuffle and Radio, ten of their songs with See all for the rest, then releases and related artists. An album has a heart on its page and Like in its menu.
 
 Every song has the same menu, in this order: Play next, Add to queue, Start radio, Add to playlist, Go to album, Go to artist, Save or Download, Don't play again, Delete from library. Actions that don't apply are left out. The heart is always outside the menu.
 
