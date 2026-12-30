@@ -18,6 +18,9 @@ Everything the Cadence server offers on top of the Navidrome (`/rest/*`) proxy. 
 | `loudness` | `gain_db` on tracks |
 | `stats` | `/stats` |
 | `daily_mixes` | Mixes stay the same all day until the listener asks for a new one |
+| `likes` | `/library/likes` and `/library/star-album`, `is_starred` on albums |
+| `artist_songs` | `/artists/songs` |
+| `discovery_playlists` | Mixes of the kind `discovery` on Home |
 
 ## Tracks
 
@@ -73,6 +76,16 @@ The server then leaves that track out of mixes for a while. Players show a short
 
 `GET /mixes/{id}?mood=&mode=&style=&refresh=` returns the same tracks all day. `refresh=true` makes a new version and keeps that one. `generated_at` says when it was made.
 
+With `discovery_playlists`, `made_for_you` starts with cards of the kind `discovery`. They are playlists of new music, made from what the listener played, finished and liked lately, and they contain no song the listener owns. They open through `/mixes/{id}` like every other mix, always in the mode `discover`:
+
+| Id | What it is | Changes |
+| --- | --- | --- |
+| `weekly-finds` | New songs from every corner of the listener's taste | Every Monday |
+| `around-0` to `around-3` | New songs around a few songs the listener loves right now, one card for each kind of music they play | Every day |
+| `small-artists` | New songs by artists few people know yet | Every day |
+
+A card is left out when there is too little to fill it.
+
 `POST /radio/start` and `POST /radio/next` are unchanged. A radio never repeats a track within one session and leaves out songs heard in the last day.
 
 ## Releases, albums and artists
@@ -83,7 +96,21 @@ The server then leaves that track out of mixes for a while. Players show a short
 | `GET /albums/{id}` | An album with `tracks`. Takes a library album id or `ext:deezer-album:<id>`. Tracks you already own are the library version |
 | `GET /artists/profile?name=` | `name`, `picture_url`, `genres`, `fans`, `in_library`, `blocked`, `plays`, `library_tracks`, `top_tracks`, `releases`, `related_artists` |
 
+| `GET /artists/songs?name=` | `name`, `songs` (tracks), `total` and `complete`. Every song by the artist: the most popular first, then the rest, newest release first. Songs the listener owns are the library version, and nothing is listed twice |
+
+`complete` is `false` while the server is still reading a long discography. The songs so far can be shown and played at once, and the same request a few seconds later returns more.
+
 A `Release` has `id`, `title`, `artist`, `kind` (`album`, `ep` or `single`), `release_date` (`YYYY-MM-DD`), `artwork_url`, `track_count` and `in_library`.
+
+## Likes
+
+| Route | Body or answer |
+| --- | --- |
+| `GET /library/likes` | `{"songs": [Track], "albums": [Album]}`, the latest like first. Both have `liked_at` (seconds since 1970, or `null` when nobody knows) |
+| `POST /library/star` | `{"track_id", "starred", "auto_save"}`, as before |
+| `POST /library/star-album` | `{"album_id", "starred"}`. Takes a library album id or `ext:deezer-album:<id>`. Returns `{"album_id", "starred"}` |
+
+The list holds library songs and albums liked in Navidrome or any other app, and catalog songs and albums that are liked but not saved. Those have `in_library: false`. Once such a song or album is in the library, the library version takes its place. An album has `id`, `title`, `artist`, `year`, `song_count`, `artwork_url`, `in_library` and `liked_at`. `GET /albums/{id}` says `is_starred`.
 
 ## "Don't play this again"
 
@@ -129,6 +156,17 @@ Both take library and discovery ids. A discovery track is saved to the library f
 ## Stats
 
 `GET /stats?range=week|month|year|all` returns `plays`, `minutes`, `previous_minutes` (the period before, or `null`), `distinct_tracks`, `distinct_artists`, `new_artists`, `finished_share` (0 to 1, or `null` when unknown), `streak_days`, `days` (`date`, `minutes`, `plays`), `hours` (24 play counts), `top_artists`, `top_tracks` and `top_genres` (`name`, `subtitle`, `artwork_url`, `plays`, `minutes`, `track`).
+
+## Similar songs from your own source
+
+Radio and the discovery playlists know which artists go together from the public catalog. A server owner can add a source that knows which *songs* go together: set `CADENCE_SIMILAR_SCRIPT` to a program. Cadence starts it for each question, writes one JSON object to its standard input and reads one from its standard output. It has 15 seconds. Any failure counts as "nothing found", and the catalog alone is used.
+
+| Question | Answer |
+| --- | --- |
+| `{"action": "similar", "artist", "title", "album", "duration_sec", "limit"}` | `{"songs": [Song]}`, the closest first |
+| `{"action": "artist_songs", "artist", "titles": ["a song by them", ...], "limit"}` | `{"songs": [Song]}`. `titles` tells apart artists who share a name |
+
+A `Song` has `artist` and `title`, and may have `album`, `duration_sec`, `artwork_url` and `year`. Each is looked up in the catalog. One that isn't there is only offered when `CADENCE_PROVIDER=command` can play it.
 
 ## Agents: MCP and the command line
 
