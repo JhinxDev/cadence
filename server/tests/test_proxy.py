@@ -200,6 +200,21 @@ async def test_a_like_through_the_proxy_shows_up_at_once(client, auth, how: str)
     assert await _starred(client, auth)
 
 
+async def test_an_album_liked_in_another_app_is_in_the_likes(client, auth) -> None:
+    async def _albums() -> list[dict]:
+        return (await client.get("/api/v1/library/likes", headers=auth)).json()["albums"]
+
+    assert await _albums() == []
+    await client.get("/rest/star.view", params=signed(albumId="al-05"))
+
+    [card] = await _albums()
+    assert (card["id"], card["in_library"]) == ("al-05", True) and card["liked_at"]
+    assert (await client.get("/api/v1/albums/al-05", headers=auth)).json()["is_starred"]
+
+    await client.get("/rest/unstar.view", params=signed(albumId="al-05"))
+    assert await _albums() == []
+
+
 async def test_a_refused_change_does_not_reload_the_library(client, auth, service) -> None:
     await _starred(client, auth)
     reads = len(service.navidrome.called("search3"))

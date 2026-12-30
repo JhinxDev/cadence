@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     )
     cadence_provider: str = Field(default="preview", alias="CADENCE_PROVIDER")
     cadence_provider_script: str = Field(default="", alias="CADENCE_PROVIDER_SCRIPT")
+    cadence_similar_script: str = Field(default="", alias="CADENCE_SIMILAR_SCRIPT")
     cadence_cache_max_mb: int = Field(default=2048, alias="CADENCE_CACHE_MAX_MB")
     cadence_artwork_cache_mb: int = Field(default=512, alias="CADENCE_ARTWORK_CACHE_MB")
     cadence_loudness: bool = Field(default=True, alias="CADENCE_LOUDNESS")

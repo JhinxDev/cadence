@@ -2,8 +2,9 @@ import * as cadenceApi from "../api/cadenceClient";
 import { errorMessage } from "../api/errors";
 import * as subsonicApi from "../api/subsonicClient";
 import { createStore } from "../lib/store";
-import type { Track } from "../types/cadence";
+import type { AlbumCard, Track } from "../types/cadence";
 import type { PlaybackController } from "../playback/playbackController";
+import type { ArtistController } from "./artists";
 import type { DownloadManager } from "./downloads";
 import type { HomeController } from "./home";
 import type { LibraryController } from "./library";
@@ -14,6 +15,7 @@ import type { Store } from "../lib/store";
 
 export interface FlagsState {
   starredOverrides: Record<string, boolean>;
+  albumOverrides: Record<string, boolean>;
   /** Discovery track id to the Navidrome id it was saved under. */
   savedMap: Record<string, string>;
   deletedTrackIds: Set<string>;
@@ -22,6 +24,7 @@ export interface FlagsState {
 
 const emptyFlags = (): FlagsState => ({
   starredOverrides: {},
+  albumOverrides: {},
   savedMap: {},
   deletedTrackIds: new Set(),
   savingTrackIds: new Set(),
@@ -34,6 +37,7 @@ export interface TrackActionDeps {
   playback: () => PlaybackController;
   library: LibraryController;
   home: HomeController;
+  artists: ArtistController;
   downloads: () => DownloadManager;
 }
 
@@ -65,8 +69,16 @@ export class TrackActions {
   private setStarredFlag(track: Track, starred: boolean): void {
     this.store.set((s) => ({ starredOverrides: { ...s.starredOverrides, [track.id]: starred } }));
     this.deps.playback().setStarred(track.id, starred);
-    this.deps.library.setStarred(track, starred);
   }
+
+  private setAlbumFlag(albumId: string, liked: boolean): void {
+    this.store.set((s) => ({ albumOverrides: { ...s.albumOverrides, [albumId]: liked } }));
+  }
+
+  /** `hint` is what the album's own answer says, for an album the liked list does not hold. */
+  isAlbumLiked = (albumId: string, hint = false): boolean =>
+    this.store.get().albumOverrides[albumId] ??
+    (this.deps.library.store.get().likedAlbums.some((a) => a.id === albumId) || hint);
 
   private markSaved(trackId: string, navidromeId: string): void {
     this.store.set((s) => ({ savedMap: { ...s.savedMap, [trackId]: navidromeId } }));
@@ -101,7 +113,10 @@ export class TrackActions {
       if (generation !== this.generation) return;
       if (navidromeId) {
         this.markSaved(track.id, navidromeId);
-        if (star) this.setStarredFlag(track, true);
+        if (star) {
+          this.setStarredFlag(track, true);
+          library.setStarred(track, true);
+        }
       }
       ui.showToast(`Saved ${track.title} to your library`);
       home.removeWorthSaving(track.id);
@@ -114,7 +129,7 @@ export class TrackActions {
   };
 
   toggleStar = async (track: Track): Promise<void> => {
-    const { session, settings, ui, home } = this.deps;
+    const { session, settings, ui, home, library } = this.deps;
     const account = session.account;
     if (!account) return;
     const previous = this.isStarred(track);
@@ -123,6 +138,7 @@ export class TrackActions {
     const sequence = (this.likeSequence[track.id] ?? 0) + 1;
     this.likeSequence[track.id] = sequence;
     this.setStarredFlag(track, next);
+    const undoList = library.setStarred(track, next);
     const autoSave = settings.get().saveOnLike;
     const waitsForSaving = !autoSave && !this.isInLibrary(track);
     if (waitsForSaving) home.setLikedForLater(track, next);
@@ -155,7 +171,35 @@ export class TrackActions {
       // Only the newest click may undo; an older failure must not overwrite a later choice.
       if (generation !== this.generation || sequence !== this.likeSequence[track.id]) return;
       this.setStarredFlag(track, previous);
+      undoList();
       if (waitsForSaving) home.setLikedForLater(track, previous);
+      ui.showToast(errorMessage(err, "Could not change the like"));
+    }
+  };
+
+  toggleAlbumStar = async (album: AlbumCard, hint = false): Promise<void> => {
+    const { session, ui, library } = this.deps;
+    const account = session.account;
+    if (!account) return;
+    const previous = this.isAlbumLiked(album.id, hint);
+    const next = !previous;
+    const generation = this.generation;
+    const key = `album:${album.id}`;
+    const sequence = (this.likeSequence[key] ?? 0) + 1;
+    this.likeSequence[key] = sequence;
+    this.setAlbumFlag(album.id, next);
+    const undoList = library.setAlbumStarred(album, next);
+    if (account.isDemo) return;
+    try {
+      if (library.usesServerLikes()) {
+        await session.withAuthRetry((acct) => cadenceApi.starAlbum(acct, album.id, next));
+      } else {
+        await subsonicApi.starAlbumSubsonic(account, album.id, next);
+      }
+    } catch (err) {
+      if (generation !== this.generation || sequence !== this.likeSequence[key]) return;
+      this.setAlbumFlag(album.id, previous);
+      undoList();
       ui.showToast(errorMessage(err, "Could not change the like"));
     }
   };
@@ -190,6 +234,7 @@ export class TrackActions {
       this.deps.playback().removeTrackEverywhere(id);
       library.removeTrack(id);
       home.removeTrack(id);
+      this.deps.artists.removeTrack(id);
     }
     await this.deps.downloads().remove(track.id, { quiet: true });
     ui.showToast(`Deleted ${track.title} from your library`);

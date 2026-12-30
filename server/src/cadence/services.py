@@ -8,7 +8,7 @@ import asyncio
 import logging
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Iterable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta
@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
+from pydantic import BaseModel
 
 from cadence import __version__
 from cadence.artwork import Artwork, ArtworkCache
@@ -23,27 +24,42 @@ from cadence.clients.catalog import (
     ExternalCatalogClient,
     artist_key,
     artist_keys,
+    count_lookups,
     is_catalog_media_url,
     normalize_key,
 )
 from cadence.clients.navidrome import NavidromeClient, NavidromeError
+from cadence.clients.similar import SimilarSongs
 from cadence.config import Settings
 from cadence.db import Database
+from cadence.engine.artist_songs import ArtistSongs, arrange
 from cadence.engine.cache import SingleFlight
 from cadence.engine.discovery import DiscoveryEngine
+from cadence.engine.library import (
+    LibrarySnapshot,
+    changed_at,
+    last_changed_first,
+    liked_album_card,
+    newest_likes_first,
+    same_record,
+    timestamp,
+)
 from cadence.engine.saver import delete_library_track, save_discovery_track
 from cadence.engine.taste import TasteProfile
 from cadence.loudness import LoudnessMeter, SongUnreadable
 from cadence.models import (
+    AlbumCardDTO,
     AlbumDetailResponse,
     ArtistCardDTO,
     ArtistProfileResponse,
+    ArtistSongsResponse,
     CapabilitiesResponse,
     DeleteTrackResponse,
     FeedbackItemDTO,
     FeedbackRequest,
     FeedbackResponse,
     HomeFeedResponse,
+    LikesResponse,
     ListeningEventRequest,
     LyricsLineDTO,
     LyricsResponse,
@@ -56,11 +72,13 @@ from cadence.models import (
     RadioNextRequest,
     RadioResponse,
     RadioStartRequest,
+    ReleaseDTO,
     ReleasesResponse,
     SaveTrackResponse,
     SearchHistoryRequest,
     SearchResponse,
     SearchSuggestResponse,
+    StarAlbumResponse,
     StarTrackResponse,
     TrackDTO,
 )
@@ -85,10 +103,15 @@ FEATURES = (
     "playlists",
     "stats",
     "daily_mixes",
+    "discovery_playlists",
+    "likes",
+    "artist_songs",
 )
 _FAILURES_THAT_MEAN_AN_OUTAGE = 4
 _LONGEST_OFFLINE_SEC = 60 * 86400
 _TEXT_TYPES = ("json", "xml", "text/")
+_ARTIST_PAGE_KEEP_SEC = 600
+_ARTIST_PAGE_WAIT_SEC = 4.0
 _LIBRARY_ACTIONS = {
     "save": ("save",),
     "star": ("star", "unstar"),
@@ -154,6 +177,80 @@ def is_discovery(track_id: str) -> bool:
     return track_id.startswith("ext:")
 
 
+class ArtistCatalog(BaseModel):
+    """What the catalog says about an artist, kept a while."""
+
+    facts: dict[str, Any] | None = None
+    top: list[TrackDTO] = []
+    releases: list[ReleaseDTO] = []
+    related: list[ArtistCardDTO] = []
+
+
+async def _by[Answer](deadline: float, work: Awaitable[Answer]) -> Answer:
+    """What ``work`` answers, or TimeoutError once the loop's clock passes ``deadline``."""
+    async with asyncio.timeout_at(deadline):
+        return await work
+
+
+def owned_in(library: LibrarySnapshot, track: TrackDTO) -> TrackDTO | None:
+    """The library version of a catalog song, when there is one."""
+    if track.navidrome_id and track.navidrome_id in library.by_id:
+        return library.by_id[track.navidrome_id]
+    return library.by_key.get(normalize_key(track.artist, track.title))
+
+
+def catalog_likes(events: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Catalog songs that are liked, by song. ``events`` are every like and unlike, oldest first.
+
+    The last one for a song decides. A like of a library song only counts when Navidrome says so.
+    """
+    last: dict[str, dict[str, Any]] = {}
+    for row in events:
+        last[normalize_key(row["artist"], row["title"]) or row["track_id"]] = row
+    return {
+        key: row
+        for key, row in last.items()
+        if row["event_type"] == "star" and is_discovery(row["track_id"])
+    }
+
+
+def library_albums_of(library: LibrarySnapshot, release: AlbumDetailResponse) -> list[str]:
+    """Library albums that are this catalog record, the likeliest first."""
+    name = normalize_key(release.artist, release.title)
+    songs = {normalize_key(t.artist, t.title) for t in release.tracks}
+    return library.albums_holding(name, len(release.tracks)) or library.editions_holding(
+        name, songs
+    )
+
+
+def unliked_later(last: dict[str, dict[str, Any]], track_id: str, like: dict[str, Any]) -> bool:
+    """Whether the library copy was unliked after its catalog song was liked.
+
+    ``last`` has the newest like or unlike per track id. The copy's tags can differ from the
+    catalog's, so going by name alone would leave a like nobody can remove.
+    """
+    row = last.get(track_id)
+    if row is None or row["event_type"] != "unstar":
+        return False
+    return (row["created_at"], row["id"]) > (like["created_at"], like["id"])
+
+
+def _is_twin(row: dict[str, Any], name: str, song_count: int) -> bool:
+    """The same catalog record under another id, such as the clean copy of an explicit one."""
+    return row["song_count"] == song_count and normalize_key(row["artist"], row["title"]) == name
+
+
+def likes_of_album(rows: list[dict[str, Any]], songs: list[TrackDTO]) -> list[dict[str, Any]]:
+    """The liked catalog albums that the library album with these songs is."""
+    names = {normalize_key(t.artist, t.album) for t in songs}
+    return [
+        r
+        for r in rows
+        if normalize_key(r["artist"], r["title"]) in names
+        and same_record(len(songs), r["song_count"])
+    ]
+
+
 class CadenceService:
     def __init__(
         self,
@@ -166,6 +263,7 @@ class CadenceService:
         http_client: httpx.AsyncClient,
         loudness: LoudnessMeter | None = None,
         engine: DiscoveryEngine | None = None,
+        similar: SimilarSongs | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -174,8 +272,14 @@ class CadenceService:
         self.provider = provider
         self.http = http_client
         self.loudness = loudness
+        self.similar = similar or SimilarSongs(
+            db,
+            catalog,
+            settings.cadence_similar_script,
+            plays_anything=provider.supports_full_save,
+        )
         self.engine = engine or DiscoveryEngine(
-            db, navidrome, catalog, loudness.gain_for if loudness else None
+            db, navidrome, catalog, loudness.gain_for if loudness else None, self.similar
         )
         self.artwork_cache = ArtworkCache(
             settings.artwork_cache_dir, settings.cadence_artwork_cache_mb
@@ -184,6 +288,7 @@ class CadenceService:
         self._preparing: dict[str, asyncio.Task[None]] = {}
         self._failed_in_a_row: list[str] = []
         self._saves = SingleFlight()
+        self.discography = ArtistSongs(db, catalog, self.similar)
 
     async def aclose(self) -> None:
         tasks = list(self._preparing.values())
@@ -194,6 +299,8 @@ class CadenceService:
         if self.loudness is not None:
             await self.loudness.aclose()
         await self.engine.aclose()
+        await self.discography.aclose()
+        await self.similar.aclose()
         await self.provider.aclose()
         await self.catalog.aclose()
 
@@ -237,6 +344,8 @@ class CadenceService:
             who.username, who.password, mood=mood, refresh=refresh, local_hour=local_hour
         )
         self.prepare(feed.quick_picks, limit=2)
+        first = await self.engine.first_new_songs(who.username, who.password)
+        self.prepare(first, limit=3)
         await self._measure_library(who)
         return feed
 
@@ -714,10 +823,7 @@ class CadenceService:
 
     async def _owned_copy(self, who: Listener, track: TrackDTO) -> TrackDTO | None:
         """The library version of a catalog song, when there is one that still exists."""
-        library = await self.engine.library(who.username, who.password)
-        if track.navidrome_id and track.navidrome_id in library.by_id:
-            return library.by_id[track.navidrome_id]
-        return library.by_key.get(normalize_key(track.artist, track.title))
+        return owned_in(await self.engine.library(who.username, who.password), track)
 
     async def star(
         self, who: Listener, track_id: str, *, starred: bool, auto_save: bool = False
@@ -746,6 +852,155 @@ class CadenceService:
         if song:
             await self._note(who, self.navidrome.song_to_dto(song), "star" if starred else "unstar")
         return StarTrackResponse(track_id=track_id, starred=starred, saved_navidrome_id=song_id)
+
+    async def likes(self, who: Listener) -> LikesResponse:
+        """Liked songs and albums, from Navidrome and from the catalog, the latest first."""
+        starred, profile, events = await asyncio.gather(
+            self.navidrome.get_starred(who.username, who.password),
+            self.engine.profile(who.username, who.password),
+            self.db.get_like_events(who.username),
+        )
+        return LikesResponse(
+            songs=await self._liked_songs(starred.get("song") or [], profile, events),
+            albums=await self._liked_albums(who, starred.get("album") or [], profile.library),
+        )
+
+    async def _liked_songs(
+        self,
+        starred: list[dict[str, Any]],
+        profile: TasteProfile,
+        events: list[dict[str, Any]],
+    ) -> list[TrackDTO]:
+        def _liked(track: TrackDTO, at: int | None) -> TrackDTO:
+            return profile.present(track).model_copy(update={"is_starred": True, "liked_at": at})
+
+        songs = [
+            _liked(self.navidrome.song_to_dto(s), timestamp(s.get("starred")) or None)
+            for s in starred
+        ]
+        ids = {t.id for t in songs}
+        keys = {normalize_key(t.artist, t.title) for t in songs}
+        last = {row["track_id"]: row for row in events}
+        for key, event in catalog_likes(events).items():
+            track = await self.db.get_discovery_track(event["track_id"])
+            if key in keys or track is None:
+                continue
+            owned = owned_in(profile.library, track)
+            if owned is None:
+                # The file may have left the library since this was noted
+                gone = {"in_library": False, "navidrome_id": None, "is_preview": True}
+                track = track.model_copy(update=gone)
+            elif owned.id in ids or unliked_later(last, owned.id, event):
+                continue
+            else:
+                track = owned
+            ids.add(track.id)
+            songs.append(_liked(track, event["created_at"]))
+        return newest_likes_first(songs)
+
+    async def _liked_albums(
+        self, who: Listener, starred: list[dict[str, Any]], library: LibrarySnapshot
+    ) -> list[AlbumCardDTO]:
+        cards = [liked_album_card(a) for a in starred]
+        shown = {c.id for c in cards}
+        seen: set[tuple[str, int]] = set()
+        from_catalog: list[tuple[dict[str, Any], list[str]]] = []
+        for row in await self.db.get_liked_albums(who.username):
+            record = (normalize_key(row["artist"], row["title"]), row["song_count"])
+            held = library.albums_holding(*record)
+            if record not in seen and not shown.intersection(held):
+                seen.add(record)
+                shown.update(held[:1])
+                from_catalog.append((row, held[:1]))
+        cards += await asyncio.gather(
+            *(self._liked_catalog_album(who, row, held) for row, held in from_catalog)
+        )
+        return newest_likes_first(cards)
+
+    async def _liked_catalog_album(
+        self, who: Listener, row: dict[str, Any], held: list[str]
+    ) -> AlbumCardDTO:
+        """An album liked in the catalog, shown as the library one once the library has it."""
+        raw = await self._library_album(who, held[0]) if held else {}
+        if raw:
+            card = self.navidrome.album_to_dto(raw)
+        else:
+            card = AlbumCardDTO(
+                id=row["album_id"],
+                title=row["title"],
+                artist=row["artist"],
+                year=row["year"],
+                song_count=row["song_count"],
+                artwork_url=row["artwork_url"],
+                in_library=False,
+            )
+        return card.model_copy(update={"liked_at": row["liked_at"]})
+
+    async def _library_album(self, who: Listener, album_id: str) -> dict[str, Any]:
+        """A library album, or nothing when Navidrome can't say right now."""
+        with suppress(NavidromeError, httpx.HTTPError):
+            return await self.navidrome.get_album(who.username, who.password, album_id)
+        return {}
+
+    async def star_album(self, who: Listener, album_id: str, *, starred: bool) -> StarAlbumResponse:
+        """Like or unlike an album, from the library or the catalog."""
+        if not is_discovery(album_id):
+            await self._star_library_album(who, album_id, starred=starred)
+        elif starred:
+            await self._like_catalog_album(who, album_id)
+        else:
+            await self._unlike_catalog_album(who, album_id)
+        self.engine.library_changed(who.username)
+        return StarAlbumResponse(album_id=album_id, starred=starred)
+
+    async def _star_library_album(self, who: Listener, album_id: str, *, starred: bool) -> None:
+        await self.navidrome.star(who.username, who.password, album_id, starred=starred, album=True)
+        # From here the library version stands for any like it got as a catalog album
+        raw = await self._library_album(who, album_id)
+        songs = [self.navidrome.song_to_dto(s) for s in raw.get("song") or []]
+        for row in likes_of_album(await self.db.get_liked_albums(who.username), songs):
+            await self.db.unlike_album(who.username, row["album_id"])
+
+    async def _like_catalog_album(self, who: Listener, album_id: str) -> None:
+        found = await self._catalog_album(album_id)
+        library = await self.engine.library(who.username, who.password)
+        owned = bool(found.tracks) and all(owned_in(library, t) for t in found.tracks)
+        if owned and (held := library_albums_of(library, found)):
+            await self._star_library_album(who, held[0], starred=True)
+            return
+        await self.db.like_album(
+            who.username,
+            album_id,
+            title=found.title,
+            artist=found.artist,
+            year=found.year,
+            song_count=len(found.tracks),
+            artwork_url=found.artwork_url,
+        )
+
+    async def _unlike_catalog_album(self, who: Listener, album_id: str) -> None:
+        rows = await self.db.get_liked_albums(who.username)
+        mine = next((r for r in rows if r["album_id"] == album_id), None)
+        # It may have been liked here and be in the library by now
+        library = await self.engine.library(who.username, who.password)
+        if mine is not None:
+            name = normalize_key(mine["artist"], mine["title"])
+            song_count = mine["song_count"]
+            held = set(library.albums_holding(name, song_count))
+        else:
+            found = await self._catalog_album(album_id)
+            name, song_count = normalize_key(found.artist, found.title), len(found.tracks)
+            held = set(library_albums_of(library, found))
+        if held:
+            starred = await self.navidrome.get_starred(who.username, who.password)
+            for album in starred.get("album") or []:
+                if str(album.get("id")) in held:
+                    await self.navidrome.star(
+                        who.username, who.password, str(album["id"]), starred=False, album=True
+                    )
+        for row in rows:
+            if row["album_id"] == album_id or _is_twin(row, name, song_count):
+                await self.db.unlike_album(who.username, row["album_id"])
 
     async def delete(self, who: Listener, track_id: str) -> DeleteTrackResponse:
         if is_discovery(track_id):
@@ -794,6 +1049,7 @@ class CadenceService:
         return list(dict.fromkeys(ids)), failed
 
     async def playlists(self, who: Listener) -> list[dict[str, Any]]:
+        """The most recently changed first."""
         rows = await self.navidrome.get_playlists(who.username, who.password)
         return [
             {
@@ -801,8 +1057,12 @@ class CadenceService:
                 "name": row.get("name") or "Playlist",
                 "song_count": int(row.get("songCount") or 0),
                 "duration_sec": int(row.get("duration") or 0),
+                "changed_at": changed_at(row),
+                "artwork_url": f"/api/v1/artwork/{row['coverArt']}"
+                if row.get("coverArt")
+                else None,
             }
-            for row in rows
+            for row in last_changed_first(rows)
         ]
 
     async def create_playlist(
@@ -842,19 +1102,31 @@ class CadenceService:
         rows = await self.engine.recent_releases(who.username, who.password, days)
         return ReleasesResponse(releases=rows)
 
+    async def _catalog_album(self, album_id: str) -> AlbumDetailResponse:
+        found = await self.catalog.get_release(album_id)
+        if found is None:
+            raise ServiceError(404, "This album isn't in the catalog any more.")
+        return found
+
     async def album(self, who: Listener, album_id: str) -> AlbumDetailResponse:
         profile = await self.engine.profile(who.username, who.password)
+        liked = await self.db.get_liked_albums(who.username)
         if is_discovery(album_id):
-            found = await self.catalog.get_release(album_id)
-            if found is None:
-                raise ServiceError(404, "This album isn't in the catalog any more.")
+            found = await self._catalog_album(album_id)
             await self.db.upsert_discovery_tracks(found.tracks)
             tracks = [
                 profile.present(t).model_copy(update={"track_number": t.track_number or n})
                 for n, t in enumerate(found.tracks, start=1)
             ]
             owned = bool(tracks) and all(t.in_library for t in tracks)
-            return found.model_copy(update={"tracks": tracks, "in_library": owned})
+            name = normalize_key(found.artist, found.title)
+            held = library_albums_of(profile.library, found)
+            is_starred = bool(profile.library.liked_album_ids.intersection(held)) or any(
+                r["album_id"] == album_id or _is_twin(r, name, len(tracks)) for r in liked
+            )
+            return found.model_copy(
+                update={"tracks": tracks, "in_library": owned, "is_starred": is_starred}
+            )
 
         raw = await self.navidrome.get_album(who.username, who.password, album_id)
         if not raw:
@@ -873,25 +1145,18 @@ class CadenceService:
             genre=genres.most_common(1)[0][0] if genres else None,
             in_library=True,
             tracks=tracks,
+            is_starred=bool(raw.get("starred")) or bool(likes_of_album(liked, tracks)),
         )
 
     async def artist(self, who: Listener, name: str) -> ArtistProfileResponse:
         profile = await self.engine.profile(who.username, who.password)
+        titles = profile.known_titles(name)
+        catalog = await self._artist_catalog(name, titles, listener=who.username)
         key = artist_key(name)
-        facts, top, releases, related = await asyncio.gather(
-            self.catalog.get_artist_facts(name),
-            self.catalog.get_artist_top_tracks(name, limit=20),
-            self.catalog.get_artist_releases(name),
-            self.catalog.get_related_artists(name, limit=12),
-            return_exceptions=True,
-        )
-        info = facts if isinstance(facts, dict) else profile.facts.get(key) or {}
+        info = catalog.facts or profile.facts.get(key) or {}
         own = sorted(profile.library.songs_by(name), key=lambda t: t.play_count or 0, reverse=True)
-        songs = [t for t in top if key in artist_keys(t.artist)] if isinstance(top, list) else []
-        if not info and not own and not songs:
+        if not info and not own and not catalog.top:
             raise ServiceError(404, f"Nothing found for {name}.")
-        await self.db.upsert_discovery_tracks(songs)
-        albums = releases if isinstance(releases, list) else []
         have = profile.library.album_keys | profile.library.by_key.keys()
         stat = profile.analytics.artist_stats.get(key)
         return ArtistProfileResponse(
@@ -903,10 +1168,10 @@ class CadenceService:
             blocked=key in profile.blocked_artists,
             plays=stat.plays_total if stat else 0,
             library_tracks=[profile.present(t) for t in own],
-            top_tracks=[profile.present(t) for t in songs],
+            top_tracks=[profile.present(t) for t in catalog.top],
             releases=[
                 r.model_copy(update={"in_library": normalize_key(r.artist, r.title) in have})
-                for r in albums
+                for r in catalog.releases
             ],
             related_artists=[
                 a.model_copy(
@@ -915,8 +1180,71 @@ class CadenceService:
                         "reason": f"Fans of {info.get('name') or name} play them too",
                     }
                 )
-                for a in (related if isinstance(related, list) else [])
+                for a in catalog.related
             ],
+        )
+
+    async def _artist_catalog(
+        self, name: str, titles: list[str], *, listener: str
+    ) -> ArtistCatalog:
+        """The catalog's side of an artist page. A part that hangs is left out and asked again.
+
+        ``titles``, songs the listener knows the artist for, decide between namesakes. So the
+        page is kept for that listener: another may mean another artist of this name.
+        """
+        cache_key = f"artist-page:{listener}:{artist_key(name)}"
+        if (stored := await self.db.get_cache(cache_key)) is not None:
+            return ArtistCatalog.model_validate(stored)
+        deadline = asyncio.get_running_loop().time() + _ARTIST_PAGE_WAIT_SEC
+        with count_lookups() as lookups:
+            try:
+                # Asked first and once: the other lookups then find the answer waiting
+                found = await _by(deadline, self.catalog.find_exact_artist(name, titles=titles))
+            except TimeoutError:
+                return ArtistCatalog()
+            if found is None:
+                return ArtistCatalog()
+            top_of = f"ext:deezer-artist:{found['id']}"
+            parts = await asyncio.gather(
+                _by(deadline, self.catalog.get_artist_facts(name, titles=titles)),
+                _by(deadline, self.catalog.get_artist_top_tracks(top_of, limit=20)),
+                _by(deadline, self.catalog.get_artist_releases(name, titles=titles)),
+                _by(deadline, self.catalog.get_related_artists(name, limit=12, titles=titles)),
+                return_exceptions=True,
+            )
+        for part in parts:
+            if isinstance(part, Exception) and not isinstance(part, TimeoutError):
+                logger.warning("Part of the artist page for %s failed", name, exc_info=part)
+        facts, top, releases, related = (
+            None if isinstance(part, BaseException) else part for part in parts
+        )
+        key = artist_key(name)
+        songs = [t for t in top or [] if key in artist_keys(t.artist)]
+        await self.db.upsert_discovery_tracks(songs)
+        page = ArtistCatalog(facts=facts, top=songs, releases=releases or [], related=related or [])
+        if not lookups.failed and not any(isinstance(part, BaseException) for part in parts):
+            await self.db.set_cache(cache_key, page.model_dump(mode="json"), _ARTIST_PAGE_KEEP_SEC)
+        return page
+
+    async def artist_songs(self, who: Listener, name: str) -> ArtistSongsResponse:
+        """Every song by an artist. A long discography comes in over a few requests."""
+        profile, events = await asyncio.gather(
+            self.engine.profile(who.username, who.password),
+            self.db.get_like_events(who.username),
+        )
+        own = sorted(profile.library.songs_by(name), key=lambda t: t.play_count or 0, reverse=True)
+        found = await self.discography.read(name, profile.known_titles(name), listener=who.username)
+        if found.complete and not own and not found.songs:
+            raise ServiceError(404, f"Nothing found for {name}.")
+        liked = catalog_likes(events)
+        songs = [
+            t
+            if t.in_library
+            else t.model_copy(update={"is_starred": normalize_key(t.artist, t.title) in liked})
+            for t in arrange(own, found.songs, profile.present)
+        ]
+        return ArtistSongsResponse(
+            name=found.name or name, songs=songs, total=len(songs), complete=found.complete
         )
 
     # "Don't play this again"

@@ -130,6 +130,13 @@ class StarArgs(Args):
     auto_save: bool = Field(default=False, description="Also save a new song to the library")
 
 
+class StarAlbumArgs(Args):
+    album_id: Annotated[
+        str, Field(min_length=1, description="Library album id, or ext:deezer-album:...")
+    ]
+    starred: bool = True
+
+
 class SaveArgs(Args):
     track_id: TrackId
     star: bool = False
@@ -322,6 +329,18 @@ async def _star(service: CadenceService, who: Listener, args: StarArgs) -> Any:
     return await service.star(who, args.track_id, starred=args.starred, auto_save=args.auto_save)
 
 
+async def _likes(service: CadenceService, who: Listener, args: Args) -> Any:
+    return await service.likes(who)
+
+
+async def _star_album(service: CadenceService, who: Listener, args: StarAlbumArgs) -> Any:
+    return await service.star_album(who, args.album_id, starred=args.starred)
+
+
+async def _artist_songs(service: CadenceService, who: Listener, args: ArtistArgs) -> Any:
+    return await service.artist_songs(who, args.name)
+
+
 async def _save(service: CadenceService, who: Listener, args: SaveArgs) -> Any:
     return await service.save(who, args.track_id, star=args.star)
 
@@ -457,6 +476,14 @@ TOOLS: tuple[Tool, ...] = (
         ArtistArgs,
     ),
     Tool(
+        "cadence_artist_songs",
+        "artist-songs",
+        "Every song by an artist, the most popular first. complete is false while the server "
+        "is still reading; ask again a few seconds later.",
+        _artist_songs,
+        ArtistArgs,
+    ),
+    Tool(
         "cadence_listening_pulse",
         "pulse",
         "Listening over the last 7 days: plays, minutes, finished share, top artists and songs.",
@@ -516,6 +543,21 @@ TOOLS: tuple[Tool, ...] = (
         "Like or unlike a song.",
         _star,
         StarArgs,
+        writes=True,
+        flags={"starred": ("--unstar",)},
+    ),
+    Tool(
+        "cadence_likes",
+        "likes",
+        "The songs and albums the listener liked, the latest first.",
+        _likes,
+    ),
+    Tool(
+        "cadence_star_album",
+        "star-album",
+        "Like or unlike an album, from the library or the catalog (ext:deezer-album:...).",
+        _star_album,
+        StarAlbumArgs,
         writes=True,
         flags={"starred": ("--unstar",)},
     ),

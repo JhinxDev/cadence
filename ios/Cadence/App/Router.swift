@@ -24,7 +24,9 @@ enum Route: Hashable {
     case mix(id: String, title: String)
     case genre(String)
     case songs(title: String, tracks: [Track])
-    case likedSongs
+    case liked
+    case likedAlbums
+    case artistSongs(name: String)
     case releases
     case searchResults(SearchCategory)
     case stats
@@ -83,8 +85,14 @@ final class Router {
         Binding(get: { self.paths[tab] ?? [] }, set: { self.paths[tab] = $0 })
     }
 
-    func pop() {
-        if paths[tab]?.isEmpty == false { paths[tab]?.removeLast() }
+    /// Closes the pages of a playlist that is gone, on every tab, and nothing else.
+    func close(playlistId: String) {
+        for tab in paths.keys {
+            paths[tab]?.removeAll { route in
+                guard case .playlist(let shown) = route else { return false }
+                return shown.id == playlistId
+            }
+        }
     }
 
     func reset() {

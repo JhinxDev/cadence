@@ -103,29 +103,20 @@ struct NowPlayingView: View {
         VStack(spacing: Theme.Space.m) {
             HStack(spacing: Theme.Space.s) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Button {
-                        if let albumId = track.albumId, !albumId.isEmpty {
-                            app.router.open(.album(id: albumId, title: track.album))
+                    title(track)
+                    if !track.artist.isEmpty {
+                        Button {
+                            app.router.open(.artist(name: track.artist, id: track.artistId))
+                        } label: {
+                            Text(track.artist)
+                                .font(.body)
+                                .foregroundStyle(Theme.accentInk)
+                                .lineLimit(1)
+                                .frame(minHeight: 32)
                         }
-                    } label: {
-                        Text(track.title)
-                            .font(.title2.bold())
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
+                        .accessibilityHint("Opens the artist")
+                        .accessibilityIdentifier("player.artist")
                     }
-                    .accessibilityHint("Opens the album")
-                    .accessibilityIdentifier("player.title")
-                    Button {
-                        app.router.open(.artist(name: track.artist, id: track.artistId))
-                    } label: {
-                        Text(track.artist)
-                            .font(.body)
-                            .foregroundStyle(Theme.accentInk)
-                            .lineLimit(1)
-                            .frame(minHeight: 32)
-                    }
-                    .accessibilityHint("Opens the artist")
-                    .accessibilityIdentifier("player.artist")
                 }
                 .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -164,6 +155,27 @@ struct NowPlayingView: View {
         }
     }
 
+    /// Opens the album only where there is one to open, as "Go to album" does in the song menu.
+    @ViewBuilder
+    private func title(_ track: Track) -> some View {
+        let text = Text(track.title)
+            .font(.title2.bold())
+            .lineLimit(2)
+            .multilineTextAlignment(.leading)
+        if let albumId = track.albumId, !albumId.isEmpty,
+           !albumId.hasPrefix("ext:") || app.services.has(.releases) {
+            Button {
+                app.router.open(.album(id: albumId, title: track.album))
+            } label: {
+                text
+            }
+            .accessibilityHint("Opens the album")
+            .accessibilityIdentifier("player.title")
+        } else {
+            text.accessibilityIdentifier("player.title")
+        }
+    }
+
     private func likeButton(_ track: Track) -> some View {
         let isLiked = app.actions.isLiked(track)
         return Button {
@@ -194,7 +206,9 @@ private struct SwipeableCover: View {
     let track: Track
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var offset: CGFloat = 0
+    /// Goes back to the middle by itself, also when the system takes the swipe away.
+    @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.2)))
+    private var offset: CGFloat = 0
 
     var body: some View {
         Artwork(track.artworkURL, filling: 360, corner: Theme.Radius.large, trackId: track.id)
@@ -202,18 +216,19 @@ private struct SwipeableCover: View {
             .offset(x: reduceMotion ? 0 : offset)
             .gesture(
                 DragGesture(minimumDistance: 20)
-                    .onChanged { value in
+                    .updating($offset) { value, offset, _ in
                         if abs(value.translation.width) > abs(value.translation.height) {
                             offset = value.translation.width
                         }
                     }
                     .onEnded { value in
-                        if offset < -60 {
+                        let move = value.translation
+                        guard abs(move.width) > abs(move.height) else { return }
+                        if move.width < -60 {
                             app.services.player.next()
-                        } else if offset > 60 {
+                        } else if move.width > 60 {
                             app.services.player.previous()
                         }
-                        withAnimation(.easeOut(duration: 0.2)) { offset = 0 }
                     }
             )
     }

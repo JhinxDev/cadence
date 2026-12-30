@@ -2,7 +2,11 @@ import CadenceCore
 import SwiftUI
 
 struct SettingsView: View {
-    private static let licenseURL = URL(string: "https://github.com/JhinxDev/cadence/blob/main/LICENSE")
+    private static let links: [(title: String, url: URL?)] = [
+        ("Help", URL(string: "https://github.com/JhinxDev/cadence/blob/main/SUPPORT.md")),
+        ("Privacy policy", URL(string: "https://github.com/JhinxDev/cadence/blob/main/PRIVACY.md")),
+        ("MIT license", URL(string: "https://github.com/JhinxDev/cadence/blob/main/LICENSE")),
+    ]
 
     @Environment(AppModel.self) private var app
     @State private var coverBytes: Int64 = 0
@@ -170,8 +174,11 @@ struct SettingsView: View {
                 Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
                     .monospacedDigit()
             }
-            if let url = Self.licenseURL {
-                Link("MIT license", destination: url)
+            ForEach(Self.links, id: \.title) { link in
+                if let url = link.url {
+                    Link(link.title, destination: url)
+                        .accessibilityIdentifier("settings.link.\(link.title)")
+                }
             }
         } footer: {
             Text("Cadence is free, open-source software under the MIT license.")

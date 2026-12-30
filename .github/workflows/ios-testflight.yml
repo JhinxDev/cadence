@@ -25,6 +25,11 @@ on:
         type: boolean
         required: false
         default: false
+      prefill_server:
+        description: Fill in CADENCE_DEFAULT_SERVER_URL on the sign-in screen (never for a build that goes to App Review)
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -71,7 +76,7 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
-          CADENCE_DEFAULT_SERVER_URL: ${{ secrets.CADENCE_DEFAULT_SERVER_URL }}
+          CADENCE_DEFAULT_SERVER_URL: ${{ inputs.prefill_server && secrets.CADENCE_DEFAULT_SERVER_URL || '' }}
           TESTFLIGHT_MODE: ${{ inputs.mode }}
           TESTFLIGHT_PRUNE_STALE: ${{ inputs.prune_stale_certs }}
           TESTFLIGHT_BUILD_NUMBER: ${{ inputs.build_number }}

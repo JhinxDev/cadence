@@ -5,71 +5,94 @@ struct ArtistView: View {
     let name: String
     let artistId: String?
 
+    /// What the page shows besides the songs, kept so that coming back to it is instant.
+    private struct Content {
+        var profile: ArtistProfile?
+        /// What a server without artist pages knows.
+        var albums: [AlbumCard] = []
+        var picture: String?
+    }
+
     @Environment(AppModel.self) private var app
-    @State private var profile: ArtistProfile?
-    /// What a server without artist pages knows.
-    @State private var albums: [AlbumCard] = []
-    @State private var songs: [Track] = []
-    @State private var picture: String?
+    @State private var fetched: Content?
     @State private var isLoading = true
     @State private var problem: String?
 
-    private var isEmpty: Bool { profile == nil && albums.isEmpty && songs.isEmpty }
+    private var key: String { "artist:\(name)" }
 
     var body: some View {
-        let yours = app.actions.shown(profile?.libraryTracks ?? songs)
-        let popular = app.actions.shown(profile?.topTracks ?? [])
+        let content = fetched ?? app.services.pages.entry(key, as: Content.self)?.value
+        let profile = content?.profile
+        let albums = content?.albums ?? []
+        let picture = profile?.pictureURL ?? content?.picture
+        let yours = app.actions.shown(profile?.libraryTracks ?? [])
+        let listing = app.artistSongs.listings[name]
+        // Until the whole list is there, what the page knows stands in for it.
+        let songs = app.artistSongs.songs(name, known: (profile?.topTracks ?? []) + (profile?.libraryTracks ?? []))
+        let isReading = listing?.isLoading ?? false
 
         List {
-            CollectionHeader(title: name, url: profile?.pictureURL ?? picture, round: true) {
+            CollectionHeader(title: name, url: picture, round: true) {
                 if let profile {
                     Text(facts(profile))
                 }
             }
             .plainRow()
 
-            HStack(spacing: Theme.Space.s) {
-                Button {
-                    app.actions.play(yours.isEmpty ? popular : yours, startAt: 0)
-                } label: {
-                    Label("Play", systemImage: "play.fill")
-                }
-                .buttonStyle(.primaryAction)
-                .disabled(yours.isEmpty && popular.isEmpty)
-                .accessibilityIdentifier("list.play")
-                Button {
-                    startRadio()
-                } label: {
-                    Label("Radio", systemImage: "dot.radiowaves.left.and.right")
-                }
-                .buttonStyle(.secondaryAction)
-                .accessibilityIdentifier("artist.radio")
-            }
-            .plainRow()
+            ArtistPlayButtons(name: name, songs: songs)
+                .plainRow()
 
-            if isHidden {
+            if isHidden(profile) {
                 Text("Cadence doesn't suggest this artist. You can change that in Settings.")
                     .font(.subheadline)
                     .foregroundStyle(Theme.inkSecondary)
                     .plainRow()
             }
 
-            if isEmpty {
+            if content != nil, let problem = problem ?? listing?.problem {
+                ProblemLine(text: problem) { await reload() }
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+
+            if profile == nil && albums.isEmpty && songs.isEmpty {
                 LoadState(
-                    isLoading: isLoading, problem: problem,
+                    isLoading: isLoading || isReading, problem: problem ?? listing?.problem,
                     emptyTitle: "Nothing by this artist", emptyText: "Songs appear here once there are some.",
                     symbol: "music.mic"
-                ) { await load() }
+                ) { await reload() }
                 .plainRow()
             }
 
+            if !songs.isEmpty {
+                header("Songs")
+                SongRows(
+                    tracks: Array(songs.prefix(5)), context: ArtistSongsModel.context(name),
+                    onPlay: { app.artistSongs.play(name, songs: songs, startAt: $0) }
+                )
+                NavigationLink(value: Route.artistSongs(name: name)) {
+                    HStack {
+                        Text("All songs")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Theme.accentInk)
+                        Spacer()
+                        Text("\(songs.count)")
+                            .font(.subheadline)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.inkSecondary)
+                    }
+                    .frame(minHeight: 44)
+                }
+                .plainRow()
+                .accessibilityIdentifier("artist.allSongs")
+                if isReading {
+                    MoreSongsNote().plainRow()
+                }
+            }
             if !yours.isEmpty {
                 header("Your songs", more: yours.count > 5 ? .songs(title: name, tracks: yours) : nil)
                 SongRows(tracks: Array(yours.prefix(5)))
-            }
-            if !popular.isEmpty {
-                header("Popular songs")
-                SongRows(tracks: Array(popular.prefix(10)))
             }
             if let profile {
                 releases("Albums", profile.releases.filter { $0.kind == .album })
@@ -91,11 +114,11 @@ struct ArtistView: View {
             }
         }
         .buttonStyle(.borderless)
-        .pageList(wash: profile?.pictureURL ?? picture)
+        .pageList(wash: picture)
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if app.services.has(.feedback) && !isHidden {
+            if app.services.has(.feedback) && !isHidden(profile) {
                 Menu("More", systemImage: "ellipsis.circle") {
                     Button("Don't play again", systemImage: "nosign") {
                         Task { await app.actions.hide(artist: name) }
@@ -105,12 +128,16 @@ struct ArtistView: View {
             }
         }
         .task {
-            guard isEmpty else { return }
+            app.artistSongs.load(name)
+            if let kept = app.services.pages.entry(key, as: Content.self) {
+                fetched = kept.value
+                if kept.isFresh { return }
+            }
             await load()
         }
     }
 
-    private var isHidden: Bool {
+    private func isHidden(_ profile: ArtistProfile?) -> Bool {
         app.actions.hiddenArtists.contains(name) || profile?.blocked == true
     }
 
@@ -138,16 +165,9 @@ struct ArtistView: View {
         return parts.joined(separator: " · ")
     }
 
-    private func startRadio() {
-        Task {
-            app.messages.show("Starting \(name) radio")
-            let started = await app.services.radio.startArtistRadio(
-                name, mode: app.radioMode, title: "\(name) radio"
-            )
-            if !started, let problem = app.services.radio.lastError {
-                app.messages.show(problem, isError: true)
-            }
-        }
+    private func reload() async {
+        app.artistSongs.load(name)
+        await load()
     }
 
     private func load() async {
@@ -155,11 +175,15 @@ struct ArtistView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            if let found = try await music.artistProfile(name: name) {
-                profile = found
+            let content: Content
+            if let profile = try await music.artistProfile(name: name) {
+                content = Content(profile: profile)
             } else {
-                try await loadFromLibrary(account)
+                content = try await fromLibrary(account)
             }
+            guard app.services.isStill(account) else { return }
+            fetched = content
+            app.services.pages.store(content, for: key)
             problem = nil
         } catch is CancellationError {
             return
@@ -168,13 +192,13 @@ struct ArtistView: View {
         }
     }
 
-    private func loadFromLibrary(_ account: UserAccount) async throws {
+    private func fromLibrary(_ account: UserAccount) async throws -> Content {
         let subsonic = app.services.subsonic
         let found = try await subsonic.search(account: account, query: name, songCount: 0, albumCount: 0)
         let match = found.artists.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
-        picture = match?.artworkURL
-        guard let id = match?.id ?? artistId else { return }
-        albums = try await subsonic.fetchArtistAlbums(account: account, artistId: id).items
-        songs = try await subsonic.fetchArtistSongs(account: account, artistId: id).items
+        var content = Content(picture: match?.artworkURL)
+        guard let id = match?.id ?? artistId else { return content }
+        content.albums = try await subsonic.fetchArtistAlbums(account: account, artistId: id).items
+        return content
     }
 }

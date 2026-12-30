@@ -7,6 +7,7 @@ import FoundationNetworking
 final class FakeDownloadTransport: DownloadTransport, Sendable {
     private struct State {
         var handler: (@Sendable (DownloadEvent) -> Void)?
+        var waitForStores: (@Sendable () async -> Void)?
         var running: [String: URLRequest] = [:]
         var started: [String] = []
         var cancelled: [String] = []
@@ -31,6 +32,13 @@ final class FakeDownloadTransport: DownloadTransport, Sendable {
     func setEventHandler(_ handler: @escaping @Sendable (DownloadEvent) -> Void) {
         state.withValue { $0.handler = handler }
     }
+
+    func setStoreWaiter(_ wait: @escaping @Sendable () async -> Void) {
+        state.withValue { $0.waitForStores = wait }
+    }
+
+    /// What the app does before it tells iOS that it may be suspended.
+    func waitForStores() async { await state.current.waitForStores?() }
 
     func start(id: String, request: URLRequest) {
         state.withValue { state in
@@ -57,7 +65,11 @@ final class FakeDownloadTransport: DownloadTransport, Sendable {
     }
 
     func finish(_ trackId: String, data: Data = Audio.mp3(), status: Int = 200, type: String = "audio/mpeg") {
-        let id = take(trackId)
+        deliver(take(trackId), data: data, status: status, type: type)
+    }
+
+    /// `id` as the transport knows it, also for a transfer that an earlier launch started.
+    func deliver(_ id: String, data: Data = Audio.mp3(), status: Int = 200, type: String = "audio/mpeg") {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("cadence-fake-\(UUID().uuidString)")
         try? data.write(to: file)
         state.current.handler?(.finished(id: id, file: file, statusCode: status, contentType: type, expectedBytes: nil))
@@ -112,11 +124,76 @@ final class DownloadManagerTests: XCTestCase {
         Samples.track(id, seconds: 10, artwork: artwork)
     }
 
+    func testRowsFindTheirStateAfterTheListHasChanged() {
+        let setup = setUpDownloads(network: .offline)
+        setup.manager.download([song("a"), song("b"), song("c")])
+        XCTAssertEqual(setup.manager.status(for: "c"), .queued)
+
+        setup.manager.remove(trackId: "a")
+        setup.manager.cancel(trackId: "c")
+
+        XCTAssertNil(setup.manager.status(for: "a"))
+        XCTAssertEqual(setup.manager.status(for: "b"), .queued)
+        XCTAssertEqual(setup.manager.status(for: "c"), .cancelled)
+    }
+
+    func testACoverMissingFromDiskIsNotOfferedAfterReopening() async throws {
+        let setup = setUpDownloads()
+        setup.manager.download([song("a", artwork: "https://m.example.com/a.jpg")])
+        await finish(setup, "a")
+        await waitUntil("cover") { setup.manager.localArtworkURL(for: "a") != nil }
+        await setup.manager.settle()
+        try FileManager.default.removeItem(at: XCTUnwrap(setup.manager.localArtworkURL(for: "a")))
+
+        let reopened = setUpDownloads(directory: setup.directory)
+
+        XCTAssertTrue(reopened.manager.isDownloaded("a"))
+        XCTAssertNil(reopened.manager.localArtworkURL(for: "a"))
+    }
+
     private func finish(_ setup: Setup, _ id: String, data: Data = Audio.mp3()) async {
         await waitUntil("start of \(id)") { setup.transport.running.contains(id) }
         setup.transport.finish(id, data: data)
         await waitUntil("\(id) stored") { setup.manager.isDownloaded(id) }
         await setup.manager.settle()
+    }
+
+    /// iOS wakes the app when the running songs have arrived, and may suspend it right after.
+    func testArrivedSongsAreStoredAndTheNextOnesStartedBeforeIOSMaySuspendTheApp() async {
+        let setup = setUpDownloads()
+        setup.manager.download([song("a"), song("b"), song("c"), song("d")])
+        setup.transport.finish("a")
+        setup.transport.finish("b")
+
+        await setup.transport.waitForStores()
+
+        XCTAssertEqual(setup.transport.running, ["c", "d"])
+        let reopened = setUpDownloads(directory: setup.directory)
+        XCTAssertTrue(reopened.manager.isDownloaded("a"))
+        XCTAssertTrue(reopened.manager.isDownloaded("b"))
+    }
+
+    func testTheDemoPassesTheWaitOnToTheRealDownloads() async {
+        let live = FakeDownloadTransport()
+        let waited = Locked(false)
+        DemoDownloadTransport(demo: DemoServer(), live: live).setStoreWaiter { waited.withValue { $0 = true } }
+        await live.waitForStores()
+        XCTAssertTrue(waited.current)
+    }
+
+    func testASongThatArrivedWhileTheAppWasClosedIsNotFetchedAgain() async {
+        let first = setUpDownloads()
+        first.manager.download([song("a"), song("b"), song("c")])
+        first.manager.close()
+        await first.manager.settle()
+
+        let setup = setUpDownloads(directory: first.directory)
+        setup.transport.deliver("me|a")
+        await setup.transport.waitForStores()
+        await setup.manager.settle()
+
+        XCTAssertTrue(setup.manager.isDownloaded("a"))
+        XCTAssertEqual(setup.transport.started.filter { $0 == "a" }.count, 0)
     }
 
     func testRunsAtMostTwoAtATimeAndStoresAudioWithArtwork() async throws {

@@ -16,10 +16,19 @@ final class CadenceUITests: XCTestCase {
     func testHomeDiscoverAndMix() {
         launch("home", ["--demo-mode"])
         XCTAssertTrue(app.staticTexts["Shortcuts"].waitForExistence(timeout: patience))
-        XCTAssertTrue(app.staticTexts["Quick picks"].exists)
         XCTAssertTrue(element("home.continue").waitForExistence(timeout: patience))
         capture("home")
-        app.swipeUp()
+        let finds = element("mix.tile.weekly-finds")
+        reveal(finds)
+        XCTAssertTrue(app.staticTexts["New music for you"].exists)
+        capture("home-new-music")
+        finds.tap()
+        XCTAssertTrue(element("mix.schedule").waitForExistence(timeout: patience))
+        XCTAssertTrue(firstSongRow().waitForExistence(timeout: patience))
+        capture("new-music-mix")
+        app.navigationBars.buttons.firstMatch.tap()
+        reveal(app.staticTexts["Quick picks"])
+        XCTAssertTrue(app.staticTexts["Quick picks"].exists)
         capture("home-shelves")
         reveal(element("home.stats"))
         capture("home-bottom")
@@ -37,9 +46,10 @@ final class CadenceUITests: XCTestCase {
         capture("home-chill")
 
         tab("Discover")
-        XCTAssertTrue(element("discover.lead").waitForExistence(timeout: patience))
-        XCTAssertTrue(app.staticTexts["New releases"].waitForExistence(timeout: patience))
+        XCTAssertTrue(app.staticTexts["New music for you"].waitForExistence(timeout: patience))
         capture("discover")
+        reveal(app.staticTexts["New releases"])
+        XCTAssertTrue(app.staticTexts["New releases"].exists)
         app.swipeUp()
         capture("discover-radio")
         reveal(element("discover.lead"), upwards: false)
@@ -76,11 +86,26 @@ final class CadenceUITests: XCTestCase {
         capture("album")
         tap("list.download")
         tap("album.artist")
-        XCTAssertTrue(app.staticTexts["Your songs"].waitForExistence(timeout: patience))
+        XCTAssertTrue(element("artist.radio").waitForExistence(timeout: patience))
+        XCTAssertTrue(firstSongRow().waitForExistence(timeout: patience))
         capture("artist")
+        reveal(element("artist.allSongs"))
+        tap("artist.allSongs")
+        XCTAssertTrue(songCount("9 songs").waitForExistence(timeout: patience))
+        capture("all-songs")
+        app.navigationBars.buttons.firstMatch.tap()
+        reveal(app.staticTexts["Your songs"])
+        XCTAssertTrue(app.staticTexts["Your songs"].exists)
         app.swipeUp()
         app.swipeUp()
         capture("artist-releases")
+
+        tab("Library")
+        tap("library.playlists")
+        tap("library.liked")
+        XCTAssertTrue(element("album.tile.alb-9").waitForExistence(timeout: patience))
+        XCTAssertTrue(firstSongRow().waitForExistence(timeout: patience))
+        capture("liked")
 
         tab("Library")
         tap("library.artists")
@@ -241,6 +266,82 @@ final class CadenceUITests: XCTestCase {
         capture("queue")
     }
 
+    func testLikingAnAlbumPutsItFirstUnderLiked() {
+        launch("likes", ["--demo-mode"])
+        tab("Library")
+        tap("library.albums")
+        tap("album.tile.alb-2")
+        let heart = element("album.like")
+        XCTAssertTrue(heart.waitForExistence(timeout: patience))
+        XCTAssertEqual(heart.label, "Like album")
+        heart.tap()
+        wait(for: "label == %@", "Remove like", on: heart)
+        capture("album-liked")
+
+        tab("Library")
+        tap("library.playlists")
+        tap("library.liked")
+        let newest = element("album.tile.alb-2")
+        let older = element("album.tile.alb-9")
+        XCTAssertTrue(newest.waitForExistence(timeout: patience))
+        XCTAssertTrue(older.waitForExistence(timeout: patience))
+        XCTAssertLessThan(newest.frame.minX, older.frame.minX, "The latest like comes first")
+        capture("liked")
+
+        app.buttons["See all, Albums"].tap()
+        XCTAssertTrue(app.navigationBars["Liked albums"].waitForExistence(timeout: patience))
+        capture("liked-albums")
+
+        newest.press(forDuration: 1.2)
+        app.buttons["Remove like"].tap()
+        XCTAssertTrue(newest.waitForNonExistence(timeout: patience))
+        // Straight away: the message closes by itself after a few seconds.
+        tap("message.undo")
+        XCTAssertTrue(newest.waitForExistence(timeout: patience))
+    }
+
+    func testPlayingEverythingByAnArtist() {
+        launch("artist", ["--demo-mode"])
+        openAlbum()
+        tap("album.artist")
+        XCTAssertTrue(element("artist.radio").waitForExistence(timeout: patience))
+        XCTAssertTrue(firstSongRow().waitForExistence(timeout: patience))
+        tap("list.play")
+        tap("miniplayer.open")
+        // The most played comes first.
+        wait(for: "label == %@", "Paper Lanterns", on: element("player.title"))
+        tap("player.queue")
+        XCTAssertTrue(element("queue.current").waitForExistence(timeout: patience))
+        XCTAssertGreaterThanOrEqual(queueOrder().count, 5)
+        capture("queue")
+
+        tap("queue.clear")
+        XCTAssertTrue(element("queue.empty").waitForExistence(timeout: patience))
+        tap("queue.close")
+        // The message about it lies over the player's buttons until it closes by itself.
+        XCTAssertTrue(element("message.bar").waitForNonExistence(timeout: patience))
+        tap("player.queue")
+        XCTAssertTrue(element("queue.empty").waitForExistence(timeout: patience), "A cleared queue stays cleared")
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'queue.row.'"))
+        XCTAssertFalse(rows.firstMatch.exists)
+    }
+
+    func testOpeningADiscoveryMix() {
+        launch("newmusic", ["--demo-mode"])
+        tab("Discover")
+        let mix = element("mix.tile.weekly-finds")
+        XCTAssertTrue(mix.waitForExistence(timeout: patience))
+        mix.tap()
+        let schedule = element("mix.schedule")
+        XCTAssertTrue(schedule.waitForExistence(timeout: patience))
+        XCTAssertEqual(schedule.label, "New every Monday")
+        XCTAssertTrue(firstSongRow().waitForExistence(timeout: patience))
+        XCTAssertFalse(element("mix.mode").exists, "New music only has no familiar version")
+        tap("list.play")
+        XCTAssertTrue(element("miniplayer.open").waitForExistence(timeout: patience))
+        capture("mix")
+    }
+
     /// One clean picture of each page for the README and the website, with a song a third played.
     func testReadmePictures() {
         launch("readme", ["--demo-mode"])
@@ -260,6 +361,10 @@ final class CadenceUITests: XCTestCase {
         tap("player.close")
         XCTAssertTrue(element("song.row.demo-lib-1").waitForExistence(timeout: patience))
         picture("album")
+        tap("album.artist")
+        XCTAssertTrue(element("artist.radio").waitForExistence(timeout: patience))
+        XCTAssertTrue(firstSongRow().waitForExistence(timeout: patience))
+        picture("artist")
 
         tab("Library")
         XCTAssertTrue(element("album.tile.alb-1").waitForExistence(timeout: patience))
@@ -268,14 +373,21 @@ final class CadenceUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Shortcuts"].waitForExistence(timeout: patience))
         picture("home")
         tab("Discover")
+        XCTAssertTrue(app.staticTexts["New music for you"].waitForExistence(timeout: patience))
         XCTAssertTrue(element("discover.lead").waitForExistence(timeout: patience))
-        XCTAssertTrue(app.staticTexts["New releases"].waitForExistence(timeout: patience))
         picture("discover")
         tap("discover.lead")
         XCTAssertTrue(element("mix.newVersion").waitForExistence(timeout: patience))
         XCTAssertTrue(firstSongRow().waitForExistence(timeout: patience))
         picture("mix")
         tab("Home")
+        let finds = element("mix.tile.weekly-finds")
+        reveal(finds)
+        finds.tap()
+        XCTAssertTrue(element("mix.schedule").waitForExistence(timeout: patience))
+        XCTAssertTrue(firstSongRow().waitForExistence(timeout: patience))
+        picture("new-music")
+        app.navigationBars.buttons.firstMatch.tap()
         reveal(element("home.stats"))
         tap("home.stats")
         XCTAssertTrue(element("stats.chart").waitForExistence(timeout: patience))
@@ -302,7 +414,8 @@ final class CadenceUITests: XCTestCase {
 
     func testSettingsHiddenAndSignOut() {
         launch("settings", ["--demo-mode"])
-        XCTAssertTrue(app.staticTexts["Quick picks"].waitForExistence(timeout: patience))
+        XCTAssertTrue(app.staticTexts["Shortcuts"].waitForExistence(timeout: patience))
+        reveal(app.staticTexts["Quick picks"])
         let row = firstSongRow()
         reveal(row)
         row.press(forDuration: 1.2)
@@ -325,7 +438,11 @@ final class CadenceUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Nothing is hidden"].waitForExistence(timeout: patience))
         app.navigationBars.buttons.firstMatch.tap()
 
-        reveal(element("settings.signOut"))
+        reveal(element("settings.link.Privacy policy"))
+        XCTAssertTrue(element("settings.link.Privacy policy").exists)
+        XCTAssertTrue(element("settings.link.Help").exists)
+        capture("settings-about")
+        reveal(element("settings.signOut"), upwards: false)
         tap("settings.signOut")
         XCTAssertTrue(app.buttons["Sign out and remove downloads"].waitForExistence(timeout: patience))
         capture("sign-out-confirm")
@@ -460,6 +577,11 @@ final class CadenceUITests: XCTestCase {
     }
 
     private func firstSongRow() -> XCUIElement { songRows().firstMatch }
+
+    /// The line that sums up a list, like "9 songs, 30 minutes".
+    private func songCount(_ start: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
+    }
 
     private func songRowOrder() -> [String] { order(of: "song.row.") }
 

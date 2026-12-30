@@ -8,9 +8,83 @@ import UIKit
 /// cache limited by bytes, with the files cached on disk.
 @MainActor
 final class ArtworkLoader {
+    /// Where one cover comes from at one size.
+    struct Source {
+        /// The small version, where the address says how to ask for it.
+        let url: URL
+        /// The address as it was, tried when the small one fails.
+        let fallback: URL?
+        /// The same picture has the same key after a new sign-in.
+        let key: String
+        let pixels: Int
+
+        /// A cover that was downloaded with its song.
+        init(file: URL, pixels: Int) {
+            url = file
+            fallback = nil
+            key = "\(file.path)@\(pixels)"
+            self.pixels = pixels
+        }
+
+        fileprivate init(remote address: URL, pixels: Int) {
+            let sized = ArtworkSize.smaller(address, pixels: pixels) ?? Self.enlarged(address, pixels: pixels)
+            url = sized ?? address
+            fallback = sized == nil ? nil : address
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            components?.queryItems?.removeAll { ["token", "t", "s", "p"].contains($0.name) }
+            key = "\(components?.string ?? url.absoluteString)@\(pixels)"
+            self.pixels = pixels
+        }
+
+        /// The library scales its own covers, so a big one asks for more than the address says.
+        private static func enlarged(_ url: URL, pixels: Int) -> URL? {
+            guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  components.path.contains("/rest/getCoverArt") || components.path.contains("/api/v1/artwork/")
+            else { return nil }
+            // Edited still encoded: decoding and encoding again would turn a "+" in a user name
+            // into a space.
+            var items = components.percentEncodedQueryItems ?? []
+            let named = items.first { $0.name == "size" }?.value.flatMap(Int.init)
+            guard named.map({ $0 < pixels }) ?? true else { return nil }
+            items.removeAll { $0.name == "size" }
+            items.append(URLQueryItem(name: "size", value: "\(pixels)"))
+            components.percentEncodedQueryItems = items
+            return components.url
+        }
+    }
+
+    private struct Address: Hashable {
+        let raw: String
+        let pixels: Int
+    }
+
+    /// The cover files, changed one at a time, so that a load that ends late brings nothing back.
+    private actor Files {
+        private var clearings = 0
+
+        func write(_ data: Data, to file: URL, loadedAfter clearing: Int) {
+            guard clearing >= clearings else { return }
+            try? FileManager.default.createDirectory(
+                at: ArtworkLoader.directory, withIntermediateDirectories: true
+            )
+            try? data.write(to: file, options: .atomic)
+        }
+
+        func remove(clearing: Int) {
+            clearings = max(clearings, clearing)
+            try? FileManager.default.removeItem(at: ArtworkLoader.directory)
+        }
+    }
+
     private let transport: HTTPTransport
     private let memory = NSCache<NSString, UIImage>()
     private var running: [String: Task<UIImage?, Never>] = [:]
+    /// Every drawing of every row asks where its cover is, so that is worked out once.
+    private var sources: [Address: Source] = [:]
+    private var account: UserAccount?
+    private let files = Files()
+    /// How often the covers were cleared, to tell the loads from before.
+    private var clearings = 0
     private nonisolated static let directory = FileManager.default
         .urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("covers", isDirectory: true)
@@ -25,68 +99,66 @@ final class ArtworkLoader {
         }
     }
 
-    /// The URL to fetch for a cover, at the wanted pixel size where the server can scale.
-    static func url(_ raw: String?, services: CadenceServices, pixels: Int) -> URL? {
-        guard let account = services.account,
-              let url = services.api.resolveURL(account: account, rawPathOrURL: raw) else { return nil }
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.path.contains("/rest/getCoverArt") || components.path.contains("/api/v1/artwork/")
-        else { return url }
-        // Edited still encoded: decoding and encoding again would turn a "+" in a user name
-        // into a space.
-        var items = components.percentEncodedQueryItems ?? []
-        items.removeAll { $0.name == "size" }
-        items.append(URLQueryItem(name: "size", value: "\(pixels)"))
-        components.percentEncodedQueryItems = items
-        return components.url
-    }
-
-    /// The same picture has the same key after a new sign-in.
-    private static func key(_ url: URL, pixels: Int) -> String {
-        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        components?.queryItems?.removeAll { ["token", "t", "s", "p"].contains($0.name) }
-        return "\(components?.string ?? url.absoluteString)@\(pixels)"
-    }
-
-    func cached(_ url: URL, pixels: Int) -> UIImage? {
-        memory.object(forKey: Self.key(url, pixels: pixels) as NSString)
-    }
-
-    func image(_ url: URL, pixels: Int) async -> UIImage? {
-        let key = Self.key(url, pixels: pixels)
-        if let image = memory.object(forKey: key as NSString) { return image }
-        if let task = running[key] { return await task.value }
-        let transport = transport
-        let task = Task.detached(priority: .userInitiated) {
-            await Self.load(url, key: key, pixels: pixels, transport: transport)
+    /// Where to get a cover in the wanted pixel size.
+    func source(_ raw: String?, services: CadenceServices, pixels: Int) -> Source? {
+        guard let raw, !raw.isEmpty, let account = services.account else { return nil }
+        if account != self.account {
+            self.account = account
+            sources = [:]
         }
-        running[key] = task
+        let address = Address(raw: raw, pixels: pixels)
+        if let known = sources[address] { return known }
+        guard let url = services.api.resolveURL(account: account, rawPathOrURL: raw) else { return nil }
+        let source = Source(remote: url, pixels: pixels)
+        sources[address] = source
+        return source
+    }
+
+    func cached(_ source: Source) -> UIImage? {
+        memory.object(forKey: source.key as NSString)
+    }
+
+    func image(_ source: Source) async -> UIImage? {
+        if let image = cached(source) { return image }
+        if let task = running[source.key] { return await task.value }
+        let transport = transport
+        let files = files
+        let before = clearings
+        let task = Task.detached(priority: .userInitiated) {
+            await Self.load(source, transport: transport, files: files, clearing: before)
+        }
+        running[source.key] = task
         let image = await task.value
-        running[key] = nil
+        // Cleared meanwhile: the picture is not kept.
+        guard before == clearings else { return image }
+        running[source.key] = nil
         if let image {
             let cost = Int(image.size.width * image.size.height * image.scale * image.scale) * 4
-            memory.setObject(image, forKey: key as NSString, cost: cost)
+            memory.setObject(image, forKey: source.key as NSString, cost: cost)
         }
         return image
     }
 
     private nonisolated static func load(
-        _ url: URL, key: String, pixels: Int, transport: HTTPTransport
+        _ source: Source, transport: HTTPTransport, files: Files, clearing: Int
     ) async -> UIImage? {
-        if url.isFileURL {
-            return (try? Data(contentsOf: url)).flatMap { downsample($0, pixels: pixels) }
+        let pixels = source.pixels
+        if source.url.isFileURL {
+            return (try? Data(contentsOf: source.url)).flatMap { downsample($0, pixels: pixels) }
         }
-        let name = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-        let file = directory.appendingPathComponent(name)
+        let name = SHA256.hash(data: Data(source.key.utf8)).map { String(format: "%02x", $0) }.joined()
+        let file = directory.appendingPathComponent(name, isDirectory: false)
         if let data = try? Data(contentsOf: file), let image = downsample(data, pixels: pixels) {
             return image
         }
-        guard let reply = try? await transport.send(URLRequest(url: url)),
-              (200..<300).contains(reply.1.statusCode),
-              let image = downsample(reply.0, pixels: pixels) else { return nil }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? reply.0.write(to: file, options: .atomic)
-        return image
+        for url in [source.url, source.fallback].compactMap({ $0 }) {
+            guard let reply = try? await transport.send(URLRequest(url: url)),
+                  (200..<300).contains(reply.1.statusCode),
+                  let image = downsample(reply.0, pixels: pixels) else { continue }
+            await files.write(reply.0, to: file, loadedAfter: clearing)
+            return image
+        }
+        return nil
     }
 
     private nonisolated static func downsample(_ data: Data, pixels: Int) -> UIImage? {
@@ -107,7 +179,10 @@ final class ArtworkLoader {
     func clear() {
         memory.removeAllObjects()
         running = [:]
-        try? FileManager.default.removeItem(at: Self.directory)
+        sources = [:]
+        clearings += 1
+        let clearing = clearings
+        Task { await files.remove(clearing: clearing) }
     }
 
     nonisolated static func diskBytes() -> Int64 {
@@ -131,7 +206,15 @@ struct Artwork: View {
 
     @Environment(AppModel.self) private var app
     @Environment(\.displayScale) private var displayScale
-    @State private var loaded: (url: URL, image: UIImage)?
+    /// The picture on screen, so that emptying the memory cache does not blank it.
+    @State private var held = Held()
+    /// Counts the pictures that came after the first drawing, to draw again for them.
+    @State private var arrivals = 0
+
+    private final class Held {
+        var key = ""
+        var image: UIImage?
+    }
 
     /// A fixed square.
     init(
@@ -163,16 +246,18 @@ struct Artwork: View {
 
     private var pixels: Int { Int((hint * displayScale).rounded(.up)) }
 
-    private var url: URL? {
-        if let trackId, let local = app.services.downloads.localArtworkURL(for: trackId) { return local }
-        return ArtworkLoader.url(raw, services: app.services, pixels: pixels)
+    private var source: ArtworkLoader.Source? {
+        if let trackId, let local = app.services.downloads.localArtworkURL(for: trackId) {
+            return ArtworkLoader.Source(file: local, pixels: pixels)
+        }
+        return app.artwork.source(raw, services: app.services, pixels: pixels)
     }
 
     var body: some View {
-        let source = url
-        let image = source.flatMap { source in
-            loaded?.url == source ? loaded?.image : app.artwork.cached(source, pixels: pixels)
-        }
+        let source = source
+        // A cover that is in memory is drawn at once, without the placeholder first.
+        let image = source.flatMap { app.artwork.cached($0) ?? (held.key == $0.key ? held.image : nil) }
+        let _ = arrivals
         Theme.surfaceRaised
             .aspectRatio(1, contentMode: .fit)
             .overlay {
@@ -187,9 +272,15 @@ struct Artwork: View {
             .frame(width: side, height: side)
             .clipShape(RoundedRectangle(cornerRadius: isRound ? (side ?? hint) : corner))
             .accessibilityHidden(true)
-            .task(id: source) {
-                guard let source, let image = await app.artwork.image(source, pixels: pixels) else { return }
-                loaded = (source, image)
+            .task(id: source?.key) {
+                guard let source else { return }
+                let inMemory = app.artwork.cached(source)
+                var image = inMemory
+                if image == nil { image = await app.artwork.image(source) }
+                guard let image else { return }
+                held.key = source.key
+                held.image = image
+                if inMemory == nil { arrivals += 1 }
             }
     }
 }
@@ -212,8 +303,8 @@ struct CoverWash: View {
         .allowsHitTesting(false)
         .animation(.easeOut(duration: 0.25), value: color)
         .task(id: url) {
-            guard let cover = ArtworkLoader.url(url, services: app.services, pixels: 64),
-                  let image = await app.artwork.image(cover, pixels: 64) else { return }
+            guard let cover = app.artwork.source(url, services: app.services, pixels: 64),
+                  let image = await app.artwork.image(cover) else { return }
             color = image.averageColor
         }
     }

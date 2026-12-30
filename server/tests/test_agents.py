@@ -227,6 +227,7 @@ async def test_every_tool_runs_for_a_signed_in_listener(client, auth, service) -
         "cadence_releases": {"days": 90},
         "cadence_album": {"album_id": "al-00"},
         "cadence_artist": {"name": "Elio Varga"},
+        "cadence_artist_songs": {"name": "Elio Varga"},
         "cadence_listening_pulse": {"local_hour": 22},
         "cadence_stats": {"range": "week"},
         "cadence_worth_saving": {"limit": 3},
@@ -236,6 +237,8 @@ async def test_every_tool_runs_for_a_signed_in_listener(client, auth, service) -
         "cadence_lyrics": {"artist": "Elio Varga", "title": "Wolf Hour", "duration_sec": 200},
         "cadence_star_track": {"track_id": song_id(0, 1)},
         "cadence_save_track": {"track_id": new.id},
+        "cadence_star_album": {"album_id": "al-03"},
+        "cadence_likes": {},
         "cadence_playlists": {},
         "cadence_create_playlist": {"name": "Agent Mix", "track_ids": [song_id(0, 1)]},
         "cadence_add_to_playlist": {"playlist_id": "pl-chill", "track_ids": [song_id(0, 2)]},
@@ -266,6 +269,11 @@ async def test_every_tool_runs_for_a_signed_in_listener(client, auth, service) -
     assert [i["key"] for i in results["cadence_hide"]["items"]] == ["amber tundra"]
     assert results["cadence_unhide"]["items"] == []
     assert service.navidrome.stars == [(song_id(0, 1), True)]
+    assert results["cadence_star_album"] == {"album_id": "al-03", "starred": True}
+    assert [a["id"] for a in results["cadence_likes"]["albums"]] == ["al-03"]
+    assert results["cadence_likes"]["songs"][0]["liked_at"]
+    assert results["cadence_artist_songs"]["complete"] is True
+    assert results["cadence_artist_songs"]["total"] == len(results["cadence_artist_songs"]["songs"])
 
 
 async def test_what_is_playing_is_summarised_for_an_agent(client, auth, service) -> None:
@@ -504,7 +512,7 @@ def test_commands_print_readable_text_or_json(server, capsys) -> None:
     code, text, _ = _run(capsys, "mixes")
     assert code == 0 and "My Supermix" in text and "[supermix]" in text
     code, out, _ = _run(capsys, "--json", "mixes")
-    assert code == 0 and json.loads(out)["mixes"][0]["id"] == "supermix"
+    assert code == 0 and json.loads(out)["mixes"][0]["id"] == "weekly-finds"
 
     code, text, _ = _run(capsys, "search", "Elio Varga")
     assert code == 0 and "Wolf Hour · Elio Varga" in text
@@ -626,6 +634,10 @@ _COMMANDS: list[tuple[str, dict]] = [
     ("releases --days 30", {"days": 30}),
     ("album al-1", {"album_id": "al-1"}),
     ("artist Elio", {"name": "Elio"}),
+    ("artist-songs Elio", {"name": "Elio"}),
+    ("likes", {}),
+    ("star-album al-1", {"album_id": "al-1"}),
+    ("star-album al-1 --unstar", {"album_id": "al-1", "starred": False}),
     ("pulse --hour 5", {"local_hour": 5}),
     ("pulse --local-hour 5", {"local_hour": 5}),
     ("stats --range year", {"range": "year"}),

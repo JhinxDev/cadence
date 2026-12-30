@@ -59,6 +59,7 @@ export class FakeEngine {
   position = 0;
   sleepLevel = 1;
   standbyCancelled = 0;
+  standbyRechecked = 0;
 
   constructor(
     readonly callbacks: CrossfadeControllerCallbacks,
@@ -86,6 +87,9 @@ export class FakeEngine {
   }
   cancelCrossfadeAndStandby(): void {
     this.standbyCancelled += 1;
+  }
+  recheckStandby(): void {
+    this.standbyRechecked += 1;
   }
   playTrack(track: Track, position = 0): Promise<void> {
     this.log.push(`play ${track.id}`);
@@ -248,7 +252,7 @@ export function makePlayer(options: PlaybackControllerOptions = {}) {
     queueEvent: (item) => events.push(item),
     nowPlaying: vi.fn(),
     listened: vi.fn(),
-    prefetch: vi.fn(),
+    prefetch: vi.fn(async () => true),
     report: vi.fn(),
     deviceName: () => "Test PC",
   };

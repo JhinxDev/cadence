@@ -305,7 +305,46 @@ public final class CadenceAPIClient: Sendable {
         return try decode(data)
     }
 
+    // MARK: - Likes
+
+    /// Nil when the server does not keep likes; the caller asks Navidrome then.
+    public func fetchLikes(account: UserAccount, capabilities: ServerCapabilities) async throws -> Likes? {
+        guard supports(.likes, account, capabilities) else { return nil }
+        var likes: Likes = try await get(account, "/api/v1/library/likes", [])
+        for index in likes.songs.indices { likes.songs[index].isStarred = true }
+        for index in likes.albums.indices { likes.albums[index].isLiked = true }
+        return likes.newestFirst()
+    }
+
+    /// Returns false when the server does not keep likes.
+    public func starAlbum(
+        account: UserAccount,
+        capabilities: ServerCapabilities,
+        albumId: String,
+        starred: Bool
+    ) async throws -> Bool {
+        guard supports(.likes, account, capabilities) else { return false }
+        struct Payload: Encodable {
+            let album_id: String
+            let starred: Bool
+        }
+        _ = try await perform(
+            account, "POST", "/api/v1/library/star-album",
+            body: Payload(album_id: albumId, starred: starred), timeout: Self.slowTimeout
+        )
+        return true
+    }
+
     // MARK: - Releases, albums, artists
+
+    public func fetchArtistSongs(
+        account: UserAccount,
+        capabilities: ServerCapabilities,
+        name: String
+    ) async throws -> ArtistSongs? {
+        guard supports(.artistSongs, account, capabilities) else { return nil }
+        return try await get(account, "/api/v1/artists/songs", [item("name", name)])
+    }
 
     public func fetchReleases(
         account: UserAccount,
@@ -505,13 +544,20 @@ public final class CadenceAPIClient: Sendable {
 
     // MARK: - Streams and artwork
 
-    public func prefetchStreams(account: UserAccount, trackIds: [String]) async {
+    /// Returns false when the request did not get through.
+    @discardableResult
+    public func prefetchStreams(account: UserAccount, trackIds: [String]) async -> Bool {
         let extIds = Array(trackIds.filter { $0.hasPrefix("ext:") }.prefix(6))
-        guard !extIds.isEmpty, !account.isDemo, account.bearerToken != nil else { return }
+        guard !extIds.isEmpty, !account.isDemo, account.bearerToken != nil else { return true }
         struct Payload: Encodable {
             let track_ids: [String]
         }
-        _ = try? await perform(account, "POST", "/api/v1/stream/prefetch", body: Payload(track_ids: extIds))
+        do {
+            _ = try await perform(account, "POST", "/api/v1/stream/prefetch", body: Payload(track_ids: extIds))
+            return true
+        } catch {
+            return false
+        }
     }
 
     public func resolveURL(account: UserAccount, rawPathOrURL: String?) -> URL? {

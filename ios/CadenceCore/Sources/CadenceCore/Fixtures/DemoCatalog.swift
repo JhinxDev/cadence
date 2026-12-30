@@ -223,23 +223,42 @@ public enum DemoCatalog {
         var id: String
         var name: String
         var songIds: [String]
+        var changedAt: Int
     }
 
     static let demoPlaylists: [DemoPlaylist] = [
         DemoPlaylist(id: "pl-1", name: "Morning Drive",
-                     songIds: ["demo-lib-1", "demo-lib-3", "alb-5-1", "alb-9-1", "alb-6-1", "alb-8-1"]),
+                     songIds: ["demo-lib-1", "demo-lib-3", "alb-5-1", "alb-9-1", "alb-6-1", "alb-8-1"],
+                     changedAt: likedEpoch - 86_400),
         DemoPlaylist(id: "pl-2", name: "Late Kitchen",
-                     songIds: ["alb-9-1", "alb-9-3", "demo-lib-4", "alb-7-1", "alb-10-1"]),
-        DemoPlaylist(id: "pl-3", name: "Gym", songIds: ["demo-lib-2", "alb-8-1", "alb-8-3", "alb-2-2"]),
+                     songIds: ["alb-9-1", "alb-9-3", "demo-lib-4", "alb-7-1", "alb-10-1"],
+                     changedAt: likedEpoch - 172_800),
+        DemoPlaylist(id: "pl-3", name: "Gym", songIds: ["demo-lib-2", "alb-8-1", "alb-8-3", "alb-2-2"],
+                     changedAt: likedEpoch - 259_200),
     ]
 
     public static let playlists: [PlaylistSummary] = demoPlaylists.map { list in
         let songs = list.songIds.compactMap { id in librarySongs.first { $0.id == id } }
         return PlaylistSummary(
             id: list.id, name: list.name, songCount: songs.count,
-            durationSec: songs.reduce(0) { $0 + $1.durationSec }, artworkURL: songs.first?.artworkURL
+            durationSec: songs.reduce(0) { $0 + $1.durationSec }, artworkURL: songs.first?.artworkURL,
+            changedAt: Date(timeIntervalSince1970: TimeInterval(list.changedAt))
         )
     }
+
+    // MARK: - Likes
+
+    /// The demo's likes and playlists date from around this day.
+    static let likedEpoch = 1_790_000_000
+
+    /// The starred songs of the library, liked one day after the other.
+    static let likedSongs: [String: Int] = Dictionary(
+        uniqueKeysWithValues: librarySongs.filter(\.isStarred).enumerated().map {
+            ($0.element.id, likedEpoch - $0.offset * 86_400)
+        }
+    )
+
+    static let likedAlbums: [String: Int] = ["alb-9": likedEpoch, "alb-1": likedEpoch - 604_800]
 
     private static func day(daysAgo: Int) -> String {
         let formatter = DateFormatter()
@@ -321,6 +340,12 @@ public enum DemoCatalog {
 
     static var mixes: [MixCard] {
         [
+            mix("weekly-finds", "Weekly Finds", "New songs from every corner of your taste",
+                reason: "Made from what you played lately", covers: ["ext-9001", "ext-9004", "ext-9002", "ext-9005"],
+                count: allDiscoverySongs.count, kind: "discovery"),
+            mix("around-0", "If you like Marlow Vey", "New songs close to what you love right now",
+                reason: "You finish these often", covers: ["ext-9003", "ext-9001", "ext-9005", "ext-9002"],
+                count: allDiscoverySongs.count, kind: "discovery"),
             mix("supermix", "My Supermix", "Your favorites with some new songs",
                 reason: "Built from Marlow Vey and Northfold", covers: ["alb-1", "alb-3", "ext-9001", "alb-5"]),
             mix("discover-mix", "Discover Mix", "New artists picked for you",
@@ -377,7 +402,9 @@ public enum DemoCatalog {
             speedDial: mood == "All" ? shortcuts : picks.prefix(9).map { dial($0) },
             quickPicks: picks,
             madeForYou: mood == "Discover"
-                ? mixes.filter { ["discover-mix", "new-releases", "artist-mix-0"].contains($0.id) }
+                ? mixes.filter {
+                    $0.kind == "discovery" || ["discover-mix", "new-releases", "artist-mix-0"].contains($0.id)
+                }
                 : mixes,
             listenAgain: Array(albums.prefix(8)),
             recommendedArtists: artists,

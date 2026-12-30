@@ -29,7 +29,7 @@ A dark, quiet room where the album covers bring the color. The interface itself 
 
 The purple appears on the main action, the current selection, the playing song and progress. It is not used for decoration. Behind Home, a mix, an album and Now Playing there may be one soft wash of the cover's own color. Moods have no colors of their own.
 
-The app icon keeps its current look.
+The app icon is a purple ring open to the right, so it reads as a "C", around a white play button on a dark purple tile. `docs/images/app-icon.svg` is the drawing every size comes from. Nothing else goes on it: no glow, no metal, no text.
 
 ## Type
 
@@ -77,12 +77,14 @@ Leave out: vibe, flow, blend, tune, dial, pulse, companion, percent matches, and
 
 Both apps have the same four places plus Stats and Settings.
 
-1. **Home** is the listener's own music: mood filter (All, Chill, Energize, Discover), *Continue from another device* when there is one, Shortcuts (the speed dial), Quick picks, Made for you, Worth saving, Listen again, Recently added.
-2. **Discover** is everything new to them: Discover Mix, New releases, Artists you might like, radio by mood.
-3. **Library** has Playlists, Albums, Artists, Songs and Downloads (iPhone), each complete, sortable and searchable.
+1. **Home** is the listener's own music: mood filter (All, Chill, Energize, Discover), *Continue from another device* when there is one, New music for you (the playlists of songs they don't own, when the server makes them), Shortcuts (the speed dial), Quick picks, Made for you, Worth saving, Listen again, Recently added.
+2. **Discover** is everything new to them: Discover Mix, New music for you, New releases, Artists you might like, radio by mood.
+3. **Library** has Playlists, Albums, Artists, Songs and Downloads (iPhone), each complete, sortable and searchable. Playlists start with the one that changed last. Liked shows liked albums with See all, then liked songs with Play, Shuffle and Download, the latest like first.
 4. **Search** covers the library and the catalog at once. Before typing it shows recent searches, suggestions, moods and genres.
 
 Against a plain Navidrome server Discover is hidden, Home shows library shelves, and nothing offers an action that server cannot do.
+
+An artist's page has Play, Shuffle and Radio over all of their songs, then the first of them with a way to the whole list (five on the iPhone, ten on Windows), releases and related artists. The most popular song comes first. An album has a heart next to Play and Like in its menu. A mix says how often it changes.
 
 Every song has the same menu, in this order: Play next, Add to queue, Start radio, Add to playlist, Go to album, Go to artist, Save or Download, Don't play again, Delete from library. Actions that don't apply are left out. The heart is always outside the menu.
 
@@ -96,7 +98,7 @@ Shared states: covers and rows load as still placeholders in their final size. E
 - Now Playing: large cover, title and artist (both open their pages), heart, menu, scrubber, shuffle, previous, play, next, repeat, then Lyrics, AirPlay, sleep timer and Queue.
 - Queue: the current song, what comes next with drag to reorder and swipe to remove, Clear, and Undo. A radio shows Familiar, Balanced, New.
 - Lyrics scroll with the song, and tapping a line jumps there.
-- CarPlay: Home, Discover, Library, and the radio modes. Lists stay short, updates happen in place, and Up Next always plays the entry that was tapped.
+- CarPlay: Home, Discover, Library, and the radio modes. Liked holds albums and songs, and an artist has Play all, Shuffle and Radio. Lists stay short, updates happen in place, and Up Next always plays the entry that was tapped.
 
 ## Windows
 
@@ -111,7 +113,7 @@ Shared states: covers and rows load as still placeholders in their final size. E
 
 ## Performance
 
-- The last known Home, library lists and covers appear at once on start, then refresh quietly.
+- The last known Home, library lists and covers appear at once on start, then refresh quietly. A page that was open before does the same.
 - Playback progress updates only the views that show it.
 - Lists ask for covers in the size they show, and decoded images are limited by memory, not by count.
 

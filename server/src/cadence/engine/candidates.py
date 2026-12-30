@@ -1,8 +1,9 @@
 """Finds music the listener doesn't have yet.
 
-Every favourite artist votes for the artists its own fans also play. Someone who several
-favourites point to is a much safer bet than the first neighbour of a single artist, and most
-of what comes out is new to the listener.
+Songs that go with songs they love come first (see ``neighbours``). When there are too few, or
+nothing says which songs go together, every favourite artist votes for the artists its own fans
+also play. Someone who several favourites point to is a much safer bet than the first neighbour of
+a single artist, and most of what comes out is new to the listener.
 """
 
 import asyncio
@@ -26,9 +27,11 @@ from cadence.models import ArtistCardDTO, TrackDTO
 logger = logging.getLogger("cadence.engine")
 
 NEW_ARTIST_SHARE = 0.8
+POOL_ENOUGH = 80  # With fewer songs than this, shelves start repeating each other
+POOL_MAX = 150
 
 _SEED_ARTISTS = 14
-_NEW_ARTISTS = 20
+_NEW_ARTISTS = 28
 _NEIGHBOURS = 20
 _MIN_SEC, _MAX_SEC = 75, 600
 _ALTERED_RE = re.compile(
@@ -45,7 +48,7 @@ class DiscoveryPool:
     new: list[TrackDTO] = field(default_factory=list)
     known: list[TrackDTO] = field(default_factory=list)
     artists: list[ArtistCardDTO] = field(default_factory=list)
-    reliable: bool = True  # False when the catalog was down while the songs were chosen
+    reliable: bool = True  # False when this isn't the choice the day deserves
 
     @property
     def tracks(self) -> list[TrackDTO]:
@@ -95,9 +98,11 @@ async def gather_ok(calls: Iterable[Awaitable[Any]]) -> list[Any]:
 
 
 def is_fresh(track: TrackDTO, profile: TasteProfile, *, rest_days: float = 90.0) -> bool:
-    """Not owned, not blocked, an ordinary full song, and not heard for a while."""
+    """Not owned, liked or blocked, an ordinary full song, and not heard for a while."""
     key = normalize_key(track.artist, track.title)
     if not key or key in profile.library.by_key or profile.is_blocked(track):
+        return False
+    if key in profile.analytics.liked_keys:
         return False
     if _ALTERED_RE.search(track.title):
         return False
@@ -121,21 +126,25 @@ def unique(tracks: Iterable[TrackDTO], seen: set[str] | None = None) -> list[Tra
 def pick_songs(
     tracks: list[TrackDTO], count: int, profile: TasteProfile, rng: random.Random
 ) -> list[TrackDTO]:
-    """Choose from an artist's best-known songs, leaning towards the top but not always the hit.
+    """Choose from an artist's best-known songs, mostly from just below the biggest hit.
 
-    Songs that were offered several times and never played slowly make room for others.
+    The hit is what the listener most likely knows already. Songs that were offered several times
+    and never played slowly make room for others.
     """
     weights: dict[str, float] = {}
     by_key: dict[str, TrackDTO] = {}
-    for position, track in enumerate(tracks):
+    for track in tracks:
         key = normalize_key(track.artist, track.title)
         if key in by_key or not is_fresh(track, profile):
             continue
         shown = profile.impressions.get(key, 0)
         if shown >= 6:
             continue
+        # Counted among the songs that qualify, so a slowed copy above the hit doesn't hide it
+        place = len(by_key)
+        rank = 0.3 if place == 0 else 1.0 / (1.0 + 0.15 * (place - 1))
         by_key[key] = track
-        weights[key] = 1.0 / (1.0 + 0.35 * position) / (1.0 + 0.6 * shown)
+        weights[key] = rank / (1.0 + 0.6 * shown)
     return [by_key[key] for key in weighted_sample(weights, count, rng, spread=1.0)]
 
 
@@ -149,21 +158,34 @@ async def build_discovery_pool(
     *,
     mood: str,
     rng: random.Random,
+    neighbours: Awaitable[list[TrackDTO]] | None = None,
 ) -> DiscoveryPool:
+    """The day's new songs. ``neighbours``, songs that go with ones the listener loves, come first
+    and the catalog fills up when they are too few."""
     weights = profile.seed_weights(mood)
     ranked = dict(sorted(weights.items(), key=lambda item: item[1], reverse=True)[:40])
     seeds = weighted_sample(ranked, _SEED_ARTISTS, rng, spread=0.8)
-    if not seeds:
-        return DiscoveryPool()
 
-    neighbours = await gather_ok(
-        catalog.get_related_artists(seed, limit=_NEIGHBOURS) for seed in seeds
+    async def none() -> list[TrackDTO]:
+        return []
+
+    near, related_to = await asyncio.gather(
+        neighbours or none(),
+        gather_ok(
+            catalog.get_related_artists(seed, limit=_NEIGHBOURS, titles=profile.known_titles(seed))
+            for seed in seeds
+        ),
     )
+    pool = DiscoveryPool()
+    seen: set[str] = set()
+    for track in unique(near[:POOL_MAX], seen):
+        (pool.known if profile.knows_artist(track.artist) else pool.new).append(track)
+
     votes: dict[str, float] = {}
     voters: dict[str, list[str]] = {}
     cards: dict[str, ArtistCardDTO] = {}
-    top_weight = max(ranked.values())
-    for seed, related in zip(seeds, neighbours, strict=True):
+    top_weight = max(ranked.values(), default=1.0)
+    for seed, related in zip(seeds, related_to, strict=True):
         strength = 0.5 + 0.5 * math.sqrt(ranked[seed] / top_weight)
         for position, card in enumerate(related):
             key = artist_key(card.name)
@@ -174,21 +196,7 @@ async def build_discovery_pool(
             cards.setdefault(key, card)
 
     chosen = weighted_sample(votes, _NEW_ARTISTS, rng, spread=2.0)
-    known_seeds = seeds[:8]
-    songs = await gather_ok(
-        [
-            *(catalog.get_artist_top_tracks(cards[key].id, limit=12) for key in chosen),
-            *(catalog.get_artist_top_tracks(seed, limit=30) for seed in known_seeds),
-        ]
-    )
-
-    pool = DiscoveryPool()
-    seen: set[str] = set()
-    for key, tracks in zip(chosen, songs[: len(chosen)], strict=True):
-        reason = f"Because you play {_names(voters[key])}"
-        for track in unique(pick_songs(tracks, 3, profile, rng), seen):
-            if not profile.knows_artist(track.artist):
-                pool.new.append(track.model_copy(update={"reason": reason}))
+    for key in chosen:
         card = cards[key]
         pool.artists.append(
             card.model_copy(
@@ -199,10 +207,30 @@ async def build_discovery_pool(
                 }
             )
         )
+    if len(pool.tracks) >= POOL_ENOUGH:
+        return pool
+
+    known_seeds = seeds[:8]
+    songs = await gather_ok(
+        [
+            *(catalog.get_artist_top_tracks(cards[key].id, limit=20) for key in chosen),
+            *(
+                catalog.get_artist_top_tracks(seed, limit=30, titles=profile.known_titles(seed))
+                for seed in known_seeds
+            ),
+        ]
+    )
+    # The listener's own artists first, so that filling up never leaves them out
     for seed, tracks in zip(known_seeds, songs[len(chosen) :], strict=True):
         own = [t for t in tracks if artist_key(lead_artist(t.artist)) == artist_key(seed)]
         for track in unique(pick_songs(own, 3, profile, rng), seen):
-            pool.known.append(
-                track.model_copy(update={"reason": f"By {seed}, and you haven't heard it yet"})
-            )
+            if len(pool.tracks) < POOL_MAX:
+                pool.known.append(
+                    track.model_copy(update={"reason": f"By {seed}, and you haven't heard it yet"})
+                )
+    for key, tracks in zip(chosen, songs[: len(chosen)], strict=True):
+        reason = f"Because you play {_names(voters[key])}"
+        for track in unique(pick_songs(tracks, 3, profile, rng), seen):
+            if not profile.knows_artist(track.artist) and len(pool.tracks) < POOL_MAX:
+                pool.new.append(track.model_copy(update={"reason": reason}))
     return pool

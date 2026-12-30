@@ -85,6 +85,7 @@ Set your values in `.env`:
 | `CADENCE_SECRET_KEY` | Yes | (change me) | Signs the sessions and seals the stored Navidrome passwords. Changing it signs everybody out |
 | `CADENCE_PROVIDER` | No | `preview` | `preview` serves legal 30s catalog previews; `command` calls `CADENCE_PROVIDER_SCRIPT` |
 | `CADENCE_PROVIDER_SCRIPT` | If `command` | empty | Executable path inside container implementing the JSON stdin/stdout provider contract |
+| `CADENCE_SIMILAR_SCRIPT` | No | empty | Executable path inside the container that knows which songs go together. Without it the music catalog decides, artist by artist. See [Your own source for similar songs](#your-own-source-for-similar-songs) |
 | `CADENCE_DATA_DIR` | No | `/data` | SQLite cache database (`cadence.db`) and stream cache directory |
 | `CADENCE_MUSIC_DIR` | No | `/music` | Music library mount target used when saving or deleting tracks in Navidrome |
 | `CADENCE_CACHE_MAX_MB` | No | `2048` | LRU disk cap in MB for cached discovery streams |
@@ -204,6 +205,12 @@ The script must exit `0` within 90 seconds and print one JSON object to stdout:
 
 With `"is_preview": true` the file is played, but never saved to the library.
 
+### Your own source for similar songs
+
+Recommendations are only as good as the source behind them. Out of the box Cadence asks an open music catalog, which knows artists whose fans overlap, but not which songs go together, and which misses many small artists. If you have a better source, point `CADENCE_SIMILAR_SCRIPT` to a program inside the container. Radio, mixes, the playlists of new music and the list of all songs by an artist then use it, and fall back to the catalog when it has no answer.
+
+It works like the provider script: one JSON question on stdin, one JSON answer on stdout, exit code `0`, within 15 seconds. [API.md](API.md) describes both questions, `similar` and `artist_songs`. Answers are kept for days, so each song is asked about only now and then. After three failures in a row Cadence leaves the program alone for five minutes.
+
 ---
 
 ## 7. Build & Install the iOS App
@@ -236,7 +243,7 @@ If you have an Apple Developer account and want automated updates via Apple Test
 | `ASC_KEY_ID` | The 10-character Key ID of your App Store Connect API Key |
 | `ASC_ISSUER_ID` | Issuer UUID shown at the top of the Team Keys page |
 | `ASC_KEY_P8_BASE64` | Base64-encoded contents of `AuthKey_<KEY_ID>.p8` (`base64 -w0` on Linux, `[Convert]::ToBase64String([IO.File]::ReadAllBytes(...))` on PowerShell) |
-| `CADENCE_DEFAULT_SERVER_URL` | Optional `https://cadence.example.com` pre-filled on the iOS sign-in screen |
+| `CADENCE_DEFAULT_SERVER_URL` | Optional `https://cadence.example.com`, filled in on the iOS sign-in screen when you run the workflow with `prefill_server: true`. Leave that off for a build that goes to App Review: the address can be read by everyone who has the app. |
 
 4. Run **Actions -> TestFlight iOS Build** (`mode: upload`). To enable Apple CarPlay on physical vehicles, see **[docs/CARPLAY.md](docs/CARPLAY.md)** before toggling `enable_carplay_entitlement: true`.
 

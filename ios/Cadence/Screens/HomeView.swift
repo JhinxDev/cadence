@@ -7,9 +7,10 @@ struct HomeView: View {
     var body: some View {
         let home = app.home
         ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Space.xl) {
+            LazyVStack(alignment: .leading, spacing: Theme.Space.xl) {
                 if !app.isOnline {
-                    ProblemLine(text: "You're offline. Showing what was saved.")
+                    ProblemLine(text: home.feed == nil
+                        ? "You're offline." : "You're offline. Showing what was saved.")
                 } else if let problem = home.problem, home.feed != nil {
                     ProblemLine(text: problem) { await home.load(replace: true) }
                 }
@@ -155,16 +156,24 @@ private struct HomeShelves: View {
     var body: some View {
         let picks = app.actions.shown(feed.quickPicks)
         let saving = app.actions.shown(feed.worthSaving)
+        let fresh = feed.madeForYou.filter(\.isDiscovery)
+        let made = feed.madeForYou.filter { !$0.isDiscovery }
+        // New music comes right after whichever shelf is first.
+        let hasShortcuts = !feed.speedDial.isEmpty
 
-        if !feed.speedDial.isEmpty {
+        if hasShortcuts {
             section("Shortcuts") { Shortcuts(items: feed.speedDial) }
+            NewMusicShelf(mixes: fresh)
         }
         if !picks.isEmpty {
             section("Quick picks") { QuickPicks(tracks: picks) }
         }
-        if !feed.madeForYou.isEmpty {
+        if !hasShortcuts {
+            NewMusicShelf(mixes: fresh)
+        }
+        if !made.isEmpty {
             section("Made for you") {
-                Shelf(items: feed.madeForYou) { MixTile(mix: $0, width: 156) }
+                Shelf(items: made) { MixTile(mix: $0, width: 156) }
             }
         }
         if !saving.isEmpty && app.services.canSave {
@@ -273,7 +282,7 @@ private struct Shortcuts: View {
         .buttonStyle(.pressable)
         .contextMenu {
             if item.kind == "track", let track = item.tracks.first {
-                SongActionButtons(actions: SongAction.menu(for: track, app: app))
+                SongMenuContent(app: app, track: track)
             }
         }
         .accessibilityElement(children: .combine)
@@ -311,14 +320,14 @@ private struct QuickPicks: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        let starts = Array(stride(from: 0, to: tracks.count, by: 4))
+        let songs = tracks.listed
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: Theme.Space.m) {
-                ForEach(starts, id: \.self) { start in
+                ForEach(Array(stride(from: 0, to: songs.count, by: 4)), id: \.self) { start in
                     VStack(spacing: Theme.Space.s) {
-                        ForEach(start..<min(start + 4, tracks.count), id: \.self) { index in
-                            SongRow(track: tracks[index]) {
-                                app.actions.play(tracks, startAt: index)
+                        ForEach(songs[start..<min(start + 4, songs.count)]) { item in
+                            SongRow(track: item.track) {
+                                app.actions.play(tracks, startAt: item.index)
                             }
                         }
                     }

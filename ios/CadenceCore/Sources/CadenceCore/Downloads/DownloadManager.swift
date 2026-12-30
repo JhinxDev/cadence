@@ -26,6 +26,12 @@ public final class DownloadManager: OfflineLibrary {
         var pending: [PendingRecord]
     }
 
+    /// What became of a file that arrived.
+    private enum Stored: Sendable {
+        case kept(filename: String, bytes: Int64)
+        case rejected(String, transient: Bool)
+    }
+
     private struct LegacyRecord: Decodable {
         let track: Track
         let filename: String
@@ -36,7 +42,9 @@ public final class DownloadManager: OfflineLibrary {
     public private(set) var tracks: [String: DownloadedTrack] = [:]
     public private(set) var groups: [DownloadGroup] = []
     /// Downloads in the order they will run, including failed and cancelled ones.
-    public private(set) var items: [DownloadItem] = []
+    public private(set) var items: [DownloadItem] = [] {
+        didSet { positions = nil }
+    }
     private var isOnMobileData: Bool
 
     public var wifiOnly: Bool = false {
@@ -68,11 +76,17 @@ public final class DownloadManager: OfflineLibrary {
     @ObservationIgnored private let scheduler: PlaybackScheduler
     @ObservationIgnored private let disk = DiskWriter(label: "dev.jhinx.cadence.downloads")
     @ObservationIgnored private var directory: URL?
+    /// Where each song is in `items`, so that a row of a long list finds its own at once.
+    @ObservationIgnored private var positions: [String: Int]?
     @ObservationIgnored private var owner = ""
     @ObservationIgnored private var backoff: [String: ScheduledWork] = [:]
     @ObservationIgnored private var refreshedIds: Set<String> = []
     @ObservationIgnored private var tasks: [Int: Task<Void, Never>] = [:]
+    /// The part of `tasks` that puts a finished song in its place.
+    @ObservationIgnored private var stores: [Int: Task<Void, Never>] = [:]
     @ObservationIgnored private var taskSerial = 0
+    /// Songs that are here but not stored yet. They are not fetched a second time.
+    @ObservationIgnored private var arrived: Set<String> = []
 
     public init(
         transport: DownloadTransport,
@@ -105,6 +119,7 @@ public final class DownloadManager: OfflineLibrary {
         transport.setEventHandler { [weak self] event in
             Task { @MainActor in self?.handle(event) }
         }
+        transport.setStoreWaiter { [weak self] in await self?.finishStoring() }
         reconcile()
     }
 
@@ -115,6 +130,7 @@ public final class DownloadManager: OfflineLibrary {
         save()
         for work in backoff.values { work.cancel() }
         backoff = [:]
+        arrived = []
         refreshedIds = []
         directory = nil
         owner = ""
@@ -131,13 +147,24 @@ public final class DownloadManager: OfflineLibrary {
         disk.flush()
     }
 
-    private func run(_ operation: @escaping @MainActor @Sendable () async -> Void) {
+    /// Covers and sign-ins are left out: iOS gives an app it woke up only a few seconds.
+    private func finishStoring() async {
+        while let task = stores.values.first {
+            await task.value
+        }
+        disk.flush()
+    }
+
+    private func run(isStore: Bool = false, _ operation: @escaping @MainActor @Sendable () async -> Void) {
         taskSerial += 1
         let id = taskSerial
-        tasks[id] = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             await operation()
             self?.tasks[id] = nil
+            self?.stores[id] = nil
         }
+        tasks[id] = task
+        if isStore { stores[id] = task }
     }
 
     private func prepare(_ directory: URL) {
@@ -156,8 +183,13 @@ public final class DownloadManager: OfflineLibrary {
             return
         }
         var found: [String: DownloadedTrack] = [:]
-        for record in manifest.tracks
+        for var record in manifest.tracks
         where FileManager.default.fileExists(atPath: directory.appendingPathComponent(record.filename).path) {
+            // Looked at once here, so that rows never have to ask the file system.
+            if let artwork = record.artworkFilename,
+               !FileManager.default.fileExists(atPath: directory.appendingPathComponent(artwork).path) {
+                record.artworkFilename = nil
+            }
             found[record.id] = record
         }
         tracks = found
@@ -172,20 +204,21 @@ public final class DownloadManager: OfflineLibrary {
 
     private func save() {
         guard let directory else { return }
-        let manifest = Manifest(
-            tracks: tracks.values.sorted { $0.id < $1.id },
-            groups: groups,
-            pending: items.map { item in
-                var failure: String?
-                if case .failed(let message) = item.status { failure = message }
-                return PendingRecord(
-                    track: item.track, origin: item.origin,
-                    failure: failure, cancelled: item.status == .cancelled
-                )
-            }
-        )
-        disk.write(to: directory.appendingPathComponent("manifest.json")) {
-            try? JSONEncoder().encode(manifest)
+        let tracks = self.tracks, groups = self.groups, items = self.items
+        disk.write(to: directory.appendingPathComponent("manifest.json", isDirectory: false)) {
+            let manifest = Manifest(
+                tracks: tracks.values.sorted { $0.id < $1.id },
+                groups: groups,
+                pending: items.map { item in
+                    var failure: String?
+                    if case .failed(let message) = item.status { failure = message }
+                    return PendingRecord(
+                        track: item.track, origin: item.origin,
+                        failure: failure, cancelled: item.status == .cancelled
+                    )
+                }
+            )
+            return try? JSONEncoder().encode(manifest)
         }
     }
 
@@ -406,10 +439,14 @@ public final class DownloadManager: OfflineLibrary {
 
     private func deleteFiles(of trackId: String) {
         guard let directory, let record = tracks.removeValue(forKey: trackId) else { return }
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent(record.filename))
-        if let artwork = record.artworkFilename {
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(artwork))
+        for filename in [record.filename, record.artworkFilename].compactMap({ $0 }) {
+            discard(directory.appendingPathComponent(filename, isDirectory: false))
         }
+    }
+
+    /// Files are removed and stored in turn, off the main actor.
+    private func discard(_ file: URL) {
+        disk.run { try? FileManager.default.removeItem(at: file) }
     }
 
     // MARK: - Reading
@@ -420,7 +457,7 @@ public final class DownloadManager: OfflineLibrary {
 
     public func status(for trackId: String) -> DownloadStatus? {
         if tracks[trackId] != nil { return .completed }
-        guard let item = items.first(where: { $0.id == trackId }) else { return nil }
+        guard let item = item(for: trackId) else { return nil }
         if isBlockedByWiFiRule && item.status.isWaitingOrRunning { return .waitingForWiFi }
         return item.status
     }
@@ -442,8 +479,18 @@ public final class DownloadManager: OfflineLibrary {
         tracks.values.reduce(0) { $0 + ($1.origin == origin ? $1.bytes : 0) }
     }
 
+    private func item(for trackId: String) -> DownloadItem? {
+        // Reading `items` first also tells a view to redraw when they change.
+        let items = self.items
+        if positions == nil {
+            positions = Dictionary(
+                items.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first }
+            )
+        }
+        return positions?[trackId].map { items[$0] }
+    }
+
     private func progress(of ids: [String]) -> DownloadProgress {
-        let pending = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var completed = 0, failed = 0, cancelled = 0
         var partial = 0.0
         for id in ids {
@@ -451,10 +498,11 @@ public final class DownloadManager: OfflineLibrary {
                 completed += 1
                 continue
             }
-            switch pending[id]?.status {
+            let pending = item(for: id)
+            switch pending?.status {
             case .failed: failed += 1
             case .cancelled: cancelled += 1
-            default: partial += pending[id]?.progress ?? 0
+            default: partial += pending?.progress ?? 0
             }
         }
         let fraction = ids.isEmpty ? 1 : (Double(completed) + partial) / Double(ids.count)
@@ -467,14 +515,14 @@ public final class DownloadManager: OfflineLibrary {
 
     public func localFileURL(for trackId: String) -> URL? {
         guard let directory, let record = tracks[trackId] else { return nil }
-        let url = directory.appendingPathComponent(record.filename)
+        let url = directory.appendingPathComponent(record.filename, isDirectory: false)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    /// Asked by every row, so it answers from memory.
     public func localArtworkURL(for trackId: String) -> URL? {
         guard let directory, let artwork = tracks[trackId]?.artworkFilename else { return nil }
-        let url = directory.appendingPathComponent(artwork)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        return directory.appendingPathComponent(artwork, isDirectory: false)
     }
 
     public func markPlayed(trackId: String) {
@@ -531,7 +579,7 @@ public final class DownloadManager: OfflineLibrary {
         var failedNow: [String] = []
         for index in items.indices where items[index].status == .queued {
             guard running < Self.maxConcurrent else { break }
-            guard backoff[items[index].id] == nil else { continue }
+            guard backoff[items[index].id] == nil, !arrived.contains(items[index].id) else { continue }
             guard let source = makeSource?(items[index].track) else {
                 items[index].status = .failed("This song can't be downloaded.")
                 failedNow.append(items[index].id)
@@ -601,49 +649,89 @@ public final class DownloadManager: OfflineLibrary {
 
     private func finished(id: String, file: URL, status: Int, contentType: String?, expected: Int64?) {
         guard let directory, let index = runningIndex(id) else {
-            try? FileManager.default.removeItem(at: file)
+            discard(file)
             return
         }
         let item = items[index]
         if status == 401 {
-            try? FileManager.default.removeItem(at: file)
+            discard(file)
             signInAgain(for: item.id)
             return
         }
-        let (header, size) = Self.inspect(file)
+        let source = makeSource?(item.track)
+        let urlExtension = source?.audioURL.pathExtension
+        let owner = self.owner
+        let disk = self.disk
+        arrived.insert(item.id)
+        run(isStore: true) { [weak self] in
+            defer { self?.arrived.remove(item.id) }
+            let stored = await disk.perform {
+                Self.store(
+                    file, in: directory, track: item.track, status: status, contentType: contentType,
+                    expected: expected, urlExtension: urlExtension
+                )
+            }
+            guard let self else { return }
+            // Cancelled, removed or signed out while the file was looked at.
+            guard self.owner == owner, let index = self.runningIndex(id) else {
+                if case .kept(let filename, _) = stored, self.tracks[item.id]?.filename != filename {
+                    self.discard(directory.appendingPathComponent(filename, isDirectory: false))
+                }
+                return
+            }
+            switch stored {
+            case .rejected(let message, let transient):
+                self.fail(index, message: message, transient: transient)
+            case .kept(let filename, let bytes):
+                self.keep(at: index, id: id, filename: filename, bytes: bytes, artwork: source?.artworkURL)
+            }
+        }
+    }
+
+    /// Checks what arrived and moves it into the account's folder.
+    nonisolated private static func store(
+        _ file: URL,
+        in directory: URL,
+        track: Track,
+        status: Int,
+        contentType: String?,
+        expected: Int64?,
+        urlExtension: String?
+    ) -> Stored {
+        let (header, size) = inspect(file)
         if let problem = AudioFileCheck.problem(
             statusCode: status, contentType: contentType, header: header, fileSize: size,
-            expectedBytes: expected, durationSec: item.track.durationSec, isPreview: item.track.isPreview
+            expectedBytes: expected, durationSec: track.durationSec, isPreview: track.isPreview
         ) {
             try? FileManager.default.removeItem(at: file)
             let permanent = (400..<500).contains(status) && status != 408 && status != 429
-            fail(index, message: problem, transient: !permanent)
-            return
+            return .rejected(problem, transient: !permanent)
         }
-        let source = makeSource?(item.track)
-        let ext = AudioFileCheck.fileExtension(
-            header: header, contentType: contentType, urlExtension: source?.audioURL.pathExtension
-        )
-        let filename = "\(MD5.hex(item.id)).\(ext)"
-        let target = directory.appendingPathComponent(filename)
+        let ext = AudioFileCheck.fileExtension(header: header, contentType: contentType, urlExtension: urlExtension)
+        let filename = "\(MD5.hex(track.id)).\(ext)"
+        let target = directory.appendingPathComponent(filename, isDirectory: false)
         try? FileManager.default.removeItem(at: target)
         do {
             try FileManager.default.moveItem(at: file, to: target)
         } catch {
             try? FileManager.default.removeItem(at: file)
-            fail(index, message: "The song could not be saved. Check the free space.", transient: false)
-            return
+            return .rejected("The song could not be saved. Check the free space.", transient: false)
         }
+        return .kept(filename: filename, bytes: size)
+    }
+
+    private func keep(at index: Int, id: String, filename: String, bytes: Int64, artwork: URL?) {
+        let item = items[index]
         // A second transfer for the same song may still run after a relaunch.
         transport.cancel(id: id)
         tracks[item.id] = DownloadedTrack(
-            track: item.track, filename: filename, bytes: size, savedAt: scheduler.now, origin: item.origin
+            track: item.track, filename: filename, bytes: bytes, savedAt: scheduler.now, origin: item.origin
         )
         items.remove(at: index)
         backoff.removeValue(forKey: item.id)?.cancel()
         enforceStorageLimit()
         save()
-        if let artwork = source?.artworkURL { fetchArtwork(artwork, for: item.id) }
+        if let artwork { fetchArtwork(artwork, for: item.id) }
         notifyIfFinished(groups(containing: [item.id]))
         pump()
     }
@@ -676,6 +764,7 @@ public final class DownloadManager: OfflineLibrary {
         guard let directory else { return }
         let loader = artworkLoader
         let owner = self.owner
+        let disk = self.disk
         let filename = "\(MD5.hex(trackId)).art"
         run { [weak self] in
             var request = URLRequest(url: url)
@@ -684,9 +773,10 @@ public final class DownloadManager: OfflineLibrary {
                   response.value(forHTTPHeaderField: "Content-Type")?.lowercased().hasPrefix("image/") ?? true,
                   !data.isEmpty,
                   let self, self.owner == owner, self.tracks[trackId] != nil else { return }
-            do {
-                try data.write(to: directory.appendingPathComponent(filename), options: .atomic)
-            } catch {
+            let file = directory.appendingPathComponent(filename, isDirectory: false)
+            guard await disk.perform({ DiskWriter.save(data, to: file) }) else { return }
+            guard self.owner == owner, self.tracks[trackId] != nil else {
+                self.discard(file)
                 return
             }
             self.tracks[trackId]?.artworkFilename = filename
@@ -723,7 +813,7 @@ public final class DownloadManager: OfflineLibrary {
         }
     }
 
-    private static func inspect(_ file: URL) -> (header: Data, size: Int64) {
+    nonisolated private static func inspect(_ file: URL) -> (header: Data, size: Int64) {
         let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
         guard let handle = try? FileHandle(forReadingFrom: file) else { return (Data(), size) }
         defer { try? handle.close() }

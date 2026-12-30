@@ -28,7 +28,10 @@ async def find_releases(
     catalog: ExternalCatalogClient, profile: TasteProfile, today: date
 ) -> list[ReleaseDTO]:
     since = (today - timedelta(days=LOOK_BACK_DAYS)).isoformat()
-    found = await gather_ok(catalog.get_artist_releases(name) for name in followed_artists(profile))
+    found = await gather_ok(
+        catalog.get_artist_releases(name, titles=profile.known_titles(name))
+        for name in followed_artists(profile)
+    )
     seen: set[str] = set()
     releases: list[ReleaseDTO] = []
     for release in (r for rows in found for r in rows):

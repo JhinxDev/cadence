@@ -7,7 +7,9 @@ import FoundationNetworking
 /// so every screen runs on invented music. Requests for other hosts go to `fallback`.
 public final class DemoServer: HTTPTransport {
     private struct State {
-        var starred = Set(DemoCatalog.librarySongs.filter(\.isStarred).map(\.id))
+        /// Liked songs and albums, and when each was liked.
+        var starred = DemoCatalog.likedSongs
+        var likedAlbums = DemoCatalog.likedAlbums
         var saved: Set<String> = []
         var deleted: Set<String> = []
         var playlists = DemoCatalog.demoPlaylists
@@ -49,14 +51,14 @@ public final class DemoServer: HTTPTransport {
         }
     }
 
-    /// The download of this song fails, so the Downloads screen has a failure to show.
-    static let unavailableSongId = "ext:deezer:2004"
-
     private let fallback: HTTPTransport?
+    private let unavailable: Set<String>
     private let state = Locked(State())
 
-    public init(fallback: HTTPTransport? = nil) {
+    /// Downloads of the songs in `unavailable` fail, for tests.
+    public init(fallback: HTTPTransport? = nil, unavailable: Set<String> = []) {
         self.fallback = fallback
+        self.unavailable = unavailable
     }
 
     public func handles(_ url: URL?) -> Bool {
@@ -107,7 +109,8 @@ public final class DemoServer: HTTPTransport {
 
     private func current(_ track: Track, in state: State) -> Track {
         var track = track
-        track.isStarred = state.starred.contains(track.id)
+        track.likedAt = state.starred[track.id]
+        track.isStarred = track.likedAt != nil
         if state.saved.contains(track.id) {
             track.inLibrary = true
             track.navidromeId = "saved-\(track.id)"
@@ -161,7 +164,8 @@ public final class DemoServer: HTTPTransport {
         case "albums":
             return album(parts.dropFirst().joined(separator: "/"), snapshot)
         case "artists":
-            return artist(call.value("name") ?? "", snapshot)
+            let name = call.value("name") ?? ""
+            return second == "songs" ? artistSongs(name, snapshot) : artist(name, snapshot)
         case "feedback":
             return feedback(second, call)
         case "playlists":
@@ -212,7 +216,9 @@ public final class DemoServer: HTTPTransport {
         let snapshot = state.current
         let card = DemoCatalog.mixes.first { $0.id == id }
             ?? MixCard(id: id, title: "Mix", subtitle: "", accentHex: "#7C3AED", trackCount: 0)
-        let mode = call.value("mode").flatMap(RadioMode.init(rawValue:))
+        // A discovery playlist holds only new songs, whatever is asked for.
+        let isDiscovery = card.kind == "discovery"
+        let mode = isDiscovery ? .discover : call.value("mode").flatMap(RadioMode.init(rawValue:))
             ?? (id == "discover-mix" || id == "new-releases" ? .discover : .balanced)
         let library = visible(librarySongs(snapshot), in: snapshot)
         let fresh = visible(DemoCatalog.allDiscoverySongs, in: snapshot)
@@ -228,7 +234,8 @@ public final class DemoServer: HTTPTransport {
         case .familiar:
             tracks = Array(known.prefix(14))
         case .discover:
-            tracks = fresh + Array(library.filter { ($0.playCount ?? 0) == 0 }.prefix(4))
+            let unplayed = library.filter { ($0.playCount ?? 0) == 0 }.prefix(4)
+            tracks = isDiscovery ? fresh.filter { !$0.inLibrary } : fresh + Array(unplayed)
         case .balanced:
             tracks = zip(known, fresh).flatMap { [$0, $1] } + Array(known.dropFirst(fresh.count).prefix(4))
         }
@@ -314,6 +321,13 @@ public final class DemoServer: HTTPTransport {
     }
 
     private func library(_ parts: [String], _ call: Call) -> Reply {
+        if parts.last == "likes" { return likes(state.current) }
+        if parts.last == "star-album" {
+            guard let id = call.json["album_id"] as? String else { return .missing() }
+            let starred = call.json["starred"] as? Bool ?? true
+            likeAlbum(id, starred)
+            return .object(["album_id": id, "starred": starred])
+        }
         if call.method == "DELETE" {
             let id = parts.dropFirst(2).joined(separator: "/")
             state.withValue { _ = $0.deleted.insert(id) }
@@ -325,10 +339,46 @@ public final class DemoServer: HTTPTransport {
             return .encoded(SaveTrackResult(status: "saved", trackId: id, navidromeId: "saved-\(id)"))
         }
         let starred = call.json["starred"] as? Bool ?? true
-        state.withValue { state in
-            if starred { state.starred.insert(id) } else { state.starred.remove(id) }
-        }
+        likeSong(id, starred)
         return .encoded(StarTrackResult(trackId: id, starred: starred, savedNavidromeId: nil))
+    }
+
+    // MARK: - Likes
+
+    private func likeSong(_ id: String, _ liked: Bool) {
+        state.withValue { $0.starred[id] = liked ? Int(Date().timeIntervalSince1970) : nil }
+    }
+
+    private func likeAlbum(_ id: String, _ liked: Bool) {
+        state.withValue { $0.likedAlbums[id] = liked ? Int(Date().timeIntervalSince1970) : nil }
+    }
+
+    private func likedSongs(_ state: State) -> [Track] {
+        visible(DemoCatalog.allSongs.filter { state.starred[$0.id] != nil }, in: state)
+    }
+
+    /// Library albums and catalog releases, with when each was liked.
+    private func likedAlbums(_ state: State) -> [AlbumCard] {
+        let catalog = DemoCatalog.releases.filter { !$0.inLibrary }.map {
+            AlbumCard(
+                id: $0.id, title: $0.title, artist: $0.artist, year: Int($0.releaseDate.prefix(4)),
+                songCount: $0.trackCount, artworkURL: $0.artworkURL, inLibrary: false
+            )
+        }
+        return (DemoCatalog.albums + catalog)
+            .compactMap { card -> AlbumCard? in
+                guard let likedAt = state.likedAlbums[card.id] else { return nil }
+                var card = card
+                card.isLiked = true
+                card.likedAt = likedAt
+                return card
+            }
+            .sorted { ($0.likedAt ?? 0) > ($1.likedAt ?? 0) }
+    }
+
+    private func likes(_ state: State) -> Reply {
+        let songs = likedSongs(state).sorted { ($0.likedAt ?? 0) > ($1.likedAt ?? 0) }
+        return .encoded(Likes(songs: songs, albums: likedAlbums(state)))
     }
 
     private func album(_ id: String, _ state: State) -> Reply {
@@ -336,7 +386,8 @@ public final class DemoServer: HTTPTransport {
             let songs = librarySongs(state).filter { $0.albumId == id }
             return .encoded(AlbumDetail(
                 id: id, title: card.title, artist: card.artist, year: card.year,
-                artworkURL: card.artworkURL, genre: songs.first?.genre, tracks: songs
+                artworkURL: card.artworkURL, genre: songs.first?.genre, tracks: songs,
+                isStarred: state.likedAlbums[id] != nil
             ))
         }
         let songs = visible(DemoCatalog.allDiscoverySongs, in: state).filter { $0.albumId == id }
@@ -345,8 +396,18 @@ public final class DemoServer: HTTPTransport {
         return .encoded(AlbumDetail(
             id: id, title: first.album, artist: first.artist, kind: release?.kind ?? .album,
             releaseDate: release?.releaseDate, year: first.year, artworkURL: first.artworkURL,
-            genre: first.genre, inLibrary: false, tracks: songs
+            genre: first.genre, inLibrary: false, tracks: songs, isStarred: state.likedAlbums[id] != nil
         ))
+    }
+
+    private func artistSongs(_ name: String, _ state: State) -> Reply {
+        let own = librarySongs(state).filter { $0.artist == name }
+        let fresh = visible(DemoCatalog.allDiscoverySongs, in: state).filter { $0.artist == name && !$0.inLibrary }
+        // The most popular first, then the newest.
+        let songs = (own + fresh).sorted {
+            ($0.playCount ?? 0, $0.year ?? 0) > ($1.playCount ?? 0, $1.year ?? 0)
+        }
+        return .encoded(ArtistSongs(name: name, songs: songs))
     }
 
     private func artist(_ name: String, _ state: State) -> Reply {
@@ -418,6 +479,7 @@ public final class DemoServer: HTTPTransport {
             guard let index = state.playlists.firstIndex(where: { $0.id == parts[1] }) else { return nil }
             let fresh = ids.filter { !state.playlists[index].songIds.contains($0) }
             state.playlists[index].songIds += fresh
+            state.playlists[index].changedAt = Int(Date().timeIntervalSince1970)
             return PlaylistChange(playlistId: parts[1], added: fresh.count, alreadyThere: ids.count - fresh.count)
         }
         return change.map { .encoded($0) } ?? .missing("That playlist is gone.")
@@ -427,7 +489,9 @@ public final class DemoServer: HTTPTransport {
         state.withValue { state in
             state.createdPlaylists += 1
             let id = "pl-new-\(state.createdPlaylists)"
-            state.playlists.append(DemoCatalog.DemoPlaylist(id: id, name: name, songIds: songIds))
+            state.playlists.append(DemoCatalog.DemoPlaylist(
+                id: id, name: name, songIds: songIds, changedAt: Int(Date().timeIntervalSince1970)
+            ))
             return id
         }
     }
@@ -499,15 +563,17 @@ public final class DemoServer: HTTPTransport {
         case "ping", "scrobble":
             return ok([:])
         case "star", "unstar":
-            state.withValue { state in
-                if endpoint == "star" { state.starred.insert(id) } else { state.starred.remove(id) }
+            if let albumId = call.value("albumId") {
+                likeAlbum(albumId, endpoint == "star")
+            } else {
+                likeSong(id, endpoint == "star")
             }
             return ok([:])
         case "getAlbumList2":
-            return ok(["albumList2": ["album": albumList(call, snapshot).map(row)]])
+            return ok(["albumList2": ["album": albumList(call, snapshot).map { row($0, snapshot) }]])
         case "getAlbum":
             guard let card = DemoCatalog.albums.first(where: { $0.id == id }) else { return failed("Album not found") }
-            var album = row(card)
+            var album = row(card, snapshot)
             album["song"] = librarySongs(snapshot).filter { $0.albumId == id }.map(row)
             return ok(["album": album])
         case "getArtists":
@@ -520,13 +586,16 @@ public final class DemoServer: HTTPTransport {
                 return failed("Artist not found")
             }
             var result = row(artist)
-            result["album"] = DemoCatalog.albums.filter { $0.artist == artist.name }.map(row)
+            result["album"] = DemoCatalog.albums.filter { $0.artist == artist.name }.map { row($0, snapshot) }
             return ok(["artist": result])
         case "search3":
             return ok(["searchResult3": searchResult(call, snapshot)])
         case "getStarred2":
-            let songs = (DemoCatalog.allSongs.filter { snapshot.starred.contains($0.id) })
-            return ok(["starred2": ["song": visible(songs, in: snapshot).map(row)]])
+            // Navidrome only knows what is in the library.
+            return ok(["starred2": [
+                "song": likedSongs(snapshot).filter(\.inLibrary).map(row),
+                "album": likedAlbums(snapshot).filter(\.inLibrary).map { row($0, snapshot) },
+            ]])
         case "getRandomSongs":
             let songs = librarySongs(snapshot)
             let mixed = songs.indices.map { songs[($0 * 37) % songs.count] }
@@ -556,6 +625,7 @@ public final class DemoServer: HTTPTransport {
                 state.withValue { state in
                     guard let index = state.playlists.firstIndex(where: { $0.id == existing }) else { return }
                     state.playlists[index].songIds = call.values("songId")
+                    state.playlists[index].changedAt = Int(Date().timeIntervalSince1970)
                 }
                 return ok([:])
             }
@@ -571,6 +641,7 @@ public final class DemoServer: HTTPTransport {
                 state.playlists[index].songIds = state.playlists[index].songIds.enumerated()
                     .filter { !removed.contains($0.offset) }.map(\.element)
                 state.playlists[index].songIds += call.values("songIdToAdd")
+                state.playlists[index].changedAt = Int(Date().timeIntervalSince1970)
             }
             return ok([:])
         case "deletePlaylist":
@@ -643,7 +714,7 @@ public final class DemoServer: HTTPTransport {
             .prefix(call.number("albumCount", or: 12))
         let artists = DemoCatalog.libraryArtists.filter { query.isEmpty || contains($0.name, query) }
             .prefix(call.number("artistCount", or: 12))
-        return ["song": songs.map(row), "album": albums.map(row), "artist": artists.map(row)]
+        return ["song": songs.map(row), "album": albums.map { row($0, state) }, "artist": artists.map(row)]
     }
 
     private func row(_ track: Track) -> [String: Any] {
@@ -659,16 +730,21 @@ public final class DemoServer: HTTPTransport {
         row["discNumber"] = track.discNumber
         row["playCount"] = track.playCount
         row["created"] = track.addedAt
-        if track.isStarred { row["starred"] = "2026-01-01T00:00:00Z" }
+        if track.isStarred { row["starred"] = date(track.likedAt ?? DemoCatalog.likedEpoch) }
         return row
     }
 
-    private func row(_ album: AlbumCard) -> [String: Any] {
+    private func date(_ seconds: Int) -> String {
+        ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(seconds)))
+    }
+
+    private func row(_ album: AlbumCard, _ state: State) -> [String: Any] {
         var row: [String: Any] = [
             "id": album.id, "name": album.title, "artist": album.artist,
             "songCount": album.songCount, "coverArt": album.id,
         ]
         row["year"] = album.year
+        row["starred"] = state.likedAlbums[album.id].map(date)
         return row
     }
 
@@ -685,6 +761,7 @@ public final class DemoServer: HTTPTransport {
         var row: [String: Any] = [
             "id": list.id, "name": list.name, "songCount": songs.count,
             "duration": songs.reduce(0) { $0 + $1.durationSec },
+            "changed": date(list.changedAt),
         ]
         row["coverArt"] = songs.first?.albumId
         return row
@@ -693,30 +770,11 @@ public final class DemoServer: HTTPTransport {
     // MARK: - Files
 
     private func audio(_ id: String) -> Reply {
-        if id == Self.unavailableSongId {
+        if unavailable.contains(id) {
             return .missing("This song is not available on the server right now.")
         }
         let seconds = DemoCatalog.allSongs.first { $0.id == id }?.durationSec ?? 180
-        return Reply(type: "audio/wav", data: Self.silence(seconds: seconds))
-    }
-
-    /// An 8-bit mono WAV at 1 kHz: small, and long enough to pass as the song.
-    private static func silence(seconds: Int) -> Data {
-        let count = max(2, seconds) * 1000
-        var data = Data("RIFF".utf8)
-        data.append(little: UInt32(36 + count))
-        data.append(Data("WAVEfmt ".utf8))
-        data.append(little: UInt32(16))
-        data.append(little: UInt16(1))
-        data.append(little: UInt16(1))
-        data.append(little: UInt32(1000))
-        data.append(little: UInt32(1000))
-        data.append(little: UInt16(1))
-        data.append(little: UInt16(8))
-        data.append(Data("data".utf8))
-        data.append(little: UInt32(count))
-        data.append(Data(repeating: 128, count: count))
-        return data
+        return Reply(type: "audio/wav", data: DemoTune.wav(id: id, seconds: seconds))
     }
 
     private func cover(_ id: String, size: Int) -> Reply {
@@ -795,7 +853,7 @@ public final class DemoServer: HTTPTransport {
     }
 }
 
-private extension Data {
+extension Data {
     mutating func append(little value: some FixedWidthInteger) {
         Swift.withUnsafeBytes(of: value.littleEndian) { append(contentsOf: $0) }
     }
@@ -823,6 +881,10 @@ public final class DemoDownloadTransport: DownloadTransport {
     public func setEventHandler(_ handler: @escaping @Sendable (DownloadEvent) -> Void) {
         state.withValue { $0.handler = handler }
         live.setEventHandler(handler)
+    }
+
+    public func setStoreWaiter(_ wait: @escaping @Sendable () async -> Void) {
+        live.setStoreWaiter(wait)
     }
 
     public func start(id: String, request: URLRequest) {

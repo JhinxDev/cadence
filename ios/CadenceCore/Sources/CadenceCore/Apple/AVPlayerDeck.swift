@@ -5,6 +5,11 @@ import Foundation
 /// `AVPlayer` behind the `AudioDeck` protocol.
 @MainActor
 public final class AVPlayerDeck: AudioDeck {
+    /// Enough for a prepared song to start at once, without taking all of it over mobile data.
+    private static let standbyBuffer: TimeInterval = 25
+    /// Longer than any song: the playing one is fetched whole, so that a weak signal cannot stop it.
+    private static let playingBuffer: TimeInterval = 3_600
+
     public var onEvent: (@MainActor (AudioDeckEvent) -> Void)?
 
     private let player = AVPlayer()
@@ -57,14 +62,24 @@ public final class AVPlayerDeck: AudioDeck {
         return seconds
     }
 
+    public var bufferedAhead: TimeInterval? {
+        guard let item else { return nil }
+        let now = player.currentTime()
+        for value in item.loadedTimeRanges where value.timeRangeValue.containsTime(now) {
+            let seconds = CMTimeSubtract(value.timeRangeValue.end, now).seconds
+            return seconds.isFinite ? seconds : nil
+        }
+        return 0
+    }
+
+    /// Returns at once: the item reads the file or stream in the background and reports when ready.
     public func load(_ url: URL) {
         serial += 1
         let serial = self.serial
         removeItemObservers()
         player.pause()
         let item = AVPlayerItem(url: url)
-        // Enough to start a prepared song at once; no limit while it plays.
-        item.preferredForwardBufferDuration = 15
+        item.preferredForwardBufferDuration = Self.standbyBuffer
         self.item = item
         reportedReady = false
         itemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] _, _ in
@@ -90,7 +105,7 @@ public final class AVPlayerDeck: AudioDeck {
     }
 
     public func play() {
-        item?.preferredForwardBufferDuration = 0
+        item?.preferredForwardBufferDuration = Self.playingBuffer
         player.play()
     }
 

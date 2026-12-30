@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="ios/Cadence/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png" width="88" height="88" alt="Cadence" />
+  <img src="desktop/app-icon.png" width="88" height="88" alt="Cadence" />
 </p>
 
 <h1 align="center">Cadence</h1>
@@ -35,14 +35,15 @@
 ## Screenshots
 
 <p align="center">
-  <img src="docs/images/windows-home.png" width="92%" alt="Cadence for Windows, Home with shortcuts, quick picks and mixes" />
+  <img src="docs/images/windows-home.png" width="92%" alt="Cadence for Windows, Home with new music, shortcuts and quick picks" />
 </p>
 
 <p align="center">
-  <img src="docs/images/iphone-home.png" width="22%" alt="Cadence for iPhone, Home" />
-  <img src="docs/images/iphone-now-playing.png" width="22%" alt="Cadence for iPhone, Now Playing" />
-  <img src="docs/images/iphone-discover.png" width="22%" alt="Cadence for iPhone, Discover" />
-  <img src="docs/images/iphone-library.png" width="22%" alt="Cadence for iPhone, Library" />
+  <img src="docs/images/iphone-home.png" width="18%" alt="Cadence for iPhone, Home" />
+  <img src="docs/images/iphone-now-playing.png" width="18%" alt="Cadence for iPhone, Now Playing" />
+  <img src="docs/images/iphone-discover.png" width="18%" alt="Cadence for iPhone, Discover" />
+  <img src="docs/images/iphone-artist.png" width="18%" alt="Cadence for iPhone, an artist with all their songs" />
+  <img src="docs/images/iphone-library.png" width="18%" alt="Cadence for iPhone, Library" />
 </p>
 
 The pictures show the apps with well-known albums as an example. The built-in demo uses made-up music instead. Covers belong to their artists and labels.
@@ -56,9 +57,10 @@ The pictures show the apps with well-known albums as an example. The built-in de
 
 ## Highlights
 
-- **New music that fits:** Discover plays mostly artists you have never heard. Every artist you like votes for the artists their fans also play, and whoever gets the most votes comes first. Songs you own or already heard stay out.
+- **Playlists of new music, made from your taste:** Weekly Finds, lists around the artists you play, and Small Artists hold only songs you don't own and haven't heard. They start from the songs you love and look for songs that go with them.
 - **Mixes that last all day:** My Supermix, Discover Mix, Replay Mix, New Release Mix, Forgotten Favorites, one for the time of day, and mixes for your artists and genres. They change every morning, or when you ask for a new version.
 - **Radio without repeats:** start it from a song, an artist or a mood, choose Familiar, Balanced or New, and it follows what you skip and what you finish.
+- **Every song by an artist:** open an artist to see all their songs, yours and the ones you don't own, then play all, shuffle or start a radio.
 - **New releases:** recent albums and singles from the artists you play.
 - **Worth saving:** new songs you finished twice or liked wait on one shelf until you save them. Nothing is added to your library on its own.
 - **Your listening:** minutes, streaks, top songs, artists and albums for a week, a month, a year or all time.

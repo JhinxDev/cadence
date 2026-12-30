@@ -80,6 +80,9 @@ final class Pager<Item: Identifiable & Sendable> where Item.ID == String {
 
     @ObservationIgnored private var nextOffset: Int? = 0
     @ObservationIgnored private var generation = 0
+    /// The page on its way. It is the pager's own: the row that asked for it may scroll away.
+    @ObservationIgnored private var request: Task<Void, Never>?
+    @ObservationIgnored private var isAppending = false
     @ObservationIgnored var fetch: (@MainActor (Int) async throws -> Page<Item>?)?
 
     func seed(_ cached: [Item]) {
@@ -88,46 +91,69 @@ final class Pager<Item: Identifiable & Sendable> where Item.ID == String {
     }
 
     func reset() {
-        generation += 1
+        cancel()
         items = []
         nextOffset = 0
-        isLoading = false
         hasLoaded = false
         problem = nil
     }
 
     /// Fetches the first page again. What is on screen stays until the answer is there.
     func reload() async {
-        generation += 1
-        isLoading = false
-        await load(offset: 0)
+        await start(offset: 0).value
     }
 
-    func loadMore(after item: Item) async {
+    func loadMore(after item: Item) {
         guard let nextOffset, !isLoading, items.suffix(12).contains(where: { $0.id == item.id }) else { return }
-        await load(offset: nextOffset)
+        start(offset: nextOffset)
     }
 
-    private func load(offset: Int) async {
-        guard let fetch else { return }
-        let mine = generation
+    /// Drops a following page, for when the screen shows something else than this list.
+    func cancelMore() {
+        if isAppending { cancel() }
+    }
+
+    private func cancel() {
+        generation += 1
+        request?.cancel()
+        request = nil
+        isAppending = false
+        isLoading = false
+    }
+
+    @discardableResult
+    private func start(offset: Int) -> Task<Void, Never> {
+        cancel()
+        isAppending = offset > 0
         isLoading = true
+        let mine = generation
+        let task = Task { await load(offset: offset, generation: mine) }
+        request = task
+        return task
+    }
+
+    private func load(offset: Int, generation mine: Int) async {
+        guard mine == generation else { return }
         do {
-            let page = try await fetch(offset)
-            guard mine == generation, let page else { return }
-            if offset == 0 {
-                items = page.items
-            } else {
-                let known = Set(items.map(\.id))
-                items += page.items.filter { !known.contains($0.id) }
+            let page = try await fetch?(offset)
+            guard mine == generation else { return }
+            if let page {
+                if offset == 0 {
+                    items = page.items
+                } else {
+                    let known = Set(items.map(\.id))
+                    items += page.items.filter { !known.contains($0.id) }
+                }
+                nextOffset = page.nextOffset
+                hasLoaded = true
+                problem = nil
             }
-            nextOffset = page.nextOffset
-            hasLoaded = true
-            problem = nil
         } catch {
             guard mine == generation else { return }
             if !(error is CancellationError) { problem = error.readableMessage }
         }
+        request = nil
+        isAppending = false
         isLoading = false
     }
 
@@ -155,7 +181,10 @@ final class LibraryModel {
     }
 
     private(set) var playlists: [PlaylistSummary] = []
+    /// Liked songs and albums, the latest like first.
     private(set) var liked: [Track] = []
+    private(set) var likedAlbums: [AlbumCard] = []
+    private(set) var hasLoadedLikes = false
     private(set) var hasLoadedOverview = false
     private(set) var problem: String?
 
@@ -164,6 +193,15 @@ final class LibraryModel {
     let songs = Pager<Track>()
 
     @ObservationIgnored var onLoad: (@MainActor () -> Void)?
+    /// Counts the likes changed here, so that an answer asked for before one doesn't undo it.
+    @ObservationIgnored private var likeChanges = 0
+    /// Likes on their way to the server. Until they are stored it answers with the old list.
+    @ObservationIgnored private var likesOnTheWay: Set<UUID> = []
+    @ObservationIgnored private var waitingForLikes: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// A list that was put off until the likes on their way have arrived.
+    @ObservationIgnored private var owesLikes = false
+    /// Liking a song that the server has to save first can take a minute.
+    private static let longestWaitForLikes = Duration.seconds(5)
     @ObservationIgnored private let services: CadenceServices
 
     init(services: CadenceServices) {
@@ -198,6 +236,7 @@ final class LibraryModel {
     func seed(_ cache: ContentCacheSnapshot) {
         playlists = cache.playlists
         liked = cache.starredTracks
+        likedAlbums = cache.likedAlbums
         albums.seed(cache.albums)
         artists.seed(cache.artists)
     }
@@ -206,17 +245,25 @@ final class LibraryModel {
         section = .playlists
         playlists = []
         liked = []
+        likedAlbums = []
+        hasLoadedLikes = false
         hasLoadedOverview = false
         problem = nil
         albums.reset()
         artists.reset()
         songs.reset()
+        likesOnTheWay = []
+        owesLikes = false
+        resumeWaitingForLikes()
     }
 
-    /// Playlists and liked songs, shown first and on CarPlay.
+    /// Playlists and likes, shown first and on CarPlay.
     func loadOverview() async {
+        let account = services.account?.accountKey
         await loadPlaylists()
         await loadLiked()
+        // A read that was cut off, or made for someone else, leaves this to the next one.
+        guard !Task.isCancelled, account == services.account?.accountKey else { return }
         hasLoadedOverview = true
         onLoad?()
     }
@@ -229,24 +276,100 @@ final class LibraryModel {
             playlists = fresh
             problem = nil
         } catch {
-            if !(error is CancellationError) { problem = error.readableMessage }
-        }
-    }
-
-    func loadLiked() async {
-        guard let account = services.account else { return }
-        do {
-            let fresh = try await services.subsonic.fetchStarredTracks(account: account)
             guard account.accountKey == services.account?.accountKey else { return }
-            liked = fresh
-        } catch {
             if !(error is CancellationError) { problem = error.readableMessage }
         }
     }
 
+    /// What is on screen stays, with the newest like first, until the server knows about it too.
+    func loadLiked() async {
+        guard await likesArrived() else {
+            owesLikes = true
+            return
+        }
+        guard let account = services.account, let music = services.musicService else { return }
+        let before = likeChanges
+        do {
+            let fresh = try await music.likes()
+            guard account.accountKey == services.account?.accountKey else { return }
+            guard before == likeChanges else { return await loadLiked() }
+            liked = fresh.songs
+            likedAlbums = fresh.albums
+            hasLoadedLikes = true
+            problem = nil
+        } catch {
+            guard account.accountKey == services.account?.accountKey else { return }
+            if !(error is CancellationError) { problem = error.readableMessage }
+        }
+    }
+
+    /// False when it takes longer than a page should wait. The list then follows on its own.
+    private func likesArrived() async -> Bool {
+        guard !likesOnTheWay.isEmpty else { return true }
+        let id = UUID()
+        let limit = Task {
+            try? await Task.sleep(for: Self.longestWaitForLikes)
+            waitingForLikes.removeValue(forKey: id)?.resume()
+        }
+        await withCheckedContinuation { waitingForLikes[id] = $0 }
+        limit.cancel()
+        return likesOnTheWay.isEmpty
+    }
+
+    /// Call when a like goes to the server, and `likeSettled` when the server has answered.
+    func likeSent() -> UUID {
+        let id = UUID()
+        likesOnTheWay.insert(id)
+        return id
+    }
+
+    func likeSettled(_ id: UUID) {
+        guard likesOnTheWay.remove(id) != nil else { return }
+        // A list asked for before this answer may be the old one, so it is asked for again.
+        likeChanges += 1
+        guard likesOnTheWay.isEmpty else { return }
+        resumeWaitingForLikes()
+        guard owesLikes else { return }
+        owesLikes = false
+        Task { await loadLiked() }
+    }
+
+    private func resumeWaitingForLikes() {
+        let waiting = waitingForLikes
+        waitingForLikes = [:]
+        waiting.values.forEach { $0.resume() }
+    }
+
+    /// The liked song as the list has it, to put back when a change doesn't reach the server.
+    func likedEntry(of track: Track) -> Track? {
+        liked.first { $0.id == track.id || $0.id == track.navidromeId }
+    }
+
+    /// Shows a like at once. A new one goes first; one that is put back returns to its place.
     func likeChanged(_ track: Track, liked isLiked: Bool) {
+        likeChanges += 1
         liked.removeAll { $0.id == track.id || $0.id == track.navidromeId }
-        if isLiked { liked.insert(track, at: 0) }
+        if isLiked {
+            var track = track
+            track.isStarred = true
+            let likedAt = track.likedAt ?? Int(Date().timeIntervalSince1970)
+            track.likedAt = likedAt
+            liked.insert(track, at: liked.firstIndex { ($0.likedAt ?? 0) <= likedAt } ?? liked.endIndex)
+        }
+        onLoad?()
+    }
+
+    func likeChanged(album: AlbumCard, liked isLiked: Bool) {
+        likeChanges += 1
+        likedAlbums.removeAll { $0.id == album.id }
+        if isLiked {
+            var album = album
+            album.isLiked = true
+            let likedAt = album.likedAt ?? Int(Date().timeIntervalSince1970)
+            album.likedAt = likedAt
+            let place = likedAlbums.firstIndex { ($0.likedAt ?? 0) <= likedAt } ?? likedAlbums.endIndex
+            likedAlbums.insert(album, at: place)
+        }
         onLoad?()
     }
 

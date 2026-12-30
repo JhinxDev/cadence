@@ -225,7 +225,7 @@ export class QueueEngine {
   }
 
   /** Adds songs that are not queued yet and returns how many were new. */
-  appendRadioTracks(newTracks: Track[]): number {
+  appendRadioTracks(newTracks: Track[]): QueueEntry[] {
     const seen = new Set(this.entries.map((entry) => entry.track.id));
     const added: QueueEntry[] = [];
     for (const track of newTracks) {
@@ -235,7 +235,44 @@ export class QueueEngine {
     }
     this.originalOrder.push(...added.map((entry) => entry.key));
     this.entries.push(...(this.isShuffled ? shuffleTracks(added, this.random) : added));
-    return added.length;
+    return added;
+  }
+
+  /**
+   * Adds songs of the current context that arrived late, before the radio's songs, and mixes them
+   * into what is still to come when shuffling. Returns how many were new.
+   */
+  appendContext(tracks: Track[]): QueueEntry[] {
+    const seen = new Set(this.entries.flatMap((e) => [e.track.id, e.track.navidrome_id ?? e.track.id]));
+    const added: QueueEntry[] = [];
+    for (const track of tracks) {
+      if (seen.has(track.id) || seen.has(track.navidrome_id ?? track.id)) continue;
+      seen.add(track.id);
+      added.push({ key: this.nextKey++, track, origin: "context" });
+    }
+    if (!added.length) return added;
+
+    const radio = this.entries.findIndex((e, i) => i > this.currentIndex && e.origin === "radio");
+    let end = radio < 0 ? this.entries.length : radio;
+    const radioKeys = new Set(this.entries.filter((e) => e.origin === "radio").map((e) => e.key));
+    const firstRadio = this.originalOrder.findIndex((key) => radioKeys.has(key));
+    this.originalOrder.splice(
+      firstRadio < 0 ? this.originalOrder.length : firstRadio,
+      0,
+      ...added.map((entry) => entry.key)
+    );
+    if (!this.isShuffled) {
+      this.entries.splice(end, 0, ...added);
+      return added;
+    }
+    // Songs the listener put next stay next.
+    let from = this.currentIndex + 1;
+    while (from < end && this.entries[from].origin === "user") from += 1;
+    for (const entry of added) {
+      this.entries.splice(from + Math.floor(this.random() * (end - from + 1)), 0, entry);
+      end += 1;
+    }
+    return added;
   }
 
   private createUserEntries(tracks: Track[]): QueueEntry[] {
@@ -370,6 +407,21 @@ export class QueueEngine {
   }
 
   /** Puts an earlier queue back while the song that is playing stays the current one. */
+  /** A saved state with songs that joined the queue since. Undo takes back an edit, not those. */
+  static withLateEntries(capture: QueueCapture, added: QueueEntry[]): QueueCapture {
+    const known = new Set(capture.entries.map((entry) => entry.track.id));
+    const late = added.filter((entry) => !known.has(entry.track.id));
+    if (!late.length) return capture;
+    const entries = [...capture.entries];
+    const originalOrder = [...capture.originalOrder];
+    const radio = late[0].origin === "radio" ? -1 : entries.findIndex((e, i) => i > capture.currentIndex && e.origin === "radio");
+    const radioKeys = new Set(entries.filter((e) => e.origin === "radio").map((e) => e.key));
+    const firstRadio = late[0].origin === "radio" ? -1 : originalOrder.findIndex((key) => radioKeys.has(key));
+    entries.splice(radio < 0 ? entries.length : radio, 0, ...late);
+    originalOrder.splice(firstRadio < 0 ? originalOrder.length : firstRadio, 0, ...late.map((entry) => entry.key));
+    return { ...capture, entries, originalOrder };
+  }
+
   restoreCapture(capture: QueueCapture): void {
     const playing = this.currentEntry;
     this.entries = [...capture.entries];

@@ -10,9 +10,11 @@ struct DiscoverView: View {
     var body: some View {
         let discover = app.discover
         ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Space.xl) {
+            LazyVStack(alignment: .leading, spacing: Theme.Space.xl) {
                 if !app.isOnline {
-                    ProblemLine(text: "You're offline. Showing what was saved.")
+                    // Discover is kept only while the app runs.
+                    ProblemLine(text: discover.feed == nil
+                        ? "You're offline." : "You're offline. Showing what loaded earlier.")
                 } else if let problem = discover.problem, discover.feed != nil {
                     ProblemLine(text: problem) { await discover.load(replace: true) }
                 }
@@ -42,7 +44,8 @@ struct DiscoverView: View {
     @ViewBuilder
     private func shelves(_ feed: HomeFeed) -> some View {
         let lead = feed.madeForYou.first { $0.id == "discover-mix" }
-        let others = feed.madeForYou.filter { $0.id != lead?.id }
+        let others = feed.madeForYou.filter { $0.id != lead?.id && !$0.isDiscovery }
+        NewMusicShelf(mixes: feed.madeForYou.filter(\.isDiscovery))
         if let lead {
             LeadMix(mix: lead)
         }
@@ -163,9 +166,13 @@ private struct LeadMix: View {
                 let detail = try await app.services.api.fetchMix(
                     account: account, mixId: mix.id, mode: app.radioMode
                 )
-                app.actions.play(detail.tracks, startAt: 0, context: .mix(mix.title, id: mix.id))
+                if app.services.isStill(account) {
+                    app.actions.play(detail.tracks, startAt: 0, context: .mix(mix.title, id: mix.id))
+                }
             } catch {
-                app.messages.failure("Couldn't start \(mix.title)", error)
+                if app.services.isStill(account) {
+                    app.messages.failure("Couldn't start \(mix.title)", error)
+                }
             }
             isStarting = false
         }

@@ -589,3 +589,136 @@ describe("carrying on from another device", () => {
     expect(t.player.state.get().queue.contextTitle).toBe("Road trip");
   });
 });
+
+describe("catalog songs ahead", () => {
+  const catalog = (id: string) => makeTrack(`ext:${id}`, { in_library: false, source: "discovery" });
+
+  it("asks the server to prepare the next three, once each, after the queue sits still", () => {
+    vi.useFakeTimers();
+    const t = makePlayer();
+    const list = [makeTrack("a"), catalog("1"), makeTrack("b"), catalog("2"), catalog("3"), catalog("4")];
+    t.player.playTracks(list, 0);
+    expect(t.host.prefetch).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
+    expect(vi.mocked(t.host.prefetch).mock.calls).toEqual([[["ext:1", "ext:2", "ext:3"]]]);
+
+    // Skipping fast asks only for what was not asked for yet.
+    t.player.next();
+    t.player.next();
+    t.player.next();
+    vi.advanceTimersByTime(1000);
+    expect(vi.mocked(t.host.prefetch).mock.calls).toEqual([[["ext:1", "ext:2", "ext:3"]], [["ext:4"]]]);
+  });
+});
+
+describe("catalog songs that could not be asked for", () => {
+  it("are asked for again with the next change", async () => {
+    vi.useFakeTimers();
+    const t = makePlayer();
+    vi.mocked(t.host.prefetch).mockResolvedValueOnce(false);
+    const catalog = (id: string) => makeTrack(`ext:${id}`, { in_library: false, source: "discovery" });
+    t.player.playTracks([makeTrack("a"), catalog("1"), catalog("2")], 0);
+    await vi.advanceTimersByTimeAsync(1000);
+    t.player.addToQueue(tracks("mine"));
+    await vi.advanceTimersByTimeAsync(1000);
+    t.player.addToQueue(tracks("more"));
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(vi.mocked(t.host.prefetch).mock.calls).toEqual([[["ext:1", "ext:2"]], [["ext:1", "ext:2"]]]);
+  });
+});
+
+describe("saving the queue", () => {
+  it("saves the queue later when the storage was full", () => {
+    const t = makePlayer();
+    t.player.playTracks(tracks("a", "b"), 0);
+    const save = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (key === "test.session") throw new DOMException("full", "QuotaExceededError");
+      save.call(this, key, value);
+    });
+    t.player.addToQueue(tracks("c"));
+    full.mockRestore();
+
+    t.engine.listen(30);
+
+    const saved = JSON.parse(localStorage.getItem("test.session") as string);
+    expect(idsOf(saved.tracks)).toEqual(["a", "b", "c"]);
+  });
+
+  it("writes the position every few seconds and the queue only when it changes", () => {
+    const t = makePlayer();
+    t.player.playTracks(tracks("a", "b"), 0);
+    const writes = vi.spyOn(Storage.prototype, "setItem");
+
+    t.engine.listen(30);
+
+    const keys = writes.mock.calls.map(([key]) => key);
+    expect(keys.filter((key) => key === "test.session")).toEqual([]);
+    expect(keys.filter((key) => key === "test.session.position").length).toBeGreaterThan(3);
+    t.player.addToQueue(tracks("c"));
+    expect(writes.mock.calls.map(([key]) => key)).toContain("test.session");
+    writes.mockRestore();
+  });
+
+  it("opens a queue saved by the version before, which held the position itself", () => {
+    localStorage.setItem(
+      "test.session",
+      JSON.stringify({ tracks: tracks("a", "b"), currentIndex: 1, currentTime: 42 })
+    );
+    const t = makePlayer();
+    t.player.restore();
+
+    expect(t.currentId()).toBe("b");
+    expect(t.engine.position).toBe(42);
+  });
+});
+
+describe("songs that arrive late", () => {
+  it("join the queue they belong to, before the radio and without repeats", () => {
+    const t = makePlayer();
+    t.player.playTracks(tracks("a", "b"), 0, { contextKind: "list" });
+    const context = t.player.context;
+
+    expect(t.player.extendContext(context, tracks("b", "c", "d"))).toBe(true);
+    expect(t.queueIds()).toEqual(["a", "b", "c", "d"]);
+
+    t.player.playTracks(tracks("z"), 0);
+    expect(t.player.extendContext(context, tracks("e"))).toBe(false);
+    expect(t.queueIds()).toEqual(["z"]);
+  });
+
+  it("stay when an edit from before is undone", () => {
+    const t = makePlayer();
+    t.player.playTracks(tracks("a", "b"), 0, { contextKind: "list" });
+    t.player.addToQueue(tracks("mine"));
+    t.player.extendContext(t.player.context, tracks("c", "d"));
+    expect(t.queueIds()).toEqual(["a", "b", "mine", "c", "d"]);
+
+    t.player.undoQueueEdit();
+
+    expect(t.queueIds()).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("leave the songs that were put next in their place when shuffling", () => {
+    const t = makePlayer();
+    t.player.playTracks(tracks("a", "b", "c"), 0, { shuffle: true });
+    t.player.playNext(tracks("x", "y"));
+
+    t.player.extendContext(t.player.context, tracks("d", "e", "f", "g", "h"));
+
+    expect(t.queueIds().slice(1, 3)).toEqual(["x", "y"]);
+  });
+
+  it("are mixed into what is still to come when shuffling", () => {
+    const t = makePlayer();
+    t.player.playTracks(tracks("a", "b", "c"), 0, { shuffle: true });
+    const first = t.currentId();
+
+    t.player.extendContext(t.player.context, tracks("d", "e", "f"));
+
+    expect(t.currentId()).toBe(first);
+    expect([...t.queueIds()].sort()).toEqual(["a", "b", "c", "d", "e", "f"]);
+    expect(t.queueIds()[0]).toBe(first);
+  });
+});

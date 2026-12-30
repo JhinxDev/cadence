@@ -67,6 +67,7 @@ final class FakeDeck: AudioDeck {
     var volume: Float = 1
     var currentTime: TimeInterval?
     var duration: TimeInterval?
+    var bufferedAhead: TimeInterval?
     private(set) var url: URL?
     private(set) var isPlaying = false
     private(set) var isReady = false
@@ -81,6 +82,7 @@ final class FakeDeck: AudioDeck {
         isPlaying = false
         isReady = false
         currentTime = 0
+        bufferedAhead = nil
     }
 
     func play() { isPlaying = true }
@@ -247,7 +249,9 @@ struct Rig {
             scheduler: scheduler,
             system: system,
             makeDeck: { decks.make() },
-            settings: settings
+            settings: settings,
+            demoSongsDirectory: FileManager.default.temporaryDirectory
+                .appendingPathComponent("cadence-demo-songs-\(UUID().uuidString)")
         )
         player.setAccount(account, capabilities: capabilities)
         self.transport = transport

@@ -1,10 +1,12 @@
 import type {
   AlbumDetail,
   ArtistProfile,
+  ArtistSongList,
   DeleteTrackResult,
   FeedbackItem,
   FeedbackKind,
   HomeFeed,
+  Likes,
   ListeningEvent,
   ListeningStats,
   LoginResponse,
@@ -287,15 +289,17 @@ export async function nextRadio(
   });
 }
 
-export async function prefetchStreams(account: UserAccount, trackIds: string[]): Promise<void> {
-  if (!trackIds.length || !account.bearerToken) return;
+/** False when the request did not get through, so that it can be made again. */
+export async function prefetchStreams(account: UserAccount, trackIds: string[]): Promise<boolean> {
+  if (!trackIds.length || !account.bearerToken) return true;
   try {
     await authed(account, "/api/v1/stream/prefetch", {
       method: "POST",
       body: { track_ids: trackIds.slice(0, 10) },
     });
+    return true;
   } catch {
-    // Best-effort warmup
+    return false;
   }
 }
 
@@ -359,6 +363,21 @@ export async function starTrack(
   });
 }
 
+/* Feature `likes` */
+
+export async function fetchLikes(account: UserAccount): Promise<Likes> {
+  const data = await authed<Partial<Likes>>(account, "/api/v1/library/likes");
+  return { songs: data.songs ?? [], albums: data.albums ?? [] };
+}
+
+/** Takes a library album id or `ext:deezer-album:<id>`. */
+export async function starAlbum(account: UserAccount, albumId: string, starred: boolean): Promise<void> {
+  await authed(account, "/api/v1/library/star-album", {
+    method: "POST",
+    body: { album_id: albumId, starred },
+  });
+}
+
 export async function deleteTrack(account: UserAccount, trackId: string): Promise<DeleteTrackResult> {
   return authed<DeleteTrackResult>(account, `/api/v1/library/tracks/${encodeURIComponent(trackId)}`, {
     method: "DELETE",
@@ -387,6 +406,12 @@ export async function fetchArtistProfile(
   return authed<ArtistProfile>(account, `/api/v1/artists/profile?name=${encodeURIComponent(name)}`, {
     signal,
   });
+}
+
+/* Feature `artist_songs` */
+
+export async function fetchArtistSongs(account: UserAccount, name: string): Promise<ArtistSongList> {
+  return authed<ArtistSongList>(account, `/api/v1/artists/songs?name=${encodeURIComponent(name)}`);
 }
 
 /* Feature `feedback` */

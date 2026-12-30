@@ -175,7 +175,7 @@ public final class OpenSubsonicClient: Sendable {
     public func fetchPlaylists(account: UserAccount) async throws -> [PlaylistSummary] {
         let sub = try await call(account: account, endpoint: "getPlaylists.view")
         let playlists = parseObjectList((sub["playlists"] as? [String: Any])?["playlist"])
-        return playlists.compactMap { row in
+        let summaries: [PlaylistSummary] = playlists.compactMap { row in
             guard let id = parseId(row["id"]) else {
                 return nil
             }
@@ -186,9 +186,18 @@ public final class OpenSubsonicClient: Sendable {
                 name: (row["name"] as? String) ?? "Playlist",
                 songCount: (row["songCount"] as? Int) ?? 0,
                 durationSec: (row["duration"] as? Int) ?? 0,
-                artworkURL: artURL
+                artworkURL: artURL,
+                changedAt: ISODate.parse(row["changed"]) ?? ISODate.parse(row["created"])
             )
         }
+        // The last changed first; those without a date stay as the server listed them.
+        return summaries.enumerated()
+            .sorted {
+                let first = $0.element.changedAt ?? .distantPast
+                let second = $1.element.changedAt ?? .distantPast
+                return first == second ? $0.offset < $1.offset : first > second
+            }
+            .map(\.element)
     }
 
     public func fetchPlaylistTracks(account: UserAccount, playlistId: String) async throws -> [Track] {
@@ -214,9 +223,15 @@ public final class OpenSubsonicClient: Sendable {
     }
 
     public func fetchAlbumTracks(account: UserAccount, albumId: String) async throws -> [Track] {
+        try await fetchAlbum(account: account, albumId: albumId).tracks
+    }
+
+    /// The album itself and its songs.
+    func fetchAlbum(account: UserAccount, albumId: String) async throws -> (album: AlbumCard?, tracks: [Track]) {
         let sub = try await call(account: account, endpoint: "getAlbum.view", extra: ["id": albumId])
-        let songs = parseObjectList((sub["album"] as? [String: Any])?["song"])
-        return songs.compactMap { parseSong($0, account: account) }
+        let row = sub["album"] as? [String: Any]
+        let songs = parseObjectList(row?["song"])
+        return (row.flatMap { parseAlbum($0, account: account) }, songs.compactMap { parseSong($0, account: account) })
     }
 
     public func fetchArtists(account: UserAccount) async throws -> [ArtistCard] {
@@ -235,9 +250,17 @@ public final class OpenSubsonicClient: Sendable {
     }
 
     public func fetchStarredTracks(account: UserAccount) async throws -> [Track] {
+        try await fetchStarred(account: account).songs
+    }
+
+    /// The liked songs and albums, the latest like first.
+    public func fetchStarred(account: UserAccount) async throws -> Likes {
         let sub = try await call(account: account, endpoint: "getStarred2.view")
-        let songs = parseObjectList((sub["starred2"] as? [String: Any])?["song"])
-        return songs.compactMap { parseSong($0, account: account) }
+        let starred = sub["starred2"] as? [String: Any]
+        return Likes(
+            songs: parseObjectList(starred?["song"]).compactMap { parseSong($0, account: account) },
+            albums: parseObjectList(starred?["album"]).compactMap { parseAlbum($0, account: account) }
+        ).newestFirst()
     }
 
     public func starTrack(account: UserAccount, songId: String, starred: Bool) async throws {
@@ -245,6 +268,14 @@ public final class OpenSubsonicClient: Sendable {
             account: account,
             endpoint: starred ? "star.view" : "unstar.view",
             extra: ["id": songId]
+        )
+    }
+
+    public func starAlbum(account: UserAccount, albumId: String, starred: Bool) async throws {
+        _ = try await call(
+            account: account,
+            endpoint: starred ? "star.view" : "unstar.view",
+            extra: ["albumId": albumId]
         )
     }
 
@@ -595,7 +626,9 @@ public final class OpenSubsonicClient: Sendable {
             artist: (row["artist"] as? String) ?? "Unknown Artist",
             year: row["year"] as? Int,
             songCount: (row["songCount"] as? Int) ?? 0,
-            artworkURL: artURL
+            artworkURL: artURL,
+            isLiked: row["starred"] != nil,
+            likedAt: ISODate.seconds(row["starred"])
         )
     }
 
@@ -698,7 +731,8 @@ public final class OpenSubsonicClient: Sendable {
             playCount: row["playCount"] as? Int,
             trackNumber: row["track"] as? Int,
             discNumber: row["discNumber"] as? Int,
-            addedAt: row["created"] as? String
+            addedAt: row["created"] as? String,
+            likedAt: ISODate.seconds(row["starred"])
         )
     }
 }

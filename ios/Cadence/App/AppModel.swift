@@ -18,8 +18,12 @@ final class AppModel {
     let library: LibraryModel
     let search: SearchModel
     let actions: LibraryActions
+    let artistSongs: ArtistSongsModel
 
     private(set) var isOnline = true
+    /// The song that is playing. Rows and bars follow this, so that a change to the rest of the
+    /// queue does not draw them again.
+    private(set) var currentTrackId: String?
 
     /// How familiar a new radio or mix is.
     var radioMode: RadioMode {
@@ -27,6 +31,11 @@ final class AppModel {
     }
 
     @ObservationIgnored private var started = false
+    /// `start` is still reading, so coming to the front asks for nothing more.
+    @ObservationIgnored private var isLaunching = false
+    /// iOS can pause a launch in the background. What it asked for then fails, so it asks once more.
+    @ObservationIgnored private var cameBackWhileLaunching = false
+    @ObservationIgnored private var isInBackground = false
     private static let radioModeKey = "cadence.radioMode"
     /// Where 0.5 kept the same choice.
     private static let oldRadioModeKey = "cadence.preferredRadioMode"
@@ -40,6 +49,7 @@ final class AppModel {
         library = LibraryModel(services: services)
         search = SearchModel(services: services)
         actions = LibraryActions(services: services, messages: messages, router: router, library: library)
+        artistSongs = ArtistSongsModel(services: services, actions: actions)
         let defaults = UserDefaults.standard
         if let old = defaults.string(forKey: Self.oldRadioModeKey) {
             if defaults.string(forKey: Self.radioModeKey) == nil { defaults.set(old, forKey: Self.radioModeKey) }
@@ -61,9 +71,13 @@ final class AppModel {
             library.seed(cached)
         }
         guard services.account != nil else { return }
+        isLaunching = true
+        isInBackground = UIApplication.shared.applicationState == .background
         Task {
             await services.refreshCapabilities()
             await refresh()
+            if cameBackWhileLaunching, home.problem != nil || library.problem != nil { await refresh() }
+            isLaunching = false
         }
     }
 
@@ -74,6 +88,7 @@ final class AppModel {
         services.player.onTrackUnplayable = { [weak self] track, reason in
             self?.messages.show("\(track.title): \(reason)", isError: true)
         }
+        followCurrentTrack()
         isOnline = services.network.status.isOnline
         services.network.addObserver { [weak self] status in
             guard let self, self.isOnline != status.isOnline else { return }
@@ -86,6 +101,15 @@ final class AppModel {
         library.onLoad = { [weak self] in self?.saveCache() }
     }
 
+    private func followCurrentTrack() {
+        let id = withObservationTracking {
+            services.player.currentTrack?.id
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.followCurrentTrack() }
+        }
+        if id != currentTrackId { currentTrackId = id }
+    }
+
     func refresh() async {
         async let feed: Void = home.load()
         async let lists: Void = library.loadOverview()
@@ -95,11 +119,14 @@ final class AppModel {
 
     func becameActive() {
         services.sceneBecameActive()
-        guard started, services.account != nil else { return }
+        if isLaunching, isInBackground { cameBackWhileLaunching = true }
+        isInBackground = false
+        guard started, !isLaunching, services.account != nil else { return }
         Task { await refresh() }
     }
 
     func enteredBackground() {
+        isInBackground = true
         home.applyPending()
         saveCache()
         services.sceneEnteredBackground()
@@ -114,7 +141,8 @@ final class AppModel {
             playlists: library.playlists,
             albums: Array(library.albums.items.prefix(120)),
             artists: library.artists.items,
-            starredTracks: library.liked
+            starredTracks: library.liked,
+            likedAlbums: library.likedAlbums
         ))
     }
 
@@ -137,6 +165,7 @@ final class AppModel {
         library.reset()
         search.reset()
         actions.reset()
+        artistSongs.reset()
         router.reset()
         messages.dismiss()
         artwork.clear()
@@ -144,6 +173,9 @@ final class AppModel {
 }
 
 extension CadenceServices {
+    /// False after a sign-out or another sign-in: what was asked for before is nobody's now.
+    func isStill(_ account: UserAccount) -> Bool { self.account?.accountKey == account.accountKey }
+
     /// Signed in to a Cadence server with discovery, not only a music server.
     var isCompanion: Bool { account?.bearerToken != nil && capabilities.discoveryEnabled }
     var canSave: Bool { isCompanion && capabilities.saveToLibraryEnabled }

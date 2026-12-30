@@ -229,6 +229,62 @@ final class DemoServerTests: XCTestCase {
         XCTAssertTrue(names.contains("Road Two"))
     }
 
+    func testLikesArtistSongsAndDiscoveryMixesAreAnswered() async throws {
+        let services = makeServices(DemoServer())
+        services.startDemo()
+        let account = try XCTUnwrap(services.account)
+        let music = try XCTUnwrap(services.musicService)
+
+        var likes = try await music.likes()
+        XCTAssertEqual(likes.albums.map(\.id), ["alb-9", "alb-1"])
+        XCTAssertFalse(likes.songs.isEmpty)
+
+        try await music.setLiked(album: "ext:deezer-album:9001", liked: true)
+        try await music.setLiked(album: "alb-1", liked: false)
+        likes = try await music.likes()
+        XCTAssertEqual(likes.albums.map(\.id), ["ext:deezer-album:9001", "alb-9"])
+        XCTAssertEqual(likes.albums.first?.inLibrary, false)
+        let detail = try await music.albumDetail(id: "ext:deezer-album:9001")
+        XCTAssertEqual(detail?.isStarred, true)
+
+        var pages: [ArtistSongs] = []
+        for try await page in music.artistSongs("Calla Moreau") { pages.append(page) }
+        XCTAssertEqual(pages.count, 1)
+        XCTAssertFalse(try XCTUnwrap(pages.first).songs.isEmpty)
+
+        let home = try await services.api.fetchHome(account: account)
+        let discovery = home.madeForYou.prefix { $0.kind == "discovery" }
+        XCTAssertEqual(discovery.map(\.id), ["weekly-finds", "around-0"])
+        let owned = Set(DemoCatalog.librarySongs.map(\.id))
+        for card in discovery {
+            let mix = try await services.api.fetchMix(account: account, mixId: card.id, mode: .familiar)
+            XCTAssertEqual(mix.mode, .discover)
+            XCTAssertFalse(mix.tracks.isEmpty)
+            XCTAssertTrue(mix.tracks.allSatisfy { !owned.contains($0.id) && !$0.inLibrary })
+        }
+    }
+
+    func testThePlainDemoKeepsLikesAndArtistSongsInNavidrome() async throws {
+        let transport = Recorder()
+        let services = makeServices(transport)
+        services.startDemo(direct: true)
+        let music = try XCTUnwrap(services.musicService)
+
+        try await music.setLiked(album: "alb-5", liked: true)
+        let likes = try await music.likes()
+        XCTAssertEqual(likes.albums.map(\.id), ["alb-5", "alb-9", "alb-1"])
+        let album = try await music.albumDetail(id: "alb-5")
+        XCTAssertEqual(album?.isStarred, true)
+
+        var pages: [ArtistSongs] = []
+        for try await page in music.artistSongs("Ines Calder") { pages.append(page) }
+        XCTAssertEqual(pages.first?.songs.count, 7)
+
+        let names = try await music.playlists().map(\.name)
+        XCTAssertEqual(names, ["Morning Drive", "Late Kitchen", "Gym"])
+        XCTAssertFalse(transport.paths.contains { $0.hasPrefix("/api/v1") })
+    }
+
     func testAlbumsGoBeyondOnePage() async throws {
         let services = makeServices(DemoServer())
         services.startDemo(direct: true)
@@ -272,7 +328,7 @@ final class DemoServerTests: XCTestCase {
     }
 
     func testDemoDownloadsFinishOrFailWithAReason() async throws {
-        let server = DemoServer()
+        let server = DemoServer(unavailable: ["ext:deezer:2004"])
         let services = makeServices(
             server, downloads: DemoDownloadTransport(demo: server, live: FakeDownloadTransport(), delay: 0.01)
         )

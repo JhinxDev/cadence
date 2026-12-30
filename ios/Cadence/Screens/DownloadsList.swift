@@ -50,6 +50,78 @@ struct DownloadsList: View {
     let order: DownloadOrder
     @Environment(AppModel.self) private var app
 
+    var body: some View {
+        // Nothing here reads the running downloads, so their progress leaves the rest alone.
+        let downloads = app.services.downloads
+        List {
+            Section {
+                DownloadSettingsRows()
+            }
+            .listRowBackground(Theme.surface)
+
+            Transfers()
+            if !downloads.groups.isEmpty && filter.isEmpty {
+                Section("Albums and playlists") {
+                    ForEach(downloads.groups) { GroupRow(group: $0) }
+                }
+            }
+            DownloadedSongs(filter: filter, order: order)
+            NoDownloads()
+        }
+        .buttonStyle(.borderless)
+        .pageList()
+    }
+}
+
+/// What is on its way, and what did not arrive.
+private struct Transfers: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let downloads = app.services.downloads
+        let failed = downloads.items.filter { item in
+            if case .failed = item.status { true } else { false }
+        }
+        let active = downloads.items.filter { item in
+            switch downloads.status(for: item.id) {
+            case .queued, .waitingForWiFi, .downloading: true
+            default: false
+            }
+        }
+        let running = active.filter { downloads.status(for: $0.id) == .downloading }
+        let waiting = active.filter { downloads.status(for: $0.id) != .downloading }
+
+        if !running.isEmpty {
+            Section("Downloading") {
+                ForEach(running) { ActiveRow(item: $0) }
+            }
+        }
+        if !waiting.isEmpty {
+            Section("Waiting") {
+                ForEach(waiting) { ActiveRow(item: $0) }
+            }
+        }
+        if !active.isEmpty {
+            Button("Cancel all") { downloads.cancelAll() }
+                .foregroundStyle(Theme.accentInk)
+                .plainRow()
+        }
+        if !failed.isEmpty {
+            Section("Failed") {
+                ForEach(failed) { FailedRow(item: $0) }
+                Button("Retry all") { downloads.retryFailed() }
+                    .foregroundStyle(Theme.accentInk)
+                    .plainRow()
+            }
+        }
+    }
+}
+
+private struct DownloadedSongs: View {
+    let filter: String
+    let order: DownloadOrder
+    @Environment(AppModel.self) private var app
+
     private var finished: [Track] {
         var records = Array(app.services.downloads.tracks.values)
         if !filter.isEmpty {
@@ -69,77 +141,18 @@ struct DownloadsList: View {
     }
 
     var body: some View {
-        let downloads = app.services.downloads
         let songs = finished
-        let failed = downloads.items.filter { item in
-            if case .failed = item.status { true } else { false }
-        }
-        let active = downloads.items.filter { item in
-            switch downloads.status(for: item.id) {
-            case .queued, .waitingForWiFi, .downloading: true
-            default: false
-            }
-        }
-        let running = active.filter { downloads.status(for: $0.id) == .downloading }
-        let waiting = active.filter { downloads.status(for: $0.id) != .downloading }
-
-        List {
-            Section {
-                DownloadSettingsRows()
-            }
-            .listRowBackground(Theme.surface)
-
-            if !running.isEmpty {
-                Section("Downloading") {
-                    ForEach(running) { ActiveRow(item: $0) }
-                }
-            }
-            if !waiting.isEmpty {
-                Section("Waiting") {
-                    ForEach(waiting) { ActiveRow(item: $0) }
-                }
-            }
-            if !active.isEmpty {
-                Button("Cancel all") { downloads.cancelAll() }
-                    .foregroundStyle(Theme.accentInk)
+        if !songs.isEmpty {
+            Section("Songs") {
+                PlayButtons(tracks: songs, context: .playlist("Downloads", id: "downloads"))
                     .plainRow()
+                SongRows(tracks: songs, context: .playlist("Downloads", id: "downloads"))
             }
-            if !failed.isEmpty {
-                Section("Failed") {
-                    ForEach(failed) { FailedRow(item: $0) }
-                    Button("Retry all") { downloads.retryFailed() }
-                        .foregroundStyle(Theme.accentInk)
-                        .plainRow()
-                }
-            }
-            if !downloads.groups.isEmpty && filter.isEmpty {
-                Section("Albums and playlists") {
-                    ForEach(downloads.groups) { GroupRow(group: $0) }
-                }
-            }
-            if !songs.isEmpty {
-                Section("Songs") {
-                    PlayButtons(tracks: songs, context: .playlist("Downloads", id: "downloads"))
-                        .plainRow()
-                    SongRows(tracks: songs, context: .playlist("Downloads", id: "downloads"))
-                }
-                Button("Remove all downloads", role: .destructive) { confirmRemoveAll() }
-                    .foregroundStyle(Theme.danger)
-                    .plainRow()
-                    .accessibilityIdentifier("downloads.removeAll")
-            }
-            if songs.isEmpty && downloads.items.isEmpty {
-                LoadState(
-                    isLoading: false, problem: nil,
-                    emptyTitle: "No downloads",
-                    emptyText: "Use Download in a song's menu or on an album to listen without a connection.",
-                    symbol: "arrow.down.circle"
-                )
+            Button("Remove all downloads", role: .destructive) { confirmRemoveAll() }
+                .foregroundStyle(Theme.danger)
                 .plainRow()
-            }
+                .accessibilityIdentifier("downloads.removeAll")
         }
-        .buttonStyle(.borderless)
-        .pageList()
     }
 
     private func confirmRemoveAll() {
@@ -149,6 +162,23 @@ struct DownloadsList: View {
             button: "Remove all"
         ) {
             app.services.downloads.removeAll()
+        }
+    }
+}
+
+private struct NoDownloads: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let downloads = app.services.downloads
+        if downloads.tracks.isEmpty && downloads.items.isEmpty {
+            LoadState(
+                isLoading: false, problem: nil,
+                emptyTitle: "No downloads",
+                emptyText: "Use Download in a song's menu or on an album to listen without a connection.",
+                symbol: "arrow.down.circle"
+            )
+            .plainRow()
         }
     }
 }

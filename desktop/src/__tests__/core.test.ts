@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { md5 } from "../api/md5";
-import { CrossfadeAudioEngine, crossfadeGains } from "../audio/crossfadeEngine";
+import { CrossfadeAudioEngine, crossfadeGains, PRELOAD_DEBOUNCE_MS } from "../audio/crossfadeEngine";
 import { QueueEngine, shuffleTracks } from "../audio/queueEngine";
 import type { Track } from "../types/cadence";
 import { buildMiniPlayerState, clampMiniVolume } from "../types/miniPlayer";
@@ -196,6 +196,93 @@ describe("CrossfadeAudioEngine regression suite", () => {
     });
     return { created, actionHandlers };
   }
+
+  function preloadingEngine(next: () => Track | null) {
+    const engine = new CrossfadeAudioEngine({
+      resolveUrl: (t) => `https://cadence.test/stream/${t.id}`,
+      peekNextTrack: next,
+      onAdvanceFromAuto: () => null,
+      onStatusChange: () => {},
+      onEndedNoNext: () => {},
+      onControlNext: () => {},
+      onControlPrev: () => {},
+      onControlToggle: () => {},
+    });
+    return engine;
+  }
+
+  /** Plays on in steps of a second, the way `timeupdate` reports it. */
+  const playOn = (deck: FakeAudioElement, from: number, to: number) => {
+    for (let at = from; at <= to; at += 1) {
+      deck.currentTime = at;
+      deck.dispatch("timeupdate");
+    }
+  };
+
+  it("loads the next song once this one plays steadily, and Next starts it without loading again", async () => {
+    const { created } = installFakeMediaEnv();
+    const engine = preloadingEngine(() => makeTrack("n1"));
+    await engine.playTrack(makeTrack("a"));
+    const [first, second] = created;
+
+    playOn(first, 1, 2);
+    expect(second.src).toBe("");
+    playOn(first, 3, 5);
+    expect(second.src).toBe("https://cadence.test/stream/n1");
+    const loads = second.loadCount;
+
+    // Pausing and seeking keep what was prepared.
+    engine.pause();
+    engine.seek(40);
+    expect(second.src).toBe("https://cadence.test/stream/n1");
+
+    second.readyState = 4;
+    await engine.playTrack(makeTrack("n1"));
+    expect(second.loadCount).toBe(loads);
+    expect(second.playCount).toBe(1);
+    expect(first.src).toBe("");
+  });
+
+  it("replaces the prepared song when something else comes next, after the changes stop", async () => {
+    vi.useFakeTimers();
+    try {
+      const { created } = installFakeMediaEnv();
+      let next = makeTrack("n1");
+      const engine = preloadingEngine(() => next);
+      await engine.playTrack(makeTrack("a"));
+      const [first, second] = created;
+      playOn(first, 1, 5);
+
+      // The same next song stays loaded.
+      engine.recheckStandby();
+      expect(second.src).toBe("https://cadence.test/stream/n1");
+
+      next = makeTrack("n2");
+      engine.recheckStandby();
+      expect(second.src).toBe("");
+      playOn(first, 6, 6);
+      expect(second.src).toBe("");
+
+      vi.advanceTimersByTime(PRELOAD_DEBOUNCE_MS);
+      playOn(first, 7, 7);
+      expect(second.src).toBe("https://cadence.test/stream/n2");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts over, not from the prepared deck, when the next song is a different one", async () => {
+    const { created } = installFakeMediaEnv();
+    const engine = preloadingEngine(() => makeTrack("n1"));
+    await engine.playTrack(makeTrack("a"));
+    const [first, second] = created;
+    playOn(first, 1, 5);
+
+    await engine.playTrack(makeTrack("other"));
+
+    expect(first.src).toBe("https://cadence.test/stream/other");
+    expect(second.src).toBe("");
+  });
 
   it("starts playback when toggle() is called after restoreMetadataOnly() without prior decks", async () => {
     const { created } = installFakeMediaEnv();

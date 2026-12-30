@@ -64,13 +64,14 @@ Read `DESIGN.md` before changing a screen (colors, sizes, names of things, order
 ## Release & Desktop Icon Rules
 
 1. **One Version for Every App:** The server, desktop, and iOS apps share one version. Raise every field listed by `scripts/check_versions.py` together, even when only one app changed, because the Windows installer takes its name and program version from the desktop files. CI fails when a field, the newest changelog entry, or the release tag differs.
-2. **Rounded Desktop Icons:** `desktop/app-icon.png` is the 1024 px master with transparent corners (the iOS `AppIcon-1024.png` with a 256 px corner radius). After changing it, run `npm run tauri icon` in `desktop/` and keep only the seven files tracked in `src-tauri/icons/`.
+2. **One Drawing for Every Icon:** `docs/images/app-icon.svg` is the master for iPhone, CarPlay, Windows and the README. `desktop/app-icon.png` is the same drawing at 1024 px with transparent corners (256 px radius), and `desktop/public/cadence-icon.png` at 128 px. After changing it, run `npm run tauri icon -- app-icon.png -o <temporary folder>` in `desktop/` and copy back only the seven files tracked in `src-tauri/icons/`.
 
 ## App Store & Licensing Guardrails (Mandatory)
 
 1. **MIT Clean-Room Code Only:** Never copy or port GPL-3.0 code from `BLeeEZ/amperfy` or other GPL apps into this repository.
 2. **App Store Guideline 5.2 Safe Client (`ios/`):** Never include `yt-dlp`, YouTube scraping, torrenting, or unauthorized media downloaders inside `ios/`. The iOS app speaks only OpenSubsonic (`/rest/*`) and the Cadence server's API (`/api/v1/*`).
 3. **App Store Guideline 2.2 Copy Hygiene (`ios/`):** Never include trigger words such as `Beta`, `pre-release`, `unfinished`, or `placeholder` in user-facing iOS UI strings, `Info.plist`, or App Store strings.
-4. **Direct Navidrome Compliance:** Without the Cadence server (`discoveryEnabled == false`) the iPhone app, CarPlay and the Windows app must work without a single `/api/v1/*` request.
-5. **Clean Public Server Default:** `server/` defaults to `CADENCE_PROVIDER=preview` (legal 30-second previews from an open music catalog). Homelab-specific `command` provider scripts remain outside this repo on the operator's server.
-6. **UI & Accessibility:** Follow `DESIGN.md` tokens, SwiftUI `@Observable` / `@MainActor` / `Sendable` hygiene, `#available(iOS 26, *)` Liquid Glass gating, `.scrollIndicators(.hidden)`, reduced-motion fallbacks, and VoiceOver labels.
+4. **App Store Builds Carry No Server Address:** Upload builds for App Review with `prefill_server: false`, the default. `PRIVACY.md`, `SUPPORT.md` and `ios/Cadence/PrivacyInfo.xcprivacy` must match what the app does; the App Store page and the app's Settings link to the first two. App Store pictures use the built-in demo music, because Apple wants the rights to every cover in them.
+5. **Direct Navidrome Compliance:** Without the Cadence server (`discoveryEnabled == false`) the iPhone app, CarPlay and the Windows app must work without a single `/api/v1/*` request. The one exception is `/api/v1/capabilities`, asked at sign-in, at start and when the connection comes back, only to find out what the server is.
+6. **Clean Public Server Default:** `server/` defaults to `CADENCE_PROVIDER=preview` (legal 30-second previews from an open music catalog). Homelab-specific `command` provider scripts remain outside this repo on the operator's server.
+7. **UI & Accessibility:** Follow `DESIGN.md` tokens, SwiftUI `@Observable` / `@MainActor` / `Sendable` hygiene, `#available(iOS 26, *)` Liquid Glass gating, `.scrollIndicators(.hidden)`, reduced-motion fallbacks, and VoiceOver labels.

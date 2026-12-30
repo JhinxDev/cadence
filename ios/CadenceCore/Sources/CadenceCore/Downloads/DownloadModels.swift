@@ -120,4 +120,7 @@ public protocol DownloadTransport: AnyObject, Sendable {
     func start(id: String, request: URLRequest)
     func cancel(id: String)
     func activeIds() async -> [String]
+    /// `wait` returns once every song handed over is stored and the next ones are started. A
+    /// transport that iOS woke up for them waits for it before it lets iOS suspend the app.
+    func setStoreWaiter(_ wait: @escaping @Sendable () async -> Void)
 }

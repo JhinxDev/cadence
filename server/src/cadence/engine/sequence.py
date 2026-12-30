@@ -1,5 +1,6 @@
 """Puts songs in an order that sounds chosen: a set balance and no artist twice in a row."""
 
+import math
 import random
 from collections import Counter
 from collections.abc import Callable, Iterable
@@ -8,16 +9,21 @@ from cadence.clients.catalog import artist_key, lead_artist, normalize_key
 from cadence.models import TrackDTO
 
 
-def ranked(
+def sampled(
     tracks: Iterable[TrackDTO],
     score: Callable[[TrackDTO], float],
     rng: random.Random,
-    jitter: float,
+    temperature: float,
 ) -> list[TrackDTO]:
-    """Best first, with enough chance in it that two days don't sound alike."""
-    scored = [(score(t) + rng.uniform(0.0, jitter), t) for t in tracks]
-    scored.sort(key=lambda pair: pair[0], reverse=True)
-    return [t for _, t in scored]
+    """Every song in a drawn order: a better score comes early more often, not every time.
+
+    The same as drawing without repeats with odds of ``exp(score / temperature)``.
+    """
+
+    def draw(track: TrackDTO) -> float:
+        return score(track) / temperature - math.log(-math.log(rng.uniform(1e-12, 1 - 1e-12)))
+
+    return sorted(tracks, key=draw, reverse=True)
 
 
 def _take(

@@ -66,6 +66,31 @@ describe("library", () => {
     expect(paths().filter((p) => p.endsWith("getAlbumList2.view"))).toHaveLength(3);
   });
 
+  it("lists playlists by last change, the newest first, and a renamed one moves up", async () => {
+    serve((url) => {
+      if (url.pathname.endsWith("getPlaylists.view")) {
+        return subsonic({
+          playlists: {
+            playlist: [
+              { id: "p1", name: "Untouched", created: "2026-01-01T00:00:00Z" },
+              { id: "p2", name: "Changed today", changed: "2026-09-01T00:00:00Z" },
+              { id: "p3", name: "Changed before", changed: "2026-05-01T00:00:00Z" },
+            ],
+          },
+        });
+      }
+      return subsonic({});
+    });
+    const library = new LibraryController(signedIn("direct"), vi.fn());
+    library.open("acct");
+    await library.load();
+    const ids = () => library.store.get().playlists.map((p) => p.id);
+    expect(ids()).toEqual(["p2", "p3", "p1"]);
+
+    await library.renamePlaylist("p1", "Road");
+    expect(ids()[0]).toBe("p1");
+  });
+
   it("shows the parts that arrive when another one fails", async () => {
     serve((url) => {
       if (url.pathname.endsWith("getArtists.view")) return new Response("", { status: 500 });

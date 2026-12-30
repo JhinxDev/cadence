@@ -4,9 +4,14 @@ import SwiftUI
 struct PlaylistView: View {
     let playlist: PlaylistSummary
 
+    /// The list as last seen, and the state of the playlist it was read at.
+    private struct Content {
+        var tracks: [Track]
+        var stamp: String
+    }
+
     @Environment(AppModel.self) private var app
-    /// The whole list as the server has it. Positions sent to the server refer to this.
-    @State private var tracks: [Track] = []
+    @State private var fetched: [Track]?
     @State private var isLoading = true
     @State private var problem: String?
     @State private var editMode = EditMode.inactive
@@ -14,16 +19,30 @@ struct PlaylistView: View {
     @State private var isAdding = false
     @State private var newName = ""
 
-    private var name: String {
-        app.library.playlists.first { $0.id == playlist.id }?.name ?? playlist.name
+    private var summary: PlaylistSummary {
+        app.library.playlists.first { $0.id == playlist.id } ?? playlist
+    }
+
+    private var name: String { summary.name }
+
+    /// Changes when songs were added, removed or moved.
+    private var stamp: String {
+        "\(summary.songCount) \(summary.changedAt?.timeIntervalSince1970 ?? 0)"
+    }
+
+    private var key: String { "playlist:\(playlist.id)" }
+
+    /// The whole list as the server has it. Positions sent to the server refer to this.
+    private var tracks: [Track] {
+        fetched ?? app.services.pages.entry(key, as: Content.self)?.value.tracks ?? []
     }
 
     var body: some View {
         let context = PlaybackContext.playlist(name, id: playlist.id)
         // Row numbers only mean something together with the list this drawing shows.
         let shown = tracks
-        let visible = shown.enumerated().filter { !app.actions.removedIds.contains($0.element.id) }
-        let songs = visible.map(\.element)
+        let visible = shown.listed.filter { !app.actions.removedIds.contains($0.track.id) }
+        let songs = visible.map(\.track)
 
         List {
             CollectionHeader(title: name, url: playlist.artworkURL ?? tracks.first?.artworkURL) {
@@ -57,7 +76,8 @@ struct PlaylistView: View {
                 ) { await load() }
                 .plainRow()
             } else if editMode == .active {
-                ForEach(Array(shown.enumerated()), id: \.offset) { _, track in
+                ForEach(shown.listed) { item in
+                    let track = item.track
                     LinkRow(title: track.title, subtitle: track.artist, url: track.artworkURL)
                         .listRowBackground(Color.clear)
                         .accessibilityElement(children: .combine)
@@ -66,11 +86,11 @@ struct PlaylistView: View {
                 .onMove { move(from: $0, to: $1, of: shown) }
                 .onDelete { remove(at: Array($0), from: shown) }
             } else {
-                ForEach(Array(visible.enumerated()), id: \.offset) { shownIndex, item in
+                ForEach(Array(visible.enumerated()), id: \.element.id) { shownIndex, item in
                     SongRow(
-                        track: item.element,
+                        track: item.track,
                         extra: [SongAction("Remove from playlist", "minus.circle") {
-                            remove(at: [item.offset], from: shown)
+                            remove(at: [item.index], from: shown)
                         }]
                     ) {
                         app.actions.play(songs, startAt: shownIndex, context: context)
@@ -111,19 +131,29 @@ struct PlaylistView: View {
                 .environment(app)
         }
         .refreshable { await load() }
-        // A song added from a menu changes the count and brings the new list.
-        .task(id: app.library.playlists.first { $0.id == playlist.id }?.songCount) { await load() }
+        // A song added from a menu changes the playlist and brings the new list.
+        .task(id: stamp) {
+            if let kept = app.services.pages.entry(key, as: Content.self) {
+                fetched = kept.value.tracks
+                if kept.isFresh && kept.value.stamp == stamp { return }
+            }
+            await load()
+        }
     }
 
     private func load() async {
-        guard let music = app.services.musicService else { return }
+        guard let account = app.services.account, let music = app.services.musicService else { return }
         defer { isLoading = false }
         do {
-            tracks = try await music.playlistTracks(id: playlist.id)
+            let fresh = try await music.playlistTracks(id: playlist.id)
+            guard app.services.isStill(account) else { return }
+            fetched = fresh
+            app.services.pages.store(Content(tracks: fresh, stamp: stamp), for: key)
             problem = nil
         } catch is CancellationError {
             return
         } catch {
+            guard app.services.isStill(account) else { return }
             problem = error.readableMessage
             if !tracks.isEmpty { app.messages.failure("Couldn't update the playlist", error) }
         }
@@ -136,8 +166,11 @@ struct PlaylistView: View {
         failure: String,
         send: @escaping @MainActor @Sendable (MusicService) async throws -> Void
     ) {
+        guard let account = app.services.account else { return }
         let before = tracks
-        tracks = updated
+        fetched = updated
+        // Read again on the next visit, whatever becomes of this change.
+        app.services.pages.store(Content(tracks: updated, stamp: ""), for: key)
         let id = playlist.id
         Task {
             do {
@@ -146,8 +179,12 @@ struct PlaylistView: View {
             } catch is CancellationError {
                 // Signed out in the meantime.
             } catch {
+                guard app.services.isStill(account) else { return }
                 app.messages.failure(failure, error)
-                tracks = (try? await app.services.musicService?.playlistTracks(id: id)) ?? before
+                let reread = try? await app.services.musicService?.playlistTracks(id: id)
+                guard app.services.isStill(account) else { return }
+                fetched = reread ?? before
+                app.services.pages.remove(key)
             }
         }
     }
@@ -192,12 +229,16 @@ struct PlaylistView: View {
             message: "The playlist is removed from your server. The songs stay.",
             button: "Delete"
         ) {
+            guard let account = app.services.account else { return }
             Task {
                 do {
                     try await app.services.musicService?.deletePlaylist(id: playlist.id)
-                    app.router.pop()
+                    guard app.services.isStill(account) else { return }
+                    app.services.pages.remove(key)
+                    app.router.close(playlistId: playlist.id)
                     await app.library.loadPlaylists()
                 } catch {
+                    guard app.services.isStill(account) else { return }
                     app.messages.failure("Couldn't delete the playlist", error)
                 }
             }
@@ -213,6 +254,8 @@ private struct AddSongsView: View {
     @State private var query = ""
     @State private var found: [Track] = []
     @State private var added: Set<String> = []
+    @State private var problem: String?
+    @State private var attempt = 0
 
     var body: some View {
         NavigationStack {
@@ -236,6 +279,15 @@ private struct AddSongsView: View {
                 .plainRow()
             }
             .pageList()
+            .overlay {
+                if let problem {
+                    LoadState(
+                        isLoading: false, problem: problem,
+                        emptyTitle: "No songs", emptyText: "Songs appear here once there are some.",
+                        symbol: "music.note"
+                    ) { attempt += 1 }
+                }
+            }
             .navigationTitle("Add songs")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find songs")
@@ -245,19 +297,26 @@ private struct AddSongsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .task(id: query) {
+            .task(id: "\(attempt) \(query)") {
+                problem = nil
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let account = app.services.account else { return }
                 let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 let subsonic = app.services.subsonic
-                var songs: [Track]?
-                if text.isEmpty {
-                    songs = try? await subsonic.fetchSongs(account: account, sort: .recentlyAdded, size: 40).items
-                } else {
-                    songs = try? await subsonic.search(account: account, query: text, songCount: 60).libraryTracks
+                do {
+                    let songs: [Track]
+                    if text.isEmpty {
+                        songs = try await subsonic.fetchSongs(account: account, sort: .recentlyAdded, size: 40).items
+                    } else {
+                        songs = try await subsonic.search(account: account, query: text, songCount: 60).libraryTracks
+                    }
+                    guard !Task.isCancelled else { return }
+                    found = songs
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    found = []
+                    problem = error.readableMessage
                 }
-                guard !Task.isCancelled else { return }
-                found = songs ?? []
             }
         }
         .messageHost()

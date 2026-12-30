@@ -244,6 +244,8 @@ public final class RadioCoordinator: QueueExtending {
         isLoading = true
         var applied = false
         let task = Task { @MainActor [weak self] in
+            // Before anyone who waits for the radio carries on, so that they all find it started.
+            defer { self?.startEnded(id) }
             do {
                 let batch = try await source.startRadio(seed: seed, mode: mode)
                 guard let self, id == self.latestRequest, generation == self.player.queueGeneration else { return }
@@ -261,12 +263,14 @@ public final class RadioCoordinator: QueueExtending {
         }
         startTask = task
         await task.value
-        if id == latestRequest {
-            isLoading = false
-            startGeneration = nil
-            startTask = nil
-        }
         return applied
+    }
+
+    private func startEnded(_ id: UInt64) {
+        guard id == latestRequest else { return }
+        isLoading = false
+        startGeneration = nil
+        startTask = nil
     }
 
     // MARK: - Mode

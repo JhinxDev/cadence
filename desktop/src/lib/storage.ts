@@ -33,11 +33,13 @@ export function readJson<T>(key: string, fallback: T): T {
   }
 }
 
-export function writeJson(key: string, value: unknown): void {
+/** False when the storage is full. What was saved before is still there then. */
+export function writeJson(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // Storage quota: the value is a cache, so skipping it is safe.
+    return false;
   }
 }
 

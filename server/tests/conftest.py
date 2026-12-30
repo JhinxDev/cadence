@@ -33,6 +33,7 @@ from cadence.db import Database
 from cadence.engine import analytics as analytics_module
 from cadence.engine import discovery as discovery_module
 from cadence.engine import saver as saver_module
+from cadence.engine import waiting as waiting_module
 from cadence.main import create_app
 from cadence.models import (
     AlbumDetailResponse,
@@ -162,6 +163,7 @@ class FakeNavidromeClient(NavidromeClient):
         self.offline = False
         self.calls: list[tuple[str, dict[str, list[str]]]] = []
         self.stars: list[tuple[str, bool]] = []
+        self.starred_albums: dict[str, str] = {}
         self.scans = 0
         self.lyrics: dict[tuple[str, str], str] = {}
         self._scanned: dict[str, str] = {}
@@ -259,11 +261,15 @@ class FakeNavidromeClient(NavidromeClient):
             album["songCount"] += 1
             album["plays"] += song.get("playCount", 0)
             album["played"] = max(album["played"], song.get("played", ""))
+        for album_id, when in self.starred_albums.items():
+            if album_id in albums:
+                albums[album_id]["starred"] = when
         return albums
 
     def _playlist_row(self, playlist: dict[str, Any]) -> dict[str, Any]:
         songs = [self.songs[i] for i in playlist["song_ids"] if i in self.songs]
         return {
+            **{k: playlist[k] for k in ("changed", "created") if k in playlist},
             "id": playlist["id"],
             "name": playlist["name"],
             "songCount": len(songs),
@@ -321,7 +327,12 @@ class FakeNavidromeClient(NavidromeClient):
         return {"albumList2": {"album": albums[offset : offset + size]}}
 
     def _do_getStarred2(self, one: dict, many: dict) -> dict[str, Any]:
-        return {"starred2": {"song": [dict(s) for s in self.songs.values() if s.get("starred")]}}
+        return {
+            "starred2": {
+                "song": [dict(s) for s in self.songs.values() if s.get("starred")],
+                "album": [dict(a) for a in self._albums().values() if a.get("starred")],
+            }
+        }
 
     def _do_getPlaylists(self, one: dict, many: dict) -> dict[str, Any]:
         return {"playlists": {"playlist": [self._playlist_row(p) for p in self.playlists.values()]}}
@@ -353,13 +364,26 @@ class FakeNavidromeClient(NavidromeClient):
         playlist["song_ids"] += many.get("songIdToAdd", [])
         return {}
 
+    def _star_album(self, album_id: str, starred: bool) -> dict[str, Any]:
+        if album_id not in self._albums():
+            raise NavidromeError("Album not found", NavidromeError.NOT_FOUND)
+        if starred:
+            self.starred_albums[album_id] = _iso(0)
+        else:
+            self.starred_albums.pop(album_id, None)
+        return {}
+
     def _do_star(self, one: dict, many: dict) -> dict[str, Any]:
+        if "albumId" in one:
+            return self._star_album(one["albumId"], True)
         song = self._song(one["id"])
         song["starred"] = _iso(0)
         self.stars.append((one["id"], True))
         return {}
 
     def _do_unstar(self, one: dict, many: dict) -> dict[str, Any]:
+        if "albumId" in one:
+            return self._star_album(one["albumId"], False)
         self._song(one["id"]).pop("starred", None)
         self.stars.append((one["id"], False))
         return {}
@@ -490,6 +514,7 @@ class FakeCatalogClient(ExternalCatalogClient):
         self.no_lyrics: set[str] = set()
         self.extra_releases: dict[str, list[ReleaseDTO]] = {}
         self.calls: list[tuple[str, str]] = []
+        self.titles_told: list[tuple[str, str, list[str]]] = []
         self._names: dict[str, str] = {}
         self._albums: dict[str, AlbumDetailResponse] = {}
         for name in (*LIBRARY_ARTISTS, *NEW_ARTISTS, UNWANTED):
@@ -576,14 +601,21 @@ class FakeCatalogClient(ExternalCatalogClient):
         ]
         return found[:limit]
 
-    async def find_artist(self, name: str) -> dict[str, Any] | None:
+    def _told(self, what: str, name: str, titles: Iterable[str]) -> None:
+        """The songs a caller named to say which artist of this name it means."""
+        self.titles_told.append((what, name, list(titles)))
+
+    async def find_artist(self, name: str, titles: Iterable[str] = ()) -> dict[str, Any] | None:
+        self._told("find", name, titles)
         found = self._resolve(name)
         if found is None:
             return None
         return {"id": number_of(found), "name": found, "nb_fan": 100 + number_of(found) % 90000}
 
-    async def find_exact_artist(self, name: str) -> dict[str, Any] | None:
-        return await self.find_artist(name)
+    async def find_exact_artist(
+        self, name: str, *, titles: Iterable[str] = ()
+    ) -> dict[str, Any] | None:
+        return await self.find_artist(name, titles)
 
     async def search_artists(self, query: str, limit: int = 4) -> list[ArtistCardDTO]:
         self.calls.append(("search_artists", query))
@@ -593,8 +625,11 @@ class FakeCatalogClient(ExternalCatalogClient):
         found = [n for n in self.known_names() if wanted and wanted in artist_key(n)]
         return [self._card(n, "Artist · Tap for radio", n) for n in found[:limit]]
 
-    async def get_related_artists(self, artist_name: str, limit: int = 8) -> list[ArtistCardDTO]:
+    async def get_related_artists(
+        self, artist_name: str, limit: int = 8, *, titles: Iterable[str] = ()
+    ) -> list[ArtistCardDTO]:
         self.calls.append(("related", artist_name))
+        self._told("related", artist_name, titles)
         name = self._resolve(artist_name)
         if name is None:
             return []
@@ -604,18 +639,30 @@ class FakeCatalogClient(ExternalCatalogClient):
         ]
 
     async def get_artist_top_tracks(
-        self, artist_id_or_name: str, limit: int = 10, reason: str | None = None
+        self,
+        artist_id_or_name: str,
+        limit: int = 10,
+        reason: str | None = None,
+        *,
+        titles: Iterable[str] = (),
     ) -> list[TrackDTO]:
         self.calls.append(("top", artist_id_or_name))
+        self._told("top", artist_id_or_name, titles)
         name = self._resolve(artist_id_or_name)
         if name is None:
             return []
         return [t.model_copy(update={"reason": reason}) for t in self.songs_of(name)[:limit]]
 
     async def get_artist_radio(
-        self, artist_name: str, limit: int = 25, reason: str | None = None
+        self,
+        artist_name: str,
+        limit: int = 25,
+        reason: str | None = None,
+        *,
+        titles: Iterable[str] = (),
     ) -> list[TrackDTO]:
         self.calls.append(("radio", artist_name))
+        self._told("radio", artist_name, titles)
         name = self._resolve(artist_name)
         if name is None:
             return []
@@ -630,8 +677,11 @@ class FakeCatalogClient(ExternalCatalogClient):
             return None
         return f"https://cdnt-preview.dzcdn.net/stream/{deezer_id}.mp3?fresh=1"
 
-    async def get_artist_releases(self, artist_name: str) -> list[ReleaseDTO]:
+    async def get_artist_releases(
+        self, artist_name: str, *, titles: Iterable[str] = ()
+    ) -> list[ReleaseDTO]:
         self.calls.append(("releases", artist_name))
+        self._told("releases", artist_name, titles)
         name = self._resolve(artist_name)
         if name is None:
             return []
@@ -659,6 +709,10 @@ class FakeCatalogClient(ExternalCatalogClient):
         releases += self.extra_releases.get(name, [])
         return sorted(releases, key=lambda r: r.release_date, reverse=True)
 
+    async def get_discography(self, artist: dict[str, Any], limit: int = 300) -> list[ReleaseDTO]:
+        self.calls.append(("discography", artist["name"]))
+        return (await self.get_artist_releases(artist["name"]))[:limit]
+
     def _album(self, release: ReleaseDTO, name: str) -> AlbumDetailResponse:
         owned = next((row[3] for row in LIBRARY if row[2] == release.title), None)
         titles = owned or [f"{release.title} Part {p + 1}" for p in range(release.track_count)]
@@ -685,7 +739,10 @@ class FakeCatalogClient(ExternalCatalogClient):
         self.calls.append(("release", release_id))
         return None if self.offline else self._albums.get(release_id)
 
-    async def get_artist_facts(self, artist_name: str) -> dict[str, Any] | None:
+    async def get_artist_facts(
+        self, artist_name: str, *, titles: Iterable[str] = ()
+    ) -> dict[str, Any] | None:
+        self._told("facts", artist_name, titles)
         self.calls.append(("facts", artist_name))
         name = self._resolve(artist_name)
         if name is None:
@@ -1016,6 +1073,8 @@ def quick_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     for module in (saver_module, loudness_module, catalog_module):
         monkeypatch.setattr(module, "asyncio", _NoWait())
     monkeypatch.setattr(discovery_module, "_FACT_PAUSE_SEC", 0)
+    # A page gives a partial answer after a few seconds, which a busy computer needs for everything
+    monkeypatch.setattr(waiting_module, "PAGE_SEC", 60.0)
 
 
 # The server under test
@@ -1211,9 +1270,58 @@ async def settle(service: CadenceService) -> None:
             *service.engine._background,
             *service.engine._shared._running.values(),
             *service._preparing.values(),
+            *service.discography._running._running.values(),
         ]
         pending = [t for t in tasks if not t.done()]
         if not pending:
             return
         await asyncio.gather(*pending, return_exceptions=True)
     raise AssertionError("Background work never finished")
+
+
+class FakeSongProgram:
+    """The operator's program for similar songs, with invented answers that never change.
+
+    ``told`` fixes the answer for one song. ``gate`` holds answers back until it is set and
+    ``failing`` makes every run fail, like a program that is down.
+    """
+
+    def __init__(self, service: CadenceService) -> None:
+        self.asked: list[dict[str, Any]] = []
+        self.told: dict[str, list[tuple[str, str]]] = {}
+        self.artists: dict[str, list[tuple[str, str]]] = {}
+        self.gate: asyncio.Event | None = None
+        self.failing = False
+        self.catalog = service.catalog
+        service.similar.script = "song-program"
+        service.similar._run_program = self._run  # type: ignore[method-assign]
+
+    async def _run(self, question: dict[str, Any]) -> dict[str, Any] | None:
+        self.asked.append(question)
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.failing:
+            return None
+        if question["action"] == "similar":
+            songs = self.songs_like(question["artist"], question["title"])
+        else:
+            songs = self.artists.get(question["artist"], [])
+        return {"songs": [{"artist": artist, "title": title} for artist, title in songs]}
+
+    def songs_like(self, artist: str, title: str) -> list[tuple[str, str]]:
+        key = normalize_key(artist, title)
+        if key in self.told:
+            return self.told[key]
+        # Three songs each by six artists, which ones depends on the seed
+        start = number_of(key)
+        near = [NEW_ARTISTS[(start + j * 7) % len(NEW_ARTISTS)] for j in range(6)]
+        return [(a, self.catalog._fresh_titles(a)[n]) for n in range(3) for a in near]
+
+    def seeds(self) -> list[tuple[str, str]]:
+        """The songs it was asked about."""
+        return [(q["artist"], q["title"]) for q in self.asked if q["action"] == "similar"]
+
+
+@pytest.fixture
+def program(service: CadenceService) -> FakeSongProgram:
+    return FakeSongProgram(service)

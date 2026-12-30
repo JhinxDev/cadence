@@ -35,6 +35,13 @@
   margin-bottom: 12px;
 }
 
+.section-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+
 .is-refreshing {
   opacity: 0.55;
   transition: opacity 150ms var(--ease-out);
@@ -257,7 +264,7 @@
   overflow: clip;
 }
 
-/* One soft wash of the cover's colour. */
+/* One soft wash of the cover's colour. It ends before the scrollbar, where it would show an edge. */
 .wash {
   position: absolute;
   z-index: -1;
@@ -267,7 +274,10 @@
   filter: blur(64px) saturate(1.4);
   transform: scale(1.25);
   opacity: 0.32;
-  mask-image: linear-gradient(to bottom, #000 20%, transparent 85%);
+  mask-image:
+    linear-gradient(to bottom, #000 20%, transparent 85%),
+    linear-gradient(to right, #000 55%, transparent 89%);
+  mask-composite: intersect;
 }
 
 .collection-cover {
@@ -313,20 +323,6 @@
 
   .collection-cover {
     width: 128px;
-  }
-}
-
-/* An artist's two song lists stand side by side where the content is wide enough. */
-.artist-page {
-  container: artist / inline-size;
-}
-
-@container artist (min-width: 900px) {
-  .artist-songs.is-pair {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
-    column-gap: 24px;
   }
 }
 
