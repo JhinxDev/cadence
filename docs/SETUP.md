@@ -85,6 +85,7 @@ Set your values in `.env`:
 | `CADENCE_SECRET_KEY` | Yes | (change me) | Signs the sessions and seals the stored Navidrome passwords. Changing it signs everybody out |
 | `CADENCE_PROVIDER` | No | `preview` | `preview` serves legal 30s catalog previews; `command` calls `CADENCE_PROVIDER_SCRIPT` |
 | `CADENCE_PROVIDER_SCRIPT` | If `command` | empty | Executable path inside container implementing the JSON stdin/stdout provider contract |
+| `CADENCE_SIMILAR_SCRIPT` | No | empty | Executable path inside the container that knows which songs go together. Without it the music catalog decides, artist by artist. See [Your own source for similar songs](#your-own-source-for-similar-songs) |
 | `CADENCE_DATA_DIR` | No | `/data` | SQLite cache database (`cadence.db`) and stream cache directory |
 | `CADENCE_MUSIC_DIR` | No | `/music` | Music library mount target used when saving or deleting tracks in Navidrome |
 | `CADENCE_CACHE_MAX_MB` | No | `2048` | LRU disk cap in MB for cached discovery streams |
@@ -203,6 +204,12 @@ The script must exit `0` within 90 seconds and print one JSON object to stdout:
 ```
 
 With `"is_preview": true` the file is played, but never saved to the library.
+
+### Your own source for similar songs
+
+Recommendations are only as good as the source behind them. Out of the box Cadence asks an open music catalog, which knows artists whose fans overlap, but not which songs go together, and which misses many small artists. If you have a better source, point `CADENCE_SIMILAR_SCRIPT` to a program inside the container. Radio, mixes, the playlists of new music and the list of all songs by an artist then use it, and fall back to the catalog when it has no answer.
+
+It works like the provider script: one JSON question on stdin, one JSON answer on stdout, exit code `0`, within 15 seconds. [API.md](API.md) describes both questions, `similar` and `artist_songs`. Answers are kept for days, so each song is asked about only now and then. After three failures in a row Cadence leaves the program alone for five minutes.
 
 ---
 
