@@ -59,6 +59,7 @@ _ARTIST_ACCENTS = ("#8B5CF6", "#3B82F6", "#14B8A6")
 _GENRE_ACCENTS = ("#6366F1", "#D946EF", "#0EA5E9")
 ARTIST_MIXES = 3
 GENRE_MIXES = 3
+ARTIST_MIX_MIN = 15  # With fewer songs Home doesn't offer an artist mix
 
 _ONLY_KNOWN = ("replay-mix", "forgotten-favorites")  # Nothing new ever goes into these
 # How many of the listener's own songs each mix may open with. Those made only of them need more
@@ -122,7 +123,7 @@ class MixSources:
 
     pool: DiscoveryPool
     artist: str | None = None
-    artist_radio: list[TrackDTO] = field(default_factory=list)
+    artist_songs: list[TrackDTO] = field(default_factory=list)  # See DiscoveryEngine
     genre: str | None = None
     genre_songs: list[TrackDTO] = field(default_factory=list)  # New ones that go with the genre
     released: list[TrackDTO] = field(default_factory=list)
@@ -562,17 +563,28 @@ def build_mix(
         reason = f"{sources.artist} and artists their fans also play"
         orbit = {
             artist_key(name)
-            for t in sources.artist_radio
+            for t in sources.artist_songs
             for name in (t.artist, lead_artist(t.artist))
         }
         own = favourites(profile, profile.library.songs_by(sources.artist), rng, style=style)
-        near = [
-            t
-            for t in favourites(profile, profile.playable(profile.library.songs), rng, style=style)
-            if artist_key(lead_artist(t.artist)) in orbit
-        ]
-        known = blend(profile.playable(own), near, first_share=0.5, limit=MIX_LENGTH)
-        fresh = [t for t in sources.artist_radio if is_fresh(t, profile)]
+        named = [t for t in sources.artist_songs if t.in_library]
+        near = favourites(
+            profile,
+            [
+                t
+                for t in profile.playable(profile.library.songs)
+                if artist_key(lead_artist(t.artist)) in orbit
+            ],
+            rng,
+            style=style,
+        )
+        known = blend(
+            profile.playable(own),
+            unique([*profile.playable(by_rank(named, rng)), *near]),
+            first_share=0.5,
+            limit=MIX_LENGTH,
+        )
+        fresh = [t for t in sources.artist_songs if is_fresh(t, profile)]
     elif sources.genre:
         kind, title, badge = "genre", f"{sources.genre} Mix", "GENRE"
         accent = _GENRE_ACCENTS[int(mix_id[-1]) % 3 if mix_id[-1].isdigit() else 0]

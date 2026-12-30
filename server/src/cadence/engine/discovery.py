@@ -8,12 +8,14 @@ import time
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
+from itertools import islice
 from typing import Any
 
 from cadence.clients.catalog import (
     ExternalCatalogClient,
     Pace,
     artist_key,
+    artist_keys,
     count_lookups,
     current_pace,
     hurry,
@@ -80,6 +82,9 @@ _DAY_STARTS_AT = 4  # A late night still belongs to the day before
 _POOL_NEIGHBOURS = 130
 _GENRE_SEEDS = 8
 _GENRE_ENOUGH = 40
+_ARTIST_SEEDS = 8
+_ARTIST_ENOUGH = 40
+_ARTIST_OWN = 12  # New songs by the artist in their own mix, at most
 _AROUND_ENOUGH = 60  # Fewer candidates than this and a kind of music is widened
 _FINDS_SIZE = 30
 _WEEKLY_SIZE = 50
@@ -102,6 +107,14 @@ def _load(rows: Iterable[dict[str, Any]]) -> list[TrackDTO]:
 
 def _monday(day: date) -> str:
     return (day - timedelta(days=day.weekday())).isoformat()
+
+
+def _worth_showing(detail: Any) -> bool:
+    """Whether Home shows a mix. Some kinds need more songs than others to be worth a card."""
+    if not isinstance(detail, MixDetailResponse):
+        return False
+    least = {"discovery": neighbours.MIN_FINDS, "artist": mixes.ARTIST_MIX_MIN}
+    return len(detail.tracks) >= least.get(detail.mix.kind, 3)
 
 
 class DiscoveryEngine:
@@ -135,6 +148,7 @@ class DiscoveryEngine:
         self._paces: dict[Any, Pace | None] = {}  # Of the shared work that is running
         self._finds_lock = asyncio.Lock()
         self._shown_lock = asyncio.Lock()
+        self._subjects_lock = asyncio.Lock()
         self._radio = RadioBuilder(
             catalog,
             navidrome,
@@ -431,7 +445,7 @@ class DiscoveryEngine:
             lambda: self._pool_for(profile, "All", day),
             lambda: asyncio.shield(self._start_finds(profile, day)),
             *(
-                lambda artist=artist: self._artist_radio(profile, artist, day)
+                lambda artist=artist: self._artist_songs(profile, artist, day)
                 for artist in subjects["artists"]
             ),
             *(
@@ -561,16 +575,62 @@ class DiscoveryEngine:
 
         return await asyncio.shield(self._share((username, key), _build))
 
-    async def _artist_radio(
+    async def _artist_songs(
         self, profile: TasteProfile, artist: str, day: date
     ) -> tuple[list[TrackDTO], bool]:
+        """What an artist mix holds besides the listener's own songs by the artist.
+
+        New songs that go with their best songs by the artist, a few by the artist they don't
+        have, and at the end their own songs that were named along the way.
+        """
+
         async def _find() -> tuple[list[TrackDTO], bool, list[asyncio.Task]]:
             titles = profile.known_titles(artist)
-            songs = await self.catalog.get_artist_radio(artist, limit=40, titles=titles)
-            return songs, True, []
+            top = (
+                await gather_ok(
+                    [self.catalog.get_artist_top_tracks(artist, limit=30, titles=titles)]
+                )
+            )[0]
+            seeds = neighbours.artist_seeds(profile, artist, _ARTIST_SEEDS) or [
+                neighbours.Seed(t, 1.0) for t in profile.playable(top)[:_ARTIST_SEEDS]
+            ]
+            strands, late = await neighbours.asked_strands(self.similar, profile, seeds)
+            near = neighbours.tally(profile, strands)
+            if len(near) < _ARTIST_ENOUGH:
+                radio = await gather_ok(
+                    [self.catalog.get_artist_radio(artist, limit=40, titles=titles)]
+                )
+                near = unique(
+                    [
+                        *near,
+                        *(
+                            t.model_copy(update={"reason": f"Goes with {artist}"})
+                            for t in radio[0]
+                            if is_fresh(t, profile)
+                        ),
+                    ]
+                )
+
+            def theirs(track: TrackDTO) -> bool:
+                return artist_key(artist) in artist_keys(track.artist)
+
+            more = (
+                t.model_copy(update={"reason": f"More from {artist}"})
+                for t in top
+                if theirs(t) and is_fresh(t, profile)
+            )
+            own = unique([*filter(theirs, near), *more])[:_ARTIST_OWN]
+            others = iter(neighbours.capped((t for t in near if not theirs(t)), limit=60))
+            songs: list[TrackDTO] = []
+            for song in own:  # Every fourth song is by the artist
+                songs += [song, *islice(others, 3)]
+            songs = await neighbours.playable(self.similar, unique([*songs, *others]))
+            self._learn_in_background(profile, [lead_artist(t.artist) for t in songs])
+            named = profile.playable(unique(neighbours.interleave([s.owned for s in strands])))
+            return [*songs, *named], all(s.answered for s in strands), late
 
         return await self._daily_songs(
-            profile.username, f"radio-of:{artist_key(artist)}", day, _find
+            profile.username, f"artist-songs:{artist_key(artist)}", day, _find
         )
 
     @staticmethod
@@ -943,12 +1003,41 @@ class DiscoveryEngine:
     # Mixes
 
     @staticmethod
-    def _mix_subjects(profile: TasteProfile) -> dict[str, list[str]]:
-        artists = [n for n in profile.top_artists if len(profile.library.songs_by(n)) >= 2]
+    def _artist_candidates(profile: TasteProfile) -> list[str]:
+        """Who could have an artist mix, the likeliest first."""
+        owned = [n for n in profile.top_artists if len(profile.library.songs_by(n)) >= 2]
+        return list(dict.fromkeys([*owned, *profile.top_artists]))
+
+    def _mix_subjects(self, profile: TasteProfile) -> dict[str, list[str]]:
+        owned = sum(len(profile.library.songs_by(n)) >= 2 for n in profile.top_artists)
+        count = min(mixes.ARTIST_MIXES, owned or mixes.ARTIST_MIXES)
         return {
-            "artists": (artists or profile.top_artists)[: mixes.ARTIST_MIXES],
+            "artists": self._artist_candidates(profile)[:count],
             "genres": profile.top_genres[: mixes.GENRE_MIXES],
         }
+
+    async def _replace_thin(self, profile: TasteProfile, thin: list[str]) -> list[str]:
+        """Give the places of artists whose mix came out too small to the next ones.
+
+        Returns the ids of the mixes that now have another artist.
+        """
+        async with self._subjects_lock:
+            subjects = await self._subjects(profile)
+            dropped = {*subjects.get("thin", []), *thin}
+            spare = [
+                a
+                for a in self._artist_candidates(profile)
+                if a not in subjects["artists"] and a not in dropped
+            ]
+            changed: list[str] = []
+            for number, name in enumerate(subjects["artists"]):
+                if name in thin and spare:
+                    subjects["artists"][number] = spare.pop(0)
+                    changed.append(f"artist-mix-{number}")
+            subjects["thin"] = sorted(dropped)
+            day = self.listener_day(profile.username).isoformat()
+            await self.db.set_mix_snapshot(profile.username, "subjects", day, subjects)
+            return changed
 
     async def _subjects(self, profile: TasteProfile) -> dict[str, list[str]]:
         """Artist and genre mixes keep the same subject all day."""
@@ -995,9 +1084,9 @@ class DiscoveryEngine:
             if subject and kind == "artist-mix":
                 sources.artist = subject
                 made = await self._soon(
-                    self._artist_radio(profile, subject, today), spare=_PART_SPARE_SEC
+                    self._artist_songs(profile, subject, today), spare=_PART_SPARE_SEC
                 )
-                sources.artist_radio, found = made or ([], False)
+                sources.artist_songs, found = made or ([], False)
                 complete = complete and found
             elif subject:
                 sources.genre = subject
@@ -1069,8 +1158,12 @@ class DiscoveryEngine:
     ) -> MixDetailResponse:
         username = profile.username
         day = self.listener_day(username).isoformat()
-        bucket = profile.analytics.time_bucket if mix_id == "time-mix" else ""
-        key = f"mix:{mix_id}:{mood}:{mode}:{style}:{bucket}"
+        variant = profile.analytics.time_bucket if mix_id == "time-mix" else ""
+        kind, _, number = mix_id.rpartition("-")
+        if kind in ("artist-mix", "genre-mix") and number.isdigit():
+            names = (await self._subjects(profile))[f"{kind.removesuffix('-mix')}s"]
+            variant = names[int(number)] if int(number) < len(names) else ""
+        key = f"mix:{mix_id}:{mood}:{mode}:{style}:{variant}"
         if not refresh and seed is None:
             stored = await self.db.get_mix_snapshot(username, key, day)
             if stored is not None:
@@ -1150,25 +1243,7 @@ class DiscoveryEngine:
             # The very first lookup still has to run, so there is nothing to make this one from
             order = [mix_id for mix_id in order if mix_id != "new-releases"]
         cards, (tiles, picks), found = await asyncio.gather(
-            asyncio.gather(
-                *(
-                    self._finds_mix(profile, m, listed=True)
-                    if m in mixes.DISCOVERY_MIXES
-                    else self._soon(
-                        self._mix(
-                            profile,
-                            m,
-                            mood,
-                            mixes.default_mode(m),
-                            "natural",
-                            wait_for_releases=False,
-                        ),
-                        at_least=_CARD_AT_LEAST_SEC,
-                    )
-                    for m in order
-                ),
-                return_exceptions=True,
-            ),
+            self._cards(profile, order, mood),
             self._shelves(profile, pool, mood, refresh=refresh),
             self.releases(profile, wait=False),
         )
@@ -1183,12 +1258,7 @@ class DiscoveryEngine:
             moods=MOOD_LABELS,
             speed_dial=tiles,
             quick_picks=picks,
-            made_for_you=[
-                d.mix
-                for d in cards
-                if isinstance(d, MixDetailResponse)
-                and len(d.tracks) >= (neighbours.MIN_FINDS if d.mix.kind == "discovery" else 3)
-            ],
+            made_for_you=[d.mix for d in cards if _worth_showing(d)],
             listen_again=home.visible_albums(profile, profile.library.recent_albums)[:12],
             recommended_artists=home.recommended_artists(profile, pool),
             new_in_library=home.visible_albums(profile, profile.library.newest_albums)[:12],
@@ -1198,6 +1268,48 @@ class DiscoveryEngine:
             generated_at=int(time.time()),
             time_bucket=profile.analytics.time_bucket,
         )
+
+    async def _cards(self, profile: TasteProfile, order: list[str], mood: str) -> list[Any]:
+        """What Home's mixes hold: one entry for each id, None when there was no time for it."""
+
+        async def _card(mix_id: str) -> MixDetailResponse | None:
+            if mix_id in mixes.DISCOVERY_MIXES:
+                return await self._finds_mix(profile, mix_id, listed=True)
+            work = self._mix(
+                profile,
+                mix_id,
+                mood,
+                mixes.default_mode(mix_id),
+                "natural",
+                wait_for_releases=False,
+            )
+            return await self._soon(work, at_least=_CARD_AT_LEAST_SEC)
+
+        cards = await asyncio.gather(*map(_card, order), return_exceptions=True)
+        day = self.listener_day(profile.username)
+        for _ in range(mixes.ARTIST_MIXES):  # The next artist may be a thin one too
+            thin = []
+            names = (await self._subjects(profile))["artists"]
+            for mix_id, detail in zip(order, cards, strict=True):
+                kind, _sep, number = mix_id.rpartition("-")
+                if kind != "artist-mix" or not isinstance(detail, MixDetailResponse):
+                    continue
+                if len(detail.tracks) >= mixes.ARTIST_MIX_MIN or int(number) >= len(names):
+                    continue
+                # Only once everything about them has answered is it really too little
+                key = f"artist-songs:{artist_key(names[int(number)])}:{day.isoformat()}"
+                if (
+                    await self.db.get_mix_snapshot(profile.username, key, day.isoformat())
+                    is not None
+                ):
+                    thin.append(names[int(number)])
+            changed = await self._replace_thin(profile, thin) if thin else []
+            if not changed:
+                break
+            again = await asyncio.gather(*map(_card, changed), return_exceptions=True)
+            for mix_id, detail in zip(changed, again, strict=True):
+                cards[order.index(mix_id)] = detail
+        return cards
 
     async def _shelves(
         self, profile: TasteProfile, pool: DiscoveryPool, mood: str, *, refresh: bool

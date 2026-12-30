@@ -128,6 +128,38 @@ def seed_songs(
     return seeds
 
 
+def artist_seeds(profile: TasteProfile, artist: str, count: int) -> list[Seed]:
+    """The listener's best songs by an artist, liked and most played first."""
+    key = artist_key(artist)
+    stats = profile.analytics.track_stats
+    songs = {
+        k: stat.track
+        for k, stat in stats.items()
+        if artist_key(lead_artist(stat.track.artist)) == key
+    }
+    for track in profile.library.songs_by(artist):
+        songs.setdefault(normalize_key(track.artist, track.title), track)
+
+    def worth(item: tuple[str, TrackDTO]) -> tuple[bool, int, int]:
+        song_key, track = item
+        stat = stats.get(song_key)
+        liked = track.is_starred or song_key in profile.analytics.liked_keys
+        played = stat.plays_total - stat.skips if stat else track.play_count or 0
+        return liked, played, stat.last_played_at if stat else 0
+
+    ranked = sorted(
+        (
+            item
+            for item in songs.items()
+            if not profile.is_blocked(item[1])
+            and item[0] not in profile.analytics.skipped_keys_recent
+        ),
+        key=worth,
+        reverse=True,
+    )
+    return [Seed(track, count - i) for i, (_, track) in enumerate(ranked[:count])]
+
+
 async def ask(
     similar: SimilarSongs, songs: Sequence[TrackDTO], *, unhurried: bool = False
 ) -> tuple[list[list[SimilarSong] | None], list[asyncio.Task]]:
