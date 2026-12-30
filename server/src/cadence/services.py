@@ -27,6 +27,7 @@ from cadence.clients.catalog import (
     normalize_key,
 )
 from cadence.clients.navidrome import NavidromeClient, NavidromeError
+from cadence.clients.similar import SimilarSongs
 from cadence.config import Settings
 from cadence.db import Database
 from cadence.engine.cache import SingleFlight
@@ -166,6 +167,7 @@ class CadenceService:
         http_client: httpx.AsyncClient,
         loudness: LoudnessMeter | None = None,
         engine: DiscoveryEngine | None = None,
+        similar: SimilarSongs | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -174,6 +176,12 @@ class CadenceService:
         self.provider = provider
         self.http = http_client
         self.loudness = loudness
+        self.similar = similar or SimilarSongs(
+            db,
+            catalog,
+            settings.cadence_similar_script,
+            plays_anything=provider.supports_full_save,
+        )
         self.engine = engine or DiscoveryEngine(
             db, navidrome, catalog, loudness.gain_for if loudness else None
         )
@@ -194,6 +202,7 @@ class CadenceService:
         if self.loudness is not None:
             await self.loudness.aclose()
         await self.engine.aclose()
+        await self.similar.aclose()
         await self.provider.aclose()
         await self.catalog.aclose()
 

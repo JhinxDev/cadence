@@ -166,7 +166,7 @@ Radio and the discovery playlists know which artists go together from the public
 | `{"action": "similar", "artist", "title", "album", "duration_sec", "limit"}` | `{"songs": [Song]}`, the closest first |
 | `{"action": "artist_songs", "artist", "titles": ["a song by them", ...], "limit"}` | `{"songs": [Song]}`. `titles` tells apart artists who share a name |
 
-A `Song` has `artist` and `title`, and may have `album`, `duration_sec`, `artwork_url` and `year`. Each is looked up in the catalog. One that isn't there is only offered when `CADENCE_PROVIDER=command` can play it.
+A `Song` has `artist` and `title`, and may have `album`, `duration_sec`, `artwork_url` and `year`. With `CADENCE_PROVIDER=command` every song is offered as it is, because the audio program finds it by its name. Otherwise each is looked up in the catalog, and one that isn't there is left out.
 
 ## Agents: MCP and the command line
 
