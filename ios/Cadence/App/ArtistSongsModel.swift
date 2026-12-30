@@ -89,7 +89,7 @@ final class ArtistSongsModel {
         actions.play(songs, startAt: shuffled ? nil : index, context: Self.context(name), shuffled: shuffled)
         follower = reading[name] == nil ? nil : Follower(
             artist: name, generation: services.player.queueGeneration, shuffled: shuffled,
-            queued: Set(songs.flatMap(Self.keys))
+            queued: Set(songs.flatMap { Self.keys($0) })
         )
     }
 
@@ -108,7 +108,7 @@ final class ArtistSongsModel {
         follower = playing
         guard !late.isEmpty else { return }
         if playing.shuffled { late.shuffle() }
-        services.player.addToQueue(late.map(actions.current))
+        services.player.addToQueue(late.map { actions.current($0) })
     }
 
     /// One song can come as the library's copy and as the catalog's.
