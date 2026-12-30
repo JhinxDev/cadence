@@ -89,7 +89,8 @@ final class Router {
     func close(playlistId: String) {
         for tab in paths.keys {
             paths[tab]?.removeAll { route in
-                if case .playlist(let shown) = route { shown.id == playlistId } else { false }
+                guard case .playlist(let shown) = route else { return false }
+                return shown.id == playlistId
             }
         }
     }
