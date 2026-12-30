@@ -195,6 +195,9 @@ final class LibraryModel {
     @ObservationIgnored var onLoad: (@MainActor () -> Void)?
     /// Counts the likes changed here, so that an answer asked for before one doesn't undo it.
     @ObservationIgnored private var likeChanges = 0
+    /// Likes on their way to the server. Until they are stored it answers with the old list.
+    @ObservationIgnored private var likesOnTheWay: Set<UUID> = []
+    @ObservationIgnored private var waitingForLikes: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private let services: CadenceServices
 
     init(services: CadenceServices) {
@@ -245,6 +248,8 @@ final class LibraryModel {
         albums.reset()
         artists.reset()
         songs.reset()
+        likesOnTheWay = []
+        resumeWaitingForLikes()
     }
 
     /// Playlists and likes, shown first and on CarPlay.
@@ -267,7 +272,11 @@ final class LibraryModel {
         }
     }
 
+    /// What is on screen stays, with the newest like first, until the server knows about it too.
     func loadLiked() async {
+        while !likesOnTheWay.isEmpty {
+            await withCheckedContinuation { waitingForLikes.append($0) }
+        }
         guard let account = services.account, let music = services.musicService else { return }
         let before = likeChanges
         do {
@@ -281,6 +290,26 @@ final class LibraryModel {
         } catch {
             if !(error is CancellationError) { problem = error.readableMessage }
         }
+    }
+
+    /// Call when a like goes to the server, and `likeSettled` when the server has answered.
+    func likeSent() -> UUID {
+        let id = UUID()
+        likesOnTheWay.insert(id)
+        return id
+    }
+
+    func likeSettled(_ id: UUID) {
+        guard likesOnTheWay.remove(id) != nil else { return }
+        // A list asked for before this answer may be the old one, so it is asked for again.
+        likeChanges += 1
+        if likesOnTheWay.isEmpty { resumeWaitingForLikes() }
+    }
+
+    private func resumeWaitingForLikes() {
+        let waiting = waitingForLikes
+        waitingForLikes = []
+        waiting.forEach { $0.resume() }
     }
 
     /// The liked song as the list has it, to put back when a change doesn't reach the server.

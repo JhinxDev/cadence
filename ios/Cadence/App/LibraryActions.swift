@@ -107,6 +107,8 @@ final class LibraryActions {
         var entry = current(track)
         entry.likedAt = nil
         library.likeChanged(entry, liked: liked)
+        let sent = library.likeSent()
+        defer { library.likeSettled(sent) }
         do {
             if services.isCompanion {
                 let result = try await services.api.starTrack(
@@ -146,6 +148,8 @@ final class LibraryActions {
         entry.likedAt = nil
         albumLikes[album.id] = liked
         library.likeChanged(album: entry, liked: liked)
+        let sent = library.likeSent()
+        defer { library.likeSettled(sent) }
         do {
             try await music.setLiked(album: album.id, liked: liked)
             services.subsonic.clearCachedListings()
