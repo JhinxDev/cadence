@@ -14,7 +14,7 @@ Cadence includes a native CarPlay screen (`CarPlaySceneDelegate` and `CarPlayCon
 
 ## Why Unentitled Builds Show Apple's Generic CarPlay Icon
 
-If CarPlay displays Apple's generic built-in **Now Playing** icon (a play triangle sliced into vertical bars) instead of Cadence's **Play Prism C** icon, there are two separate causes:
+If CarPlay displays Apple's generic built-in **Now Playing** icon (a play triangle sliced into vertical bars) instead of Cadence's own icon (a purple ring around a play button), there are two separate causes:
 
 1. **Missing `com.apple.developer.carplay-audio` Entitlement (Most Common):**
    Apple restricts third-party CarPlay apps on physical vehicles unless the App ID has been approved for **CarPlay Audio App** and signed with `ios/Cadence/Cadence.CarPlay.entitlements`. Because unapproved forks would fail provisioning if this were forced on, `.github/workflows/ios-testflight.yml` defaults `enable_carplay_entitlement: false`. Without that entitlement, CarPlay does not launch Cadence's CarPlay scene on a real car head unit and falls back to iOS's generic Now Playing app.
@@ -36,13 +36,13 @@ Apple lets you run and test CarPlay scenes locally in the Xcode Simulator withou
    ```
 2. Run **Cadence** on an iPhone Simulator.
 3. In the Simulator menu bar, choose **I/O -> External Displays -> CarPlay**.
-4. Tap **Cadence** (with the Play Prism C icon) on the simulated car dashboard to test Home, Discover, Library, Up Next and the Now Playing buttons.
+4. Tap **Cadence** (the purple ring around a play button) on the simulated car dashboard to test Home, Discover, Library, Up Next and the Now Playing buttons.
 
 ---
 
 ## Step 2: Request Apple's Free CarPlay Audio Entitlement (Required for Real Cars / TestFlight)
 
-To display Cadence with its Play Prism C icon on physical CarPlay dashboards:
+To display Cadence with its own icon on physical CarPlay dashboards:
 
 1. Open Apple's official CarPlay entitlement request form:  
    **https://developer.apple.com/contact/carplay/**
@@ -53,4 +53,4 @@ To display Cadence with its Play Prism C icon on physical CarPlay dashboards:
    - **GitHub Actions (`ios-testflight.yml`):** Dispatch **TestFlight iOS Build** with **`enable_carplay_entitlement: true`**. `scripts/deploy-testflight-ios.sh` injects `CODE_SIGN_ENTITLEMENTS: Cadence/Cadence.CarPlay.entitlements`, verifies `com.apple.developer.carplay-audio` in the signed `.xcarchive` via `codesign`, and records `carplay_entitlement_signed: true` in `testflight-receipt.json`.
    - **Local Xcode:** Add `CODE_SIGN_ENTITLEMENTS: Cadence/Cadence.CarPlay.entitlements` under `targets.Cadence.settings.base` in `ios/project.yml` and re-run `xcodegen generate`.
 
-After updating from TestFlight or Xcode on your iPhone, connect to your vehicle (wired or wireless CarPlay) and **Cadence** will appear on your dashboard with the Play Prism C icon.
+After updating from TestFlight or Xcode on your iPhone, connect to your vehicle (wired or wireless CarPlay) and **Cadence** will appear on your dashboard with its own icon.

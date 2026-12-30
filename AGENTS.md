@@ -64,7 +64,7 @@ Read `DESIGN.md` before changing a screen (colors, sizes, names of things, order
 ## Release & Desktop Icon Rules
 
 1. **One Version for Every App:** The server, desktop, and iOS apps share one version. Raise every field listed by `scripts/check_versions.py` together, even when only one app changed, because the Windows installer takes its name and program version from the desktop files. CI fails when a field, the newest changelog entry, or the release tag differs.
-2. **Rounded Desktop Icons:** `desktop/app-icon.png` is the 1024 px master with transparent corners (the iOS `AppIcon-1024.png` with a 256 px corner radius). After changing it, run `npm run tauri icon` in `desktop/` and keep only the seven files tracked in `src-tauri/icons/`.
+2. **One Drawing for Every Icon:** `docs/images/app-icon.svg` is the master for iPhone, CarPlay, Windows and the README. `desktop/app-icon.png` is the same drawing at 1024 px with transparent corners (256 px radius), and `desktop/public/cadence-icon.png` at 128 px. After changing it, run `npm run tauri icon -- app-icon.png -o <temporary folder>` in `desktop/` and copy back only the seven files tracked in `src-tauri/icons/`.
 
 ## App Store & Licensing Guardrails (Mandatory)
 
