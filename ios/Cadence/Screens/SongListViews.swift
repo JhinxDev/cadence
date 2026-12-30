@@ -67,7 +67,7 @@ struct LikedView: View {
 
     private func header(_ title: String, note: String? = nil, more: Route? = nil) -> some View {
         SectionTitle(title: title, note: note, more: more)
-            .padding(.top, Theme.Space.s)
+            .padding(.top, Theme.Space.l)
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
