@@ -20,6 +20,9 @@ final class AppModel {
     let actions: LibraryActions
 
     private(set) var isOnline = true
+    /// The song that is playing. Rows and bars follow this, so that a change to the rest of the
+    /// queue does not draw them again.
+    private(set) var currentTrackId: String?
 
     /// How familiar a new radio or mix is.
     var radioMode: RadioMode {
@@ -74,6 +77,7 @@ final class AppModel {
         services.player.onTrackUnplayable = { [weak self] track, reason in
             self?.messages.show("\(track.title): \(reason)", isError: true)
         }
+        followCurrentTrack()
         isOnline = services.network.status.isOnline
         services.network.addObserver { [weak self] status in
             guard let self, self.isOnline != status.isOnline else { return }
@@ -84,6 +88,15 @@ final class AppModel {
         }
         home.onLoad = { [weak self] in self?.saveCache() }
         library.onLoad = { [weak self] in self?.saveCache() }
+    }
+
+    private func followCurrentTrack() {
+        let id = withObservationTracking {
+            services.player.currentTrack?.id
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.followCurrentTrack() }
+        }
+        if id != currentTrackId { currentTrackId = id }
     }
 
     func refresh() async {

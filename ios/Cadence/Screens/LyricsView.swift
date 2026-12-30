@@ -83,16 +83,10 @@ private struct LyricsLines: View {
     let lyrics: LyricsResult
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// The line being sung, in synced lyrics.
-    private var currentId: String? {
-        guard lyrics.synced else { return nil }
-        let now = Int(app.services.player.currentTime * 1000)
-        return lyrics.lines.last { ($0.timeMs ?? .max) <= now }?.id
-    }
+    /// The line being sung, in synced lyrics. `LyricsClock` sets it.
+    @State private var current: String?
 
     var body: some View {
-        let current = currentId
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Space.l) {
@@ -125,17 +119,34 @@ private struct LyricsLines: View {
                 }
                 .padding(Theme.Space.xl)
             }
-            .onChange(of: current) { _, id in
+            .background { LyricsClock(lyrics: lyrics, current: $current) }
+            .onChange(of: current) { old, id in
                 guard let id else { return }
-                if reduceMotion {
+                // No travel to the first line when the lyrics open in the middle of a song.
+                if reduceMotion || old == nil {
                     proxy.scrollTo(id, anchor: .center)
                 } else {
                     withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
                 }
             }
-            .onAppear {
-                if let current { proxy.scrollTo(current, anchor: .center) }
-            }
         }
+    }
+}
+
+/// Reads the playback clock, so that the lyrics are only drawn again when another line is sung.
+private struct LyricsClock: View {
+    let lyrics: LyricsResult
+    @Binding var current: String?
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let line = lyrics.synced ? sung(at: Int(app.services.player.currentTime * 1000)) : nil
+        Color.clear
+            .accessibilityHidden(true)
+            .onChange(of: line, initial: true) { current = line }
+    }
+
+    private func sung(at now: Int) -> String? {
+        lyrics.lines.last { ($0.timeMs ?? .max) <= now }?.id
     }
 }

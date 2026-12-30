@@ -21,7 +21,7 @@ struct MainTabs: View {
 
     var body: some View {
         let router = app.router
-        let hasTrack = app.services.player.currentTrack != nil
+        let hasTrack = app.currentTrackId != nil
 
         TabView(selection: Binding(get: { router.tab }, set: { router.select($0) })) {
             TabStack(tab: .home) { HomeView() }
@@ -108,7 +108,7 @@ private struct PageBottom: ViewModifier {
 
     private var needsPlayer: Bool {
         if #available(iOS 26.1, *) { return false }
-        return app.services.player.currentTrack != nil
+        return app.currentTrackId != nil
     }
 
     func body(content: Content) -> some View {

@@ -222,13 +222,14 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
         let scale = interface.carTraitCollection.displayScale
         let pixels = Int(CPListItem.maximumImageSize.width * max(scale, 1))
         let local = trackId.flatMap { app.services.downloads.localArtworkURL(for: $0) }
-        guard let url = local ?? ArtworkLoader.url(raw, services: app.services, pixels: pixels) else { return }
-        if let image = app.artwork.cached(url, pixels: pixels) {
+            .map { ArtworkLoader.Source(file: $0, pixels: pixels) }
+        guard let source = local ?? app.artwork.source(raw, services: app.services, pixels: pixels) else { return }
+        if let image = app.artwork.cached(source) {
             item.setImage(image)
             return
         }
         Task {
-            if let image = await app.artwork.image(url, pixels: pixels) {
+            if let image = await app.artwork.image(source) {
                 item.setImage(image)
             }
         }

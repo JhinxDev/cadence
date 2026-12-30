@@ -61,6 +61,18 @@ struct SongAction {
     }
 }
 
+/// The menu of one song, worked out when it opens rather than with every drawing of its row.
+/// The app is handed in: menus are shown outside the row's own surroundings.
+struct SongMenuContent: View {
+    let app: AppModel
+    let track: Track
+    var extra: [SongAction] = []
+
+    var body: some View {
+        SongActionButtons(actions: SongAction.menu(for: track, app: app, extra: extra))
+    }
+}
+
 struct SongActionButtons: View {
     let actions: [SongAction]
 
@@ -83,7 +95,7 @@ struct SongMenuButton: View {
 
     var body: some View {
         Menu {
-            SongActionButtons(actions: SongAction.menu(for: track, app: app, extra: extra))
+            SongMenuContent(app: app, track: track, extra: extra)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.body.weight(.semibold))
@@ -136,10 +148,9 @@ struct SongRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let isCurrent = app.services.player.currentTrack?.id == track.id
+        let isCurrent = app.currentTrackId == track.id
         let isNew = !app.actions.isInLibrary(track)
         let isDownloaded = app.services.downloads.isDownloaded(track.id)
-        let actions = SongAction.menu(for: track, app: app, extra: extra)
         let lines = typeSize.isAccessibilitySize ? 3 : 1
         let line = detail ?? track.artist
 
@@ -179,7 +190,7 @@ struct SongRow: View {
                 .buttonStyle(.borderless)
         }
         .frame(minHeight: 48)
-        .contextMenu { SongActionButtons(actions: actions) }
+        .contextMenu { SongMenuContent(app: app, track: track, extra: extra) }
         .swipeActions(edge: .leading) {
             Button {
                 app.actions.playNext([track])
@@ -200,7 +211,7 @@ struct SongRow: View {
         .accessibilityLabel(spokenLabel(isNew: isNew, isDownloaded: isDownloaded))
         .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(.default, play)
-        .accessibilityActions { SongActionButtons(actions: actions) }
+        .accessibilityActions { SongMenuContent(app: app, track: track, extra: extra) }
         .accessibilityIdentifier("song.row.\(track.id)")
     }
 
@@ -260,6 +271,25 @@ struct SongRow: View {
     }
 }
 
+/// A track and its place in a list. The id is the song's own, so that a change redraws only what
+/// changed, and counts the repeats, so that a playlist can hold a song twice.
+struct ListedTrack: Identifiable {
+    let id: String
+    let index: Int
+    let track: Track
+}
+
+extension Sequence where Element == Track {
+    var listed: [ListedTrack] {
+        var repeats: [String: Int] = [:]
+        return enumerated().map { index, track in
+            let before = repeats[track.id, default: 0]
+            repeats[track.id] = before + 1
+            return ListedTrack(id: before == 0 ? track.id : "\(track.id)#\(before)", index: index, track: track)
+        }
+    }
+}
+
 /// Song rows of a list; a tap plays the list from that song.
 struct SongRows: View {
     let tracks: [Track]
@@ -267,19 +297,23 @@ struct SongRows: View {
     var numbered = false
     /// On an album page the album's artist is not repeated under each song.
     var albumArtist: String?
+    /// A one-tap Save button on every row.
+    var offersSave = false
     var onShow: (@MainActor (Track) async -> Void)?
     @Environment(AppModel.self) private var app
 
     var body: some View {
         let shown = app.actions.shown(tracks)
-        ForEach(Array(shown.enumerated()), id: \.offset) { index, track in
+        ForEach(shown.listed) { item in
+            let track = item.track
             let isAlbumArtist = albumArtist.map { $0.caseInsensitiveCompare(track.artist) == .orderedSame } ?? false
             SongRow(
                 track: track,
-                number: numbered ? (track.trackNumber ?? index + 1) : nil,
-                detail: isAlbumArtist ? "" : nil
+                number: numbered ? (track.trackNumber ?? item.index + 1) : nil,
+                detail: isAlbumArtist ? "" : nil,
+                offersSave: offersSave
             ) {
-                app.actions.play(shown, startAt: index, context: context)
+                app.actions.play(shown, startAt: item.index, context: context)
             }
             .task { await onShow?(track) }
             .plainRow(trailing: Theme.Space.s)
