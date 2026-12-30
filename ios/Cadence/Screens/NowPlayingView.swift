@@ -104,17 +104,19 @@ struct NowPlayingView: View {
             HStack(spacing: Theme.Space.s) {
                 VStack(alignment: .leading, spacing: 2) {
                     title(track)
-                    Button {
-                        app.router.open(.artist(name: track.artist, id: track.artistId))
-                    } label: {
-                        Text(track.artist)
-                            .font(.body)
-                            .foregroundStyle(Theme.accentInk)
-                            .lineLimit(1)
-                            .frame(minHeight: 32)
+                    if !track.artist.isEmpty {
+                        Button {
+                            app.router.open(.artist(name: track.artist, id: track.artistId))
+                        } label: {
+                            Text(track.artist)
+                                .font(.body)
+                                .foregroundStyle(Theme.accentInk)
+                                .lineLimit(1)
+                                .frame(minHeight: 32)
+                        }
+                        .accessibilityHint("Opens the artist")
+                        .accessibilityIdentifier("player.artist")
                     }
-                    .accessibilityHint("Opens the artist")
-                    .accessibilityIdentifier("player.artist")
                 }
                 .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, alignment: .leading)
