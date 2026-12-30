@@ -311,16 +311,17 @@ export const DEMO_MIXES: MixCard[] = [
   mix("artist-mix-0", "Marlowe Vale Mix", "Marlowe Vale and similar artists", byArtist("Marlowe Vale"), "Built around one artist"),
 ];
 
-const discovery = (id: string, title: string, subtitle: string, tracks: Track[], reason: string): MixCard => ({
-  ...mix(id, title, subtitle, tracks, reason),
+/** Named like the server names them, with the first artists below. */
+const discovery = (id: string, title: string, tracks: Track[], reason: string): MixCard => ({
+  ...mix(id, title, `${[...new Set(tracks.map((t) => t.artist))].slice(0, 3).join(", ")} and more`, tracks, reason),
   kind: "discovery",
 });
 
 /** Playlists of songs that are not in the library. */
 export const DEMO_DISCOVERY_MIXES: MixCard[] = [
-  discovery("weekly-finds", "Weekly finds", "New every Monday", DEMO_DISCOVERY_TRACKS, "New songs from every corner of your taste"),
-  discovery("around-0", "Around Low Tide", "Close to The Quiet Harbours", DEMO_DISCOVERY_TRACKS.slice(2), "New songs close to what you love right now"),
-  discovery("small-artists", "Small artists", "Artists few people know yet", DEMO_DISCOVERY_TRACKS.slice(8), "New songs by artists with few listeners"),
+  discovery("weekly-finds", "Weekly Finds", DEMO_DISCOVERY_TRACKS, "New songs from every corner of your taste"),
+  discovery("around-0", "If you like The Quiet Harbours", DEMO_DISCOVERY_TRACKS.slice(2), "New songs close to what you love right now"),
+  discovery("small-artists", "Small Artists", DEMO_DISCOVERY_TRACKS.slice(8), "New songs by artists with few listeners"),
 ];
 
 const release = (i: number, title: string, artist: string, kind: string, days: number): Release => ({

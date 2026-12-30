@@ -424,8 +424,8 @@ describe("new music on Home", () => {
     demo();
     expect(shelves().indexOf("New music for you")).toBeLessThan(shelves().indexOf("Shortcuts"));
     const shelf = screen.getByRole("region", { name: "New music for you" });
-    expect(within(shelf).getByText("Weekly finds")).toBeTruthy();
-    expect(within(screen.getByRole("region", { name: "Made for you" })).queryByText("Weekly finds")).toBeNull();
+    expect(within(shelf).getByText("Weekly Finds")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Made for you" })).queryByText("Weekly Finds")).toBeNull();
   });
 
   it("has no shelf without such playlists", () => {

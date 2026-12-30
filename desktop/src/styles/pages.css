@@ -264,7 +264,7 @@
   overflow: clip;
 }
 
-/* One soft wash of the cover's colour. */
+/* One soft wash of the cover's colour. It ends before the scrollbar, where it would show an edge. */
 .wash {
   position: absolute;
   z-index: -1;
@@ -274,7 +274,10 @@
   filter: blur(64px) saturate(1.4);
   transform: scale(1.25);
   opacity: 0.32;
-  mask-image: linear-gradient(to bottom, #000 20%, transparent 85%);
+  mask-image:
+    linear-gradient(to bottom, #000 20%, transparent 85%),
+    linear-gradient(to right, #000 55%, transparent 89%);
+  mask-composite: intersect;
 }
 
 .collection-cover {
