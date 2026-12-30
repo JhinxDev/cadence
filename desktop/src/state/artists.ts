@@ -189,7 +189,8 @@ export class ArtistController {
     first.catch(() => {});
 
     const run = async () => {
-      this.put(key, { loading: true, error: null });
+      // A list that was already complete is refreshed without saying so.
+      this.put(key, { loading: !this.getSongs(name)?.complete, error: null });
       let heard = false;
       for (let tries = 0; tries <= MORE_TRIES; tries += 1) {
         try {

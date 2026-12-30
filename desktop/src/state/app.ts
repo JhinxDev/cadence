@@ -246,12 +246,12 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
     const offered = new Set(queued.map((t) => t.id));
     let stop: (() => void) | null = null;
     const check = () => {
+      // The list is gone after a sign-out.
       const list = artists.getSongs(name);
-      if (!list) return;
-      const late = list.songs.filter((t) => !offered.has(t.id));
+      const late = list?.songs.filter((t) => !offered.has(t.id)) ?? [];
       late.forEach((t) => offered.add(t.id));
       const current = late.length ? playback.extendContext(context, late) : context === playback.context;
-      if (!current || !list.loading) {
+      if (!current || !list?.loading) {
         stop?.();
         stop = null;
       }
