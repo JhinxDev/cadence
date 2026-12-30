@@ -260,9 +260,17 @@ class NavidromeClient:
                 break
         return songs
 
-    async def star(self, username: str, password: str, item_id: str, starred: bool = True) -> None:
+    async def star(
+        self,
+        username: str,
+        password: str,
+        item_id: str,
+        starred: bool = True,
+        *,
+        album: bool = False,
+    ) -> None:
         endpoint = "star.view" if starred else "unstar.view"
-        await self._call(endpoint, username, password, {"id": item_id})
+        await self._call(endpoint, username, password, {"albumId" if album else "id": item_id})
 
     async def get_song(self, username: str, password: str, song_id: str) -> dict[str, Any] | None:
         try:
