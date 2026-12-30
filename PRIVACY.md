@@ -11,8 +11,11 @@ make Cadence receive no data from the apps or from your server.**
 - **It talks to the server you sign in to.** That is your own Cadence or Navidrome server, or one that
   someone you know runs. Your user name, your searches, what you play and what you like go there, and
   only there.
-- **Your sign-in is kept in the iPhone's keychain.** Signing out removes it.
+- **Your sign-in is kept in the iPhone's keychain.** Signing out removes it. iOS can keep it after you
+  delete the app, so sign out first if you want it gone.
 - **Downloads, covers, your queue and your settings are kept on the iPhone.** Deleting the app deletes them.
+- **With a Cadence server, your queue and your place in it are also kept on that server,** with the name of
+  the device, so that you can continue on another one.
 - **Some covers come from a public music catalog.** When your server suggests a song you don't have yet,
   the app loads its cover from the picture address your server gives it, usually Deezer's. As with any
   picture on the web, that company sees the request and the IP address it came from.
