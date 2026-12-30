@@ -258,6 +258,8 @@ const byArtist = (name: string) =>
   DEMO_LIBRARY_TRACKS.filter((t) => t.artist === name);
 
 export function demoAlbumTracks(id: string): Track[] {
+  // A release is not in the library; its songs come from the release itself.
+  if (DEMO_RELEASES.some((r) => r.id === id)) return demoAlbumDetail(id).tracks;
   return DEMO_LIBRARY_TRACKS.filter((t) => t.album_id === id);
 }
 
