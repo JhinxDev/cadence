@@ -14,6 +14,7 @@ public final class BackgroundDownloadTransport: NSObject, DownloadTransport, URL
         var handler: (@Sendable (DownloadEvent) -> Void)?
         var waiting: [DownloadEvent] = []
         var tasks: [String: URLSessionDownloadTask] = [:]
+        var waitForStores: (@Sendable () async -> Void)?
     }
 
     private let state = Locked(State())
@@ -38,6 +39,10 @@ public final class BackgroundDownloadTransport: NSObject, DownloadTransport, URL
             return waiting
         }
         for event in waiting { handler(event) }
+    }
+
+    public func setStoreWaiter(_ wait: @escaping @Sendable () async -> Void) {
+        state.withValue { $0.waitForStores = wait }
     }
 
     public func start(id: String, request: URLRequest) {
@@ -135,8 +140,11 @@ public final class BackgroundDownloadTransport: NSObject, DownloadTransport, URL
 
     public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         Task { @MainActor in
-            self.completion?()
+            // iOS may suspend the app right after the completion handler.
+            await self.state.current.waitForStores?()
+            let completion = self.completion
             self.completion = nil
+            completion?()
         }
     }
 }

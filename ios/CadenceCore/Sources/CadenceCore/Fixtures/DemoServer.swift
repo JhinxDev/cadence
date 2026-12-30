@@ -902,6 +902,10 @@ public final class DemoDownloadTransport: DownloadTransport {
         live.setEventHandler(handler)
     }
 
+    public func setStoreWaiter(_ wait: @escaping @Sendable () async -> Void) {
+        live.setStoreWaiter(wait)
+    }
+
     public func start(id: String, request: URLRequest) {
         guard demo.handles(request.url) else {
             live.start(id: id, request: request)

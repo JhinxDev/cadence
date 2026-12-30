@@ -157,11 +157,10 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
       void subsonicApi.scrobbleTrack(account, songId, false).catch(() => {});
     },
     listened: (notice) => home.noteListened(notice),
-    prefetch: (trackIds) => {
+    prefetch: async (trackIds) => {
       const account = session.account;
-      if (account && !account.isDemo && session.capabilities.discovery_enabled) {
-        void cadenceApi.prefetchStreams(account, trackIds);
-      }
+      if (!account || account.isDemo || !session.capabilities.discovery_enabled) return true;
+      return cadenceApi.prefetchStreams(account, trackIds);
     },
     report: (report) => sync.report(report),
     deviceName: () => settings.get().deviceName,

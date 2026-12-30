@@ -82,6 +82,7 @@ final class FakeDeck: AudioDeck {
         isPlaying = false
         isReady = false
         currentTime = 0
+        bufferedAhead = nil
     }
 
     func play() { isPlaying = true }

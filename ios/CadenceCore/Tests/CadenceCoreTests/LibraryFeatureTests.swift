@@ -188,6 +188,17 @@ final class LibraryFeatureTests: XCTestCase {
         XCTAssertEqual(pages.map(\.songs.count), [2])
     }
 
+    func testOneFailedRequestDoesNotEndTheList() async throws {
+        let transport = answers([
+            Self.songs(2, complete: false), .failure(.timedOut), Self.songs(5, complete: true),
+        ])
+
+        let pages = try await read(service(transport, features: .artistSongs), waits: Locked([]))
+
+        XCTAssertEqual(pages.map(\.songs.count), [2, 5])
+        XCTAssertEqual(pages.last?.complete, true)
+    }
+
     func testNavidromeGivesEveryAlbumOfTheArtistPopularFirst() async throws {
         let transport = FakeTransport { request in
             switch request.url!.path.replacingOccurrences(of: ".view", with: "") {

@@ -123,11 +123,10 @@ public struct MusicService: Sendable {
         publish(page)
         for _ in 0..<Self.artistSongsRetries where !page.complete {
             try await wait(Self.artistSongsInterval)
-            // What is already shown is worth more than an error.
+            // What is already shown is worth more than an error, and the next answer may come.
             guard let next = try? await api.fetchArtistSongs(
                 account: account, capabilities: capabilities, name: name
-            ) else { return }
-            if next.songs.count < page.songs.count { continue }
+            ), next.songs.count >= page.songs.count else { continue }
             page = next
             publish(page)
         }

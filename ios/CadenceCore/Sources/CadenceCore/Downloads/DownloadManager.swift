@@ -82,7 +82,11 @@ public final class DownloadManager: OfflineLibrary {
     @ObservationIgnored private var backoff: [String: ScheduledWork] = [:]
     @ObservationIgnored private var refreshedIds: Set<String> = []
     @ObservationIgnored private var tasks: [Int: Task<Void, Never>] = [:]
+    /// The part of `tasks` that puts a finished song in its place.
+    @ObservationIgnored private var stores: [Int: Task<Void, Never>] = [:]
     @ObservationIgnored private var taskSerial = 0
+    /// Songs that are here but not stored yet. They are not fetched a second time.
+    @ObservationIgnored private var arrived: Set<String> = []
 
     public init(
         transport: DownloadTransport,
@@ -115,6 +119,7 @@ public final class DownloadManager: OfflineLibrary {
         transport.setEventHandler { [weak self] event in
             Task { @MainActor in self?.handle(event) }
         }
+        transport.setStoreWaiter { [weak self] in await self?.finishStoring() }
         reconcile()
     }
 
@@ -125,6 +130,7 @@ public final class DownloadManager: OfflineLibrary {
         save()
         for work in backoff.values { work.cancel() }
         backoff = [:]
+        arrived = []
         refreshedIds = []
         directory = nil
         owner = ""
@@ -141,13 +147,24 @@ public final class DownloadManager: OfflineLibrary {
         disk.flush()
     }
 
-    private func run(_ operation: @escaping @MainActor @Sendable () async -> Void) {
+    /// Covers and sign-ins are left out: iOS gives an app it woke up only a few seconds.
+    private func finishStoring() async {
+        while let task = stores.values.first {
+            await task.value
+        }
+        disk.flush()
+    }
+
+    private func run(isStore: Bool = false, _ operation: @escaping @MainActor @Sendable () async -> Void) {
         taskSerial += 1
         let id = taskSerial
-        tasks[id] = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             await operation()
             self?.tasks[id] = nil
+            self?.stores[id] = nil
         }
+        tasks[id] = task
+        if isStore { stores[id] = task }
     }
 
     private func prepare(_ directory: URL) {
@@ -562,7 +579,7 @@ public final class DownloadManager: OfflineLibrary {
         var failedNow: [String] = []
         for index in items.indices where items[index].status == .queued {
             guard running < Self.maxConcurrent else { break }
-            guard backoff[items[index].id] == nil else { continue }
+            guard backoff[items[index].id] == nil, !arrived.contains(items[index].id) else { continue }
             guard let source = makeSource?(items[index].track) else {
                 items[index].status = .failed("This song can't be downloaded.")
                 failedNow.append(items[index].id)
@@ -645,7 +662,9 @@ public final class DownloadManager: OfflineLibrary {
         let urlExtension = source?.audioURL.pathExtension
         let owner = self.owner
         let disk = self.disk
-        run { [weak self] in
+        arrived.insert(item.id)
+        run(isStore: true) { [weak self] in
+            defer { self?.arrived.remove(item.id) }
             let stored = await disk.perform {
                 Self.store(
                     file, in: directory, track: item.track, status: status, contentType: contentType,

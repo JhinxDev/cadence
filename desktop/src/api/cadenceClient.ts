@@ -289,15 +289,17 @@ export async function nextRadio(
   });
 }
 
-export async function prefetchStreams(account: UserAccount, trackIds: string[]): Promise<void> {
-  if (!trackIds.length || !account.bearerToken) return;
+/** False when the request did not get through, so that it can be made again. */
+export async function prefetchStreams(account: UserAccount, trackIds: string[]): Promise<boolean> {
+  if (!trackIds.length || !account.bearerToken) return true;
   try {
     await authed(account, "/api/v1/stream/prefetch", {
       method: "POST",
       body: { track_ids: trackIds.slice(0, 10) },
     });
+    return true;
   } catch {
-    // Best-effort warmup
+    return false;
   }
 }
 

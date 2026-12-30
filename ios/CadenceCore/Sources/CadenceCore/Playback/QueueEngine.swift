@@ -303,19 +303,22 @@ public struct QueueEngine: Sendable {
         return true
     }
 
-    // MARK: - Radio
+    // MARK: - Songs that come later
 
     /// Appends songs that are not queued yet. Returns how many were added.
     @discardableResult
-    public mutating func appendRadioTracks(_ more: [Track]) -> Int {
+    public mutating func appendNew(_ more: [Track]) -> Int {
         var known = Set(entries.map(\.track.id))
         let fresh = makeEntries(more.filter { known.insert($0.id).inserted })
         entries.append(contentsOf: fresh)
         unshuffledIds?.append(contentsOf: fresh.map(\.id))
-        // Undo takes back the listener's edit, not the songs the radio added since.
+        // Undo takes back the listener's edit, not the songs that were added since.
         undoState?.entries.append(contentsOf: fresh)
+        undoState?.unshuffledIds?.append(contentsOf: fresh.map(\.id))
         return fresh.count
     }
+
+    // MARK: - Radio
 
     /// Replaces what comes next with radio songs, keeping what the listener queued.
     public mutating func attachRadio(

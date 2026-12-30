@@ -227,6 +227,19 @@ final class PlaybackSmoothnessTests: XCTestCase {
         XCTAssertEqual(rig.player.state, .loading)
     }
 
+    func testASlowSongIsNotComparedWithWhatTheSongBeforeHadBuffered() {
+        let rig = playing()
+        rig.listen(to: 2)
+        rig.decks.live.bufferedAhead = 180
+        rig.player.jump(toTrackId: "c")
+        let deck = rig.decks.live
+        XCTAssertEqual(song(deck), "c")
+        deck.bufferedAhead = 2
+        rig.scheduler.advance(by: 30)
+        XCTAssertFalse(deck.isInvalidated)
+        XCTAssertEqual(rig.player.state, .loading)
+    }
+
     // MARK: - Asking the server ahead
 
     private func asked(_ rig: Rig) -> [[String]] {

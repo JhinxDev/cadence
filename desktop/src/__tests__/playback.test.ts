@@ -611,7 +611,41 @@ describe("catalog songs ahead", () => {
   });
 });
 
+describe("catalog songs that could not be asked for", () => {
+  it("are asked for again with the next change", async () => {
+    vi.useFakeTimers();
+    const t = makePlayer();
+    vi.mocked(t.host.prefetch).mockResolvedValueOnce(false);
+    const catalog = (id: string) => makeTrack(`ext:${id}`, { in_library: false, source: "discovery" });
+    t.player.playTracks([makeTrack("a"), catalog("1"), catalog("2")], 0);
+    await vi.advanceTimersByTimeAsync(1000);
+    t.player.addToQueue(tracks("mine"));
+    await vi.advanceTimersByTimeAsync(1000);
+    t.player.addToQueue(tracks("more"));
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(vi.mocked(t.host.prefetch).mock.calls).toEqual([[["ext:1", "ext:2"]], [["ext:1", "ext:2"]]]);
+  });
+});
+
 describe("saving the queue", () => {
+  it("saves the queue later when the storage was full", () => {
+    const t = makePlayer();
+    t.player.playTracks(tracks("a", "b"), 0);
+    const save = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (key === "test.session") throw new DOMException("full", "QuotaExceededError");
+      save.call(this, key, value);
+    });
+    t.player.addToQueue(tracks("c"));
+    full.mockRestore();
+
+    t.engine.listen(30);
+
+    const saved = JSON.parse(localStorage.getItem("test.session") as string);
+    expect(idsOf(saved.tracks)).toEqual(["a", "b", "c"]);
+  });
+
   it("writes the position every few seconds and the queue only when it changes", () => {
     const t = makePlayer();
     t.player.playTracks(tracks("a", "b"), 0);
@@ -652,6 +686,28 @@ describe("songs that arrive late", () => {
     t.player.playTracks(tracks("z"), 0);
     expect(t.player.extendContext(context, tracks("e"))).toBe(false);
     expect(t.queueIds()).toEqual(["z"]);
+  });
+
+  it("stay when an edit from before is undone", () => {
+    const t = makePlayer();
+    t.player.playTracks(tracks("a", "b"), 0, { contextKind: "list" });
+    t.player.addToQueue(tracks("mine"));
+    t.player.extendContext(t.player.context, tracks("c", "d"));
+    expect(t.queueIds()).toEqual(["a", "b", "mine", "c", "d"]);
+
+    t.player.undoQueueEdit();
+
+    expect(t.queueIds()).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("leave the songs that were put next in their place when shuffling", () => {
+    const t = makePlayer();
+    t.player.playTracks(tracks("a", "b", "c"), 0, { shuffle: true });
+    t.player.playNext(tracks("x", "y"));
+
+    t.player.extendContext(t.player.context, tracks("d", "e", "f", "g", "h"));
+
+    expect(t.queueIds().slice(1, 3)).toEqual(["x", "y"]);
   });
 
   it("are mixed into what is still to come when shuffling", () => {

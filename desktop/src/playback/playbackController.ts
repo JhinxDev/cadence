@@ -10,6 +10,7 @@ import {
   QueueEngine,
   type QueueCapture,
   type QueueContextKind,
+  type QueueEntry,
   type QueueLoadOptions,
   type QueueStateSnapshot,
 } from "../audio/queueEngine";
@@ -121,7 +122,8 @@ export interface PlaybackHost {
   queueEvent(item: OutboxItem): void;
   nowPlaying(track: Track): void;
   listened(notice: ListenNotice): void;
-  prefetch(trackIds: string[]): void;
+  /** False when the request did not get through. */
+  prefetch(trackIds: string[]): Promise<boolean>;
   report(report: PlaybackReport): void;
   deviceName(): string;
 }
@@ -363,7 +365,9 @@ export class PlaybackController {
   /** Adds songs that arrived late to the queue they belong to. False once that queue is gone. */
   extendContext(context: number, tracks: Track[]): boolean {
     if (context !== this.contextId || !this.queue.length) return false;
-    if (this.queue.appendContext(this.usable(tracks))) {
+    const added = this.queue.appendContext(this.usable(tracks));
+    if (added.length) {
+      this.keepThroughUndo(added);
       this.publishQueue();
       this.engine.recheckStandby();
       this.continueAfterWait();
@@ -942,10 +946,11 @@ export class PlaybackController {
       this.queue.radioMode = mode;
       this.queue.isRadioActive = true;
       const added = this.queue.appendRadioTracks(usable);
+      this.keepThroughUndo(added);
       this.retryCount = 0;
       this.state.set({ radioError: null });
       this.publishQueue();
-      if (!added && this.state.get().isWaitingForRadio) this.scheduleRadioRetry();
+      if (!added.length && this.state.get().isWaitingForRadio) this.scheduleRadioRetry();
       this.continueAfterWait();
     } catch (err) {
       if (stale()) return;
@@ -1075,7 +1080,11 @@ export class PlaybackController {
       .filter((id) => !this.prefetched.has(id));
     if (!ids.length) return;
     for (const id of ids) this.prefetched.add(id);
-    this.host.prefetch(ids);
+    const account = this.host.sessionKey();
+    void this.host.prefetch(ids).then((arrived) => {
+      if (arrived || account !== this.host.sessionKey()) return;
+      for (const id of ids) this.prefetched.delete(id);
+    });
   }
 
   /* ---------------------------------------------------------------- queue edits */
@@ -1086,6 +1095,11 @@ export class PlaybackController {
     this.undoStack.push(before);
     if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
     this.afterEdit();
+  }
+
+  private keepThroughUndo(added: QueueEntry[]): void {
+    if (!added.length) return;
+    this.undoStack = this.undoStack.map((capture) => QueueEngine.withLateEntries(capture, added));
   }
 
   private afterEdit(): void {
@@ -1292,8 +1306,8 @@ export class PlaybackController {
     // An empty queue never overwrites the saved one; removing the last song does that itself.
     if (!key || this.resetting || !this.queue.length) return;
     if (this.queueDirty) {
-      this.queueDirty = false;
-      writeJson(key, this.queue.snapshot());
+      // Tried again with the next change or position when the storage is full.
+      this.queueDirty = !writeJson(key, this.queue.snapshot());
     }
     const position: SavedPosition = {
       entry: this.queue.currentEntry?.key ?? null,

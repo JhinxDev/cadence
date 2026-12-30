@@ -68,6 +68,19 @@ final class QueueEditingTests: XCTestCase {
         XCTAssertFalse(engine.undo(), "Only the last change")
     }
 
+    func testUndoKeepsSongsThatArrivedAfterTheEdit() {
+        var engine = queue(["a", "b", "c"])
+        engine.toggleShuffle()
+        engine.playNext(Samples.tracks("mine"))
+        XCTAssertEqual(engine.appendNew(Samples.tracks("b", "d", "e")), 2)
+
+        XCTAssertTrue(engine.undo())
+
+        XCTAssertEqual(Set(ids(engine)), ["a", "b", "c", "d", "e"])
+        engine.setShuffled(false)
+        XCTAssertEqual(ids(engine), ["a", "b", "c", "d", "e"])
+    }
+
     func testUndoKeepsThePlayingSong() {
         var engine = queue(["a", "b", "c"])
         engine.playNext(Samples.tracks("p"))

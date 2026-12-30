@@ -252,7 +252,7 @@ export function makePlayer(options: PlaybackControllerOptions = {}) {
     queueEvent: (item) => events.push(item),
     nowPlaying: vi.fn(),
     listened: vi.fn(),
-    prefetch: vi.fn(),
+    prefetch: vi.fn(async () => true),
     report: vi.fn(),
     deviceName: () => "Test PC",
   };

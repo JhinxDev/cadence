@@ -490,6 +490,12 @@ public final class AudioPlaybackController {
         insert(tracks) { $0.addToEnd(tracks) }
     }
 
+    /// Songs of the playing list that arrived after it was started. Undo leaves them in.
+    public func continueList(with tracks: [Track]) {
+        guard !queue.entries.isEmpty, queue.appendNew(tracks) > 0 else { return }
+        queueEdited()
+    }
+
     private func insert(_ tracks: [Track], _ change: (inout QueueEngine) -> Void) {
         guard !tracks.isEmpty else { return }
         if queue.entries.isEmpty {
@@ -621,7 +627,7 @@ public final class AudioPlaybackController {
 
     /// Adds radio songs after everything already queued. Returns how many were new.
     func continueWithRadio(sessionId: String, mode: RadioMode, tracks: [Track]) -> Int {
-        let added = queue.appendRadioTracks(tracks)
+        let added = queue.appendNew(tracks)
         if added > 0 {
             queue.radioSessionId = sessionId
             queue.radioMode = mode
@@ -797,8 +803,9 @@ public final class AudioPlaybackController {
             loadedEntryId = entry.id
             loadedURL = url
             applyVolumes()
-            if wantsToPlay { armLoadWatchdog() }
             target.load(url)
+            // After the load, so that it doesn't compare with what the song before had buffered.
+            if wantsToPlay { armLoadWatchdog() }
         }
         scheduleAhead()
         announceTrack()
