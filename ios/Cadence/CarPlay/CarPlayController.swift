@@ -25,8 +25,10 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
     private var homeTab: CPListTemplate?
     private var discoverTab: CPListTemplate?
     private var libraryTab: CPListTemplate?
-    private var upNextList: CPListTemplate?
     private var buttonState = ""
+    /// Song rows on any list, so that the playing mark can move without drawing a list again.
+    private let songItems = NSHashTable<CPListItem>.weakObjects()
+    private var playingId: String?
 
     init(interface: CPInterfaceController) {
         self.interface = interface
@@ -39,7 +41,9 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
         isActive = true
         CPNowPlayingTemplate.shared.add(self)
         CPNowPlayingTemplate.shared.upNextTitle = "Up Next"
-        observe()
+        followPlayingSong()
+        followLayout()
+        followNowPlaying()
         Task {
             await app.refresh()
             await app.discover.load()
@@ -51,31 +55,51 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
         CPNowPlayingTemplate.shared.remove(self)
     }
 
-    /// Draws, and draws again when anything it read has changed.
-    private func observe() {
+    /// Draws a list, and again when anything it read has changed, for as long as the list lives.
+    private func follow(
+        _ template: CPListTemplate, _ draw: @escaping @MainActor (CarPlayController, CPListTemplate) -> Void
+    ) {
         guard isActive else { return }
         withObservationTracking {
-            render()
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in self?.observe() }
+            draw(self, template)
+        } onChange: { [weak self, weak template] in
+            Task { @MainActor [weak self, weak template] in
+                guard let self, let template else { return }
+                self.follow(template, draw)
+            }
         }
     }
 
-    private func render() {
-        let wanted: Layout = app.services.account == nil
-            ? .signedOut
-            : app.services.isCompanion ? .companion : .direct
-        if wanted != layout {
-            layout = wanted
-            setRoot(wanted)
+    private func followLayout() {
+        guard isActive else { return }
+        let wanted: Layout = withObservationTracking {
+            app.services.account == nil ? .signedOut : app.services.isCompanion ? .companion : .direct
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.followLayout() }
         }
-        guard wanted != .signedOut else { return }
-        renderHome()
-        renderDiscover()
-        renderLibrary()
-        renderNowPlaying()
-        if let upNextList {
-            fill(upNextList, upNextBlocks())
+        guard wanted != layout else { return }
+        layout = wanted
+        setRoot(wanted)
+    }
+
+    private func followNowPlaying() {
+        guard isActive else { return }
+        withObservationTracking {
+            drawNowPlaying()
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.followNowPlaying() }
+        }
+    }
+
+    private func followPlayingSong() {
+        guard isActive else { return }
+        playingId = withObservationTracking {
+            app.currentTrackId
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.followPlayingSong() }
+        }
+        for item in songItems.allObjects {
+            item.isPlaying = item.userInfo as? String == playingId
         }
     }
 
@@ -83,7 +107,6 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
         homeTab = nil
         discoverTab = nil
         libraryTab = nil
-        upNextList = nil
         buttonState = ""
 
         let root: CPTemplate
@@ -102,10 +125,13 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
                 let discover = tab("Discover", "sparkles")
                 discoverTab = discover
                 root = CPTabBarTemplate(templates: [home, discover, library])
+                follow(discover) { $0.drawDiscover($1) }
             } else {
                 // A plain music server is a library first.
                 root = CPTabBarTemplate(templates: [library, home])
             }
+            follow(home) { $0.drawHome($1) }
+            follow(library) { $0.drawLibrary($1) }
         }
         // Every navigation call gets a completion: without one, CarPlay throws when a step fails.
         interface.setRootTemplate(root, animated: false) { _, _ in }
@@ -132,8 +158,7 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
 
     // MARK: - Tabs
 
-    private func renderHome() {
-        guard let homeTab else { return }
+    private func drawHome(_ template: CPListTemplate) {
         let feed = app.home.feed
         var blocks: [Block] = []
 
@@ -150,40 +175,39 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
 
         if let feed {
             blocks.append(Block(header: "Shortcuts", items: feed.speedDial.prefix(6).map { shortcut($0) }))
+            blocks.append(Block(
+                header: "New music for you",
+                items: feed.madeForYou.filter(\.isDiscovery).prefix(4).map { mixRow($0) }
+            ))
             let picks = app.actions.shown(feed.quickPicks)
             blocks.append(Block(header: "Quick picks", items: songRows(picks)))
         }
         if !app.isOnline, !blocks.isEmpty {
             blocks[0].header = "You're offline"
         }
-        homeTab.emptyViewTitleVariants = [emptyTitle(
+        template.emptyViewTitleVariants = [emptyTitle(
             isLoading: app.home.isLoading, problem: app.home.problem, none: "Nothing here yet"
         )]
-        fill(homeTab, blocks)
+        fill(template, blocks)
     }
 
-    private func renderDiscover() {
-        guard let discoverTab else { return }
+    private func drawDiscover(_ template: CPListTemplate) {
         let mixes = app.discover.feed?.madeForYou ?? app.home.feed?.madeForYou ?? []
-        let mixRows = mixes.map { mix in
-            let item = row(mix.title, mix.subtitle, opens: true) { [weak self] in
-                self?.openMix(mix.id, title: mix.title)
-            }
-            setCover(item, mix.artworkURLs.first)
-            return item
-        }
         let radioRows = Self.radioMoods.map { mood in
             let item = row("\(mood) radio", nil) { [weak self] in self?.startRadio(mood) }
             item.setImage(UIImage(systemName: "dot.radiowaves.left.and.right"))
             return item
         }
-        fill(discoverTab, [Block(header: "Mixes", items: mixRows), Block(header: "Radio", items: radioRows)])
+        fill(template, [
+            Block(header: "New music for you", items: mixes.filter(\.isDiscovery).map { mixRow($0) }),
+            Block(header: "Mixes", items: mixes.filter { !$0.isDiscovery }.map { mixRow($0) }),
+            Block(header: "Radio", items: radioRows),
+        ])
     }
 
-    private func renderLibrary() {
-        guard let libraryTab else { return }
+    private func drawLibrary(_ template: CPListTemplate) {
         let entries: [(String, String, () -> Void)] = [
-            ("Liked songs", "heart.fill", { [weak self] in self?.openLiked() }),
+            ("Liked", "heart.fill", { [weak self] in self?.openLiked() }),
             ("Playlists", "music.note.list", { [weak self] in self?.openPlaylists() }),
             ("Albums", "square.stack", { [weak self] in self?.openAlbums() }),
             ("Artists", "music.mic", { [weak self] in self?.openArtists() }),
@@ -194,7 +218,7 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
             item.setImage(UIImage(systemName: symbol))
             return item
         }
-        fill(libraryTab, [Block(header: app.isOnline ? nil : "You're offline", items: items)])
+        fill(template, [Block(header: app.isOnline ? nil : "You're offline", items: items)])
     }
 
     private func emptyTitle(isLoading: Bool, problem: String?, none: String) -> String {
@@ -235,33 +259,72 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
         }
     }
 
-    private func songRows(_ tracks: [Track], context: PlaybackContext = .tracks) -> [CPListItem] {
-        let current = app.services.player.currentTrack?.id
-        return tracks.prefix(CPListTemplate.maximumItemCount).enumerated().map { index, track in
+    /// `play` replaces what a tap does; it gets the place of the song in the list.
+    private func songRows(
+        _ tracks: [Track], context: PlaybackContext = .tracks, play: ((Int) -> Void)? = nil
+    ) -> [CPListItem] {
+        tracks.prefix(CPListTemplate.maximumItemCount).enumerated().map { index, track in
             let item = row(track.title, track.artist) { [weak self] in
-                self?.app.actions.play(tracks, startAt: index, context: context)
+                if let play {
+                    play(index)
+                } else {
+                    self?.app.actions.play(tracks, startAt: index, context: context)
+                }
                 self?.showNowPlaying()
             }
-            item.isPlaying = track.id == current
+            item.userInfo = track.id
+            item.isPlaying = track.id == playingId
+            songItems.add(item)
             setCover(item, track.artworkURL, trackId: track.id)
             return item
         }
     }
 
+    private func actionRow(
+        _ title: String, _ symbol: String, detail: String? = nil, action: @escaping () -> Void
+    ) -> CPListItem {
+        let item = row(title, detail, action: action)
+        item.setImage(UIImage(systemName: symbol))
+        return item
+    }
+
+    /// Play and Shuffle for a list of songs.
+    private func playRows(_ tracks: [Track], context: PlaybackContext) -> [CPListItem] {
+        [
+            actionRow("Play", "play.fill") { [weak self] in
+                self?.app.actions.play(tracks, startAt: 0, context: context)
+                self?.showNowPlaying()
+            },
+            actionRow("Shuffle", "shuffle") { [weak self] in
+                self?.app.actions.play(tracks, context: context, shuffled: true)
+                self?.showNowPlaying()
+            },
+        ]
+    }
+
     /// A list of songs with Play and Shuffle on top.
     private func songBlocks(_ tracks: [Track], context: PlaybackContext) -> [Block] {
         guard !tracks.isEmpty else { return [] }
-        let play = row("Play", nil) { [weak self] in
-            self?.app.actions.play(tracks, startAt: 0, context: context)
-            self?.showNowPlaying()
+        return [
+            Block(items: playRows(tracks, context: context)),
+            Block(header: "Songs", items: songRows(tracks, context: context)),
+        ]
+    }
+
+    private func mixRow(_ mix: MixCard) -> CPListItem {
+        let item = row(mix.title, mix.subtitle, opens: true) { [weak self] in
+            self?.openMix(mix.id, title: mix.title)
         }
-        play.setImage(UIImage(systemName: "play.fill"))
-        let shuffle = row("Shuffle", nil) { [weak self] in
-            self?.app.actions.play(tracks, context: context, shuffled: true)
-            self?.showNowPlaying()
+        setCover(item, mix.artworkURLs.first)
+        return item
+    }
+
+    private func albumRow(_ album: AlbumCard) -> CPListItem {
+        let item = row(album.title, album.artist, opens: true) { [weak self] in
+            self?.openAlbum(album.id, title: album.title)
         }
-        shuffle.setImage(UIImage(systemName: "shuffle"))
-        return [Block(items: [play, shuffle]), Block(header: "Songs", items: songRows(tracks, context: context))]
+        setCover(item, album.artworkURL)
+        return item
     }
 
     private func shortcut(_ entry: SpeedDialItem) -> CPListItem {
@@ -303,12 +366,43 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
         }
     }
 
+    /// A list that follows what it shows.
+    private func pushLive(_ title: String, _ draw: @escaping @MainActor (CarPlayController, CPListTemplate) -> Void) {
+        let template = CPListTemplate(title: title, sections: [])
+        show(template)
+        follow(template, draw)
+    }
+
     private func openLiked() {
-        push("Liked songs", empty: "No liked songs yet") { [weak self] in
-            guard let self else { return [] }
-            if self.app.library.liked.isEmpty { await self.app.library.loadLiked() }
-            return self.songBlocks(self.app.library.liked, context: .playlist("Liked songs", id: "liked"))
+        pushLive("Liked") { $0.drawLiked($1) }
+        Task { await app.library.loadLiked() }
+    }
+
+    private func drawLiked(_ template: CPListTemplate) {
+        let library = app.library
+        let albums = library.likedAlbums
+        let songs = app.actions.shown(library.liked)
+        let context = PlaybackContext.playlist("Liked songs", id: "liked")
+        template.emptyViewTitleVariants = [emptyTitle(
+            isLoading: !library.hasLoadedLikes && library.problem == nil,
+            problem: library.hasLoadedLikes ? nil : library.problem, none: "Nothing liked yet"
+        )]
+        // Only a few albums up here, so that the songs stay within what the car shows.
+        var albumRows = albums.prefix(albums.count > 4 ? 3 : 4).map { albumRow($0) }
+        if albums.count > 4 {
+            albumRows.append(row("All liked albums", nil, opens: true) { [weak self] in
+                self?.pushLive("Liked albums") { controller, list in
+                    list.emptyViewTitleVariants = ["No liked albums yet"]
+                    let rows = controller.app.library.likedAlbums.map { controller.albumRow($0) }
+                    controller.fill(list, [Block(items: rows)])
+                }
+            })
         }
+        fill(template, [
+            Block(items: songs.isEmpty ? [] : playRows(songs, context: context)),
+            Block(header: "Albums", items: albumRows),
+            Block(header: "Songs", items: songRows(songs, context: context)),
+        ])
     }
 
     private func openDownloads() {
@@ -321,18 +415,19 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
     }
 
     private func openPlaylists() {
-        push("Playlists", empty: "No playlists yet") { [weak self] in
-            guard let self else { return [] }
-            if self.app.library.playlists.isEmpty { await self.app.library.loadPlaylists() }
-            let items = self.app.library.playlists.map { playlist in
-                let item = self.row(playlist.name, Format.songs(playlist.songCount), opens: true) { [weak self] in
-                    self?.openPlaylist(playlist.id, title: playlist.name)
+        pushLive("Playlists") { controller, list in
+            list.emptyViewTitleVariants = [controller.app.library.hasLoadedOverview ? "No playlists yet" : "Loading"]
+            // Newest change first, as they come from the server.
+            let items = controller.app.library.playlists.map { playlist in
+                let item = controller.row(playlist.name, Format.songs(playlist.songCount), opens: true) {
+                    [weak controller] in controller?.openPlaylist(playlist.id, title: playlist.name)
                 }
-                self.setCover(item, playlist.artworkURL)
+                controller.setCover(item, playlist.artworkURL)
                 return item
             }
-            return [Block(items: items)]
+            controller.fill(list, [Block(items: items)])
         }
+        Task { await app.library.loadPlaylists() }
     }
 
     private func openPlaylist(_ id: String, title: String) {
@@ -349,14 +444,7 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
             let page = try await self.app.services.subsonic.fetchAlbums(
                 account: account, sort: .name, offset: 0, size: min(CPListTemplate.maximumItemCount, 500)
             )
-            let items = page.items.map { album in
-                let item = self.row(album.title, album.artist, opens: true) { [weak self] in
-                    self?.openAlbum(album.id, title: album.title)
-                }
-                self.setCover(item, album.artworkURL)
-                return item
-            }
-            return [Block(items: items)]
+            return [Block(items: page.items.map { self.albumRow($0) })]
         }
     }
 
@@ -376,7 +464,7 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
             )
             let items = page.items.map { artist in
                 let item = self.row(artist.name, nil, opens: true) { [weak self] in
-                    self?.openArtist(artist.id, name: artist.name)
+                    self?.openArtist(artist.name)
                 }
                 self.setCover(item, artist.artworkURL)
                 return item
@@ -385,12 +473,36 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
         }
     }
 
-    private func openArtist(_ id: String, name: String) {
-        push(name, empty: "No songs") { [weak self] in
-            guard let self, let account = self.app.services.account else { return [] }
-            let songs = try await self.app.services.subsonic.fetchArtistSongs(account: account, artistId: id).items
-            return self.songBlocks(songs, context: .tracks)
+    private func openArtist(_ name: String) {
+        app.artistSongs.load(name)
+        pushLive(name) { $0.drawArtist(name, $1) }
+    }
+
+    /// Every song of one artist, growing while the rest is read.
+    private func drawArtist(_ name: String, _ template: CPListTemplate) {
+        let listing = app.artistSongs.listings[name]
+        let songs = app.artistSongs.songs(name)
+        template.emptyViewTitleVariants = [emptyTitle(
+            isLoading: listing?.isLoading ?? false, problem: listing?.problem, none: "No songs"
+        )]
+        var top: [CPListItem] = []
+        if !songs.isEmpty {
+            top.append(actionRow("Play all", "play.fill", detail: Format.songs(songs.count)) { [weak self] in
+                self?.app.artistSongs.play(name, songs: songs)
+                self?.showNowPlaying()
+            })
+            top.append(actionRow("Shuffle", "shuffle") { [weak self] in
+                self?.app.artistSongs.play(name, songs: songs, shuffled: true)
+                self?.showNowPlaying()
+            })
         }
+        top.append(actionRow("Radio", "dot.radiowaves.left.and.right") { [weak self] in
+            self?.startRadio(artist: name)
+        })
+        let rows = songRows(songs) { [weak self] index in
+            self?.app.artistSongs.play(name, songs: songs, startAt: index)
+        }
+        fill(template, [Block(items: top), Block(header: "Songs", items: rows)])
     }
 
     private func openMix(_ id: String, title: String) {
@@ -412,14 +524,27 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
 
     private func startRadio(_ mood: String) {
         Task {
-            let started = await app.services.radio.startMoodRadio(mood, mode: app.radioMode, title: "\(mood) radio")
-            // The car may have been left while the radio was fetched.
-            guard isActive else { return }
-            if started {
-                showNowPlaying()
-            } else if let problem = app.services.radio.lastError {
-                alert(problem)
-            }
+            radioStarted(
+                await app.services.radio.startMoodRadio(mood, mode: app.radioMode, title: "\(mood) radio")
+            )
+        }
+    }
+
+    private func startRadio(artist: String) {
+        Task {
+            radioStarted(
+                await app.services.radio.startArtistRadio(artist, mode: app.radioMode, title: "\(artist) radio")
+            )
+        }
+    }
+
+    private func radioStarted(_ started: Bool) {
+        // The car may have been left while the radio was fetched.
+        guard isActive else { return }
+        if started {
+            showNowPlaying()
+        } else if let problem = app.services.radio.lastError {
+            alert(problem)
         }
     }
 
@@ -455,7 +580,7 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
 
     // MARK: - Now Playing
 
-    private func renderNowPlaying() {
+    private func drawNowPlaying() {
         let template = CPNowPlayingTemplate.shared
         let player = app.services.player
         let track = player.currentTrack.map { app.actions.current($0) }
@@ -506,11 +631,10 @@ final class CarPlayController: NSObject, @preconcurrency CPNowPlayingTemplateObs
     }
 
     func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
-        let list = CPListTemplate(title: "Up Next", sections: [])
-        list.emptyViewTitleVariants = ["Nothing is queued"]
-        upNextList = list
-        fill(list, upNextBlocks())
-        show(list)
+        pushLive("Up Next") { controller, list in
+            list.emptyViewTitleVariants = ["Nothing is queued"]
+            controller.fill(list, controller.upNextBlocks())
+        }
     }
 
     func nowPlayingTemplateAlbumArtistButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
