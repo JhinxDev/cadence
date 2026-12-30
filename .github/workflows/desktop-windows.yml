@@ -67,7 +67,8 @@ jobs:
           $setup = Get-Item "src-tauri/target/release/bundle/nsis/Cadence_${version}_x64-setup.exe"
           Copy-Item $setup.FullName dist-release/
           $hash = (Get-FileHash "dist-release/$($setup.Name)" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $($setup.Name)" | Out-File -Encoding ascii dist-release/SHA256SUMS.txt
+          # One plain newline, so that `sha256sum -c` can read it too
+          "$hash  $($setup.Name)`n" | Set-Content -Encoding ascii -NoNewline dist-release/SHA256SUMS.txt
           Get-ChildItem dist-release
 
       - name: Upload Windows installer artifact
