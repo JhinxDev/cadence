@@ -513,6 +513,7 @@ class FakeCatalogClient(ExternalCatalogClient):
         self.no_lyrics: set[str] = set()
         self.extra_releases: dict[str, list[ReleaseDTO]] = {}
         self.calls: list[tuple[str, str]] = []
+        self.titles_told: list[tuple[str, str, list[str]]] = []
         self._names: dict[str, str] = {}
         self._albums: dict[str, AlbumDetailResponse] = {}
         for name in (*LIBRARY_ARTISTS, *NEW_ARTISTS, UNWANTED):
@@ -599,14 +600,21 @@ class FakeCatalogClient(ExternalCatalogClient):
         ]
         return found[:limit]
 
-    async def find_artist(self, name: str) -> dict[str, Any] | None:
+    def _told(self, what: str, name: str, titles: Iterable[str]) -> None:
+        """The songs a caller named to say which artist of this name it means."""
+        self.titles_told.append((what, name, list(titles)))
+
+    async def find_artist(self, name: str, titles: Iterable[str] = ()) -> dict[str, Any] | None:
+        self._told("find", name, titles)
         found = self._resolve(name)
         if found is None:
             return None
         return {"id": number_of(found), "name": found, "nb_fan": 100 + number_of(found) % 90000}
 
-    async def find_exact_artist(self, name: str) -> dict[str, Any] | None:
-        return await self.find_artist(name)
+    async def find_exact_artist(
+        self, name: str, *, titles: Iterable[str] = ()
+    ) -> dict[str, Any] | None:
+        return await self.find_artist(name, titles)
 
     async def search_artists(self, query: str, limit: int = 4) -> list[ArtistCardDTO]:
         self.calls.append(("search_artists", query))
@@ -616,8 +624,11 @@ class FakeCatalogClient(ExternalCatalogClient):
         found = [n for n in self.known_names() if wanted and wanted in artist_key(n)]
         return [self._card(n, "Artist · Tap for radio", n) for n in found[:limit]]
 
-    async def get_related_artists(self, artist_name: str, limit: int = 8) -> list[ArtistCardDTO]:
+    async def get_related_artists(
+        self, artist_name: str, limit: int = 8, *, titles: Iterable[str] = ()
+    ) -> list[ArtistCardDTO]:
         self.calls.append(("related", artist_name))
+        self._told("related", artist_name, titles)
         name = self._resolve(artist_name)
         if name is None:
             return []
@@ -627,18 +638,30 @@ class FakeCatalogClient(ExternalCatalogClient):
         ]
 
     async def get_artist_top_tracks(
-        self, artist_id_or_name: str, limit: int = 10, reason: str | None = None
+        self,
+        artist_id_or_name: str,
+        limit: int = 10,
+        reason: str | None = None,
+        *,
+        titles: Iterable[str] = (),
     ) -> list[TrackDTO]:
         self.calls.append(("top", artist_id_or_name))
+        self._told("top", artist_id_or_name, titles)
         name = self._resolve(artist_id_or_name)
         if name is None:
             return []
         return [t.model_copy(update={"reason": reason}) for t in self.songs_of(name)[:limit]]
 
     async def get_artist_radio(
-        self, artist_name: str, limit: int = 25, reason: str | None = None
+        self,
+        artist_name: str,
+        limit: int = 25,
+        reason: str | None = None,
+        *,
+        titles: Iterable[str] = (),
     ) -> list[TrackDTO]:
         self.calls.append(("radio", artist_name))
+        self._told("radio", artist_name, titles)
         name = self._resolve(artist_name)
         if name is None:
             return []
@@ -653,8 +676,11 @@ class FakeCatalogClient(ExternalCatalogClient):
             return None
         return f"https://cdnt-preview.dzcdn.net/stream/{deezer_id}.mp3?fresh=1"
 
-    async def get_artist_releases(self, artist_name: str) -> list[ReleaseDTO]:
+    async def get_artist_releases(
+        self, artist_name: str, *, titles: Iterable[str] = ()
+    ) -> list[ReleaseDTO]:
         self.calls.append(("releases", artist_name))
+        self._told("releases", artist_name, titles)
         name = self._resolve(artist_name)
         if name is None:
             return []
@@ -712,7 +738,10 @@ class FakeCatalogClient(ExternalCatalogClient):
         self.calls.append(("release", release_id))
         return None if self.offline else self._albums.get(release_id)
 
-    async def get_artist_facts(self, artist_name: str) -> dict[str, Any] | None:
+    async def get_artist_facts(
+        self, artist_name: str, *, titles: Iterable[str] = ()
+    ) -> dict[str, Any] | None:
+        self._told("facts", artist_name, titles)
         self.calls.append(("facts", artist_name))
         name = self._resolve(artist_name)
         if name is None:

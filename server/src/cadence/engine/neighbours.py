@@ -372,9 +372,7 @@ async def widen(
     )
     for key, top in zip(picked, tops, strict=True):
         reason = f"Fans of {cards[key][1]} play this too"
-        songs += [
-            t.model_copy(update={"reason": reason}) for t in pick_songs(top, 3, profile, rng)
-        ]
+        songs += [t.model_copy(update={"reason": reason}) for t in pick_songs(top, 3, profile, rng)]
     return unique(songs)
 
 

@@ -268,9 +268,9 @@ async def test_home_does_not_wait_for_releases(service, catalog) -> None:
     gate = asyncio.Event()
     lookup = catalog.get_artist_releases
 
-    async def slow(name: str) -> Any:
+    async def slow(name: str, **kwargs: Any) -> Any:
         await gate.wait()
-        return await lookup(name)
+        return await lookup(name, **kwargs)
 
     catalog.get_artist_releases = slow
     home = await asyncio.wait_for(service.home(TESTER), 10)
@@ -315,10 +315,10 @@ async def test_songs_already_seen_do_not_come_back_the_next_day(service, catalog
     pool = service.engine._pool_for
     today = service.engine.listener_day(TESTER.username)
 
-    async def only_today(profile, mood, day):
+    async def only_today(profile, mood, day, **kwargs):
         if day > today:
             raise RuntimeError("The server was restarted")
-        return await pool(profile, mood, day)
+        return await pool(profile, mood, day, **kwargs)
 
     service.engine._pool_for = only_today
     await service.home(TESTER)

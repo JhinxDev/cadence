@@ -25,7 +25,7 @@ from conftest import (
 from cadence.clients.catalog import artist_key, lead_artist, normalize_key
 from cadence.engine.candidates import is_fresh
 from cadence.engine.library import build_snapshot
-from cadence.engine.mixes import favourites
+from cadence.engine.mixes import DISCOVERY_MIXES, favourites
 from cadence.engine.sequence import blend
 from cadence.engine.taste import build_taste_profile
 from cadence.models import ReleaseDTO
@@ -429,7 +429,8 @@ async def test_no_song_is_in_a_mix_twice(client, auth, service) -> None:
     home = await _home(client, auth, service)
     for card in home["made_for_you"]:
         tracks = (await _mix(client, auth, card["id"]))["tracks"]
-        assert len(_keys(tracks)) == len(tracks) == card["track_count"] <= 40, card["id"]
+        longest = 50 if card["id"] == "weekly-finds" else 40
+        assert len(_keys(tracks)) == len(tracks) == card["track_count"] <= longest, card["id"]
     assert len(_keys(home["quick_picks"])) == len(home["quick_picks"]) == 16
     assert len({t["id"] for t in home["speed_dial"]}) == len(home["speed_dial"]) == 18
 
@@ -441,9 +442,9 @@ async def test_the_new_release_card_waits_for_the_first_release_lookup(
     gate = asyncio.Event()
     look_up = service.engine.catalog.get_artist_releases
 
-    async def _slow(name: str):
+    async def _slow(name: str, **kwargs):
         await gate.wait()
-        return await look_up(name)
+        return await look_up(name, **kwargs)
 
     monkeypatch.setattr(service.engine.catalog, "get_artist_releases", _slow)
 
@@ -471,7 +472,7 @@ async def test_the_new_release_card_waits_for_the_first_release_lookup(
 
 @pytest.mark.parametrize(
     ("mode", "least", "most"),
-    [("familiar", 0.75, 0.85), ("balanced", 0.45, 0.55), ("discover", 0.0, 0.0)],
+    [("familiar", 0.75, 0.85), ("balanced", 0.35, 0.45), ("discover", 0.0, 0.0)],
 )
 async def test_the_mode_sets_how_much_of_a_mix_is_already_known(
     client, auth, service, mode, least, most
@@ -526,7 +527,10 @@ async def test_every_mix_home_lists_opens(client, auth, service) -> None:
     assert "new-releases" not in [card["id"] for card in first["made_for_you"]]
     home = await _home(client, auth, service)  # The release lookup is done now
     listed = [card["id"] for card in home["made_for_you"]]
-    assert listed[:6] == [
+    finds = [i for i in listed if i in DISCOVERY_MIXES]
+    assert listed[: len(finds)] == finds, "the playlists of new music come first"
+    assert {"weekly-finds", "around-0"} <= set(finds)
+    assert listed[len(finds) :][:6] == [
         "supermix",
         "discover-mix",
         "replay-mix",

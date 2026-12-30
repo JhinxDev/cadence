@@ -58,7 +58,7 @@ async def test_a_radio_starts_with_a_queue_for_each_mode(client, auth, service) 
         for mode, tracks in radio["mode_tracks"].items()
     }
     assert owned["discover"] == 0
-    assert 0.4 <= owned["balanced"] <= 0.6
+    assert 0.35 <= owned["balanced"] <= 0.45
     assert owned["familiar"] >= 0.7
 
 

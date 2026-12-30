@@ -177,9 +177,7 @@ class TasteProfile:
         return {row.name: row.score for row in liked.values()}
 
 
-def _titles_by_artist(
-    library: LibrarySnapshot, analytics: UserAnalytics
-) -> dict[str, list[str]]:
+def _titles_by_artist(library: LibrarySnapshot, analytics: UserAnalytics) -> dict[str, list[str]]:
     """Owned songs first, then catalog songs they liked or played. Skipped ones prove nothing:
     they may be what a mix-up of two artists put in front of them."""
     owned = sorted(library.songs, key=lambda t: t.play_count or 0, reverse=True)
