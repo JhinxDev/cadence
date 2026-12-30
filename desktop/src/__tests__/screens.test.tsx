@@ -2,7 +2,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
-import { DEMO_DISCOVERY_TRACKS } from "../api/demoCatalog";
+import {
+  demoArtistSongs,
+  DEMO_DISCOVERY_TRACKS,
+  DEMO_LIKED_ALBUMS,
+  DEMO_LIKED_TRACKS,
+} from "../api/demoCatalog";
 import type { CrossfadeAudioEngine } from "../audio/crossfadeEngine";
 import { STORAGE_KEYS } from "../lib/storage";
 import { createCadenceApp, type CadenceApp } from "../state/app";
@@ -355,19 +360,25 @@ describe("album and artist pages", () => {
     expect(rowsOf("Night Kitchen").every((row) => !row.style.left && !row.style.right)).toBe(true);
   });
 
-  it("shows albums under an artist's songs and does not repeat the top songs", async () => {
+  it("lists every song by an artist in one section, ten first, with Play, Shuffle and Radio", async () => {
     const app = demo();
     go(app, { view: "artist", name: "Marlowe Vale" });
-    await screen.findByRole("grid", { name: "Top songs" });
-    const top = rowsOf("Top songs").map(titleOf);
-    const mine = () => rowsOf("In your library").map(titleOf);
-    expect(mine()).toHaveLength(5);
-    expect(mine().filter((title) => top.includes(title))).toEqual([]);
-    expect(subLines("In your library")).not.toContain("Marlowe Vale");
+    await screen.findByRole("grid", { name: "Songs" });
+    const all = demoArtistSongs("Marlowe Vale").songs;
+    expect(all.length).toBeGreaterThan(10);
+    expect(rowsOf("Songs")).toHaveLength(10);
+    expect(subLines("Songs")).not.toContain("Marlowe Vale");
     expect(screen.queryByRole("button", { name: "Album" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /^Show all/ }));
-    expect(mine()).toEqual(expect.arrayContaining(top));
+    fireEvent.click(screen.getByRole("button", { name: `See all ${all.length}` }));
+    const grid = screen.getByRole("grid", { name: "Songs" });
+    expect(grid.getAttribute("aria-rowcount")).toBe(String(all.length + 1));
+
+    const header = within(document.querySelector<HTMLElement>(".collection-actions")!);
+    for (const name of ["Play", "Shuffle", "Radio"]) expect(header.getByRole("button", { name })).toBeTruthy();
+    fireEvent.click(header.getByRole("button", { name: "Play" }));
+    await waitFor(() => expect(current(app)?.id).toBe(all[0].id));
+    expect(app.playback.state.get().queue.tracks.map((t) => t.id)).toEqual(all.map((t) => t.id));
   });
 });
 
@@ -403,5 +414,69 @@ describe("a like saves nothing on its own", () => {
     expect(app.actions.isInLibrary(song)).toBe(false);
     await act(() => app.actions.toggleStar(song));
     expect(listed()).toEqual(before);
+  });
+});
+
+describe("new music on Home", () => {
+  const shelves = () => screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
+
+  it("has its own shelf before everything else, apart from the mixes", () => {
+    demo();
+    expect(shelves().indexOf("New music for you")).toBeLessThan(shelves().indexOf("Shortcuts"));
+    const shelf = screen.getByRole("region", { name: "New music for you" });
+    expect(within(shelf).getByText("Weekly finds")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Made for you" })).queryByText("Weekly finds")).toBeNull();
+  });
+
+  it("has no shelf without such playlists", () => {
+    const app = demo();
+    act(() =>
+      app.home.store.set((s) => ({
+        homeFeed: { ...s.homeFeed!, made_for_you: s.homeFeed!.made_for_you.filter((m) => m.kind !== "discovery") },
+      }))
+    );
+    expect(shelves()).not.toContain("New music for you");
+    expect(shelves()).toContain("Made for you");
+  });
+});
+
+describe("Liked", () => {
+  const openLiked = (app: CadenceApp) => go(app, { view: "library" }, { state: { tab: "songs", set: "liked" } });
+  const covers = () => [...document.querySelectorAll(".card-title")].map((node) => node.textContent);
+
+  it("shows liked albums above the songs, the latest like first", () => {
+    const app = demo();
+    openLiked(app);
+    const shelves = screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
+    expect(shelves).toEqual(["Albums", "Songs"]);
+    expect(covers()).toEqual(DEMO_LIKED_ALBUMS.slice(0, covers().length).map((a) => a.title));
+    expect(covers().length).toBeGreaterThan(0);
+    expect((screen.getByLabelText("Sort by") as HTMLSelectElement).value).toBe("recent");
+    const titles = rowsOf("Liked songs").map(titleOf);
+    expect(titles).toEqual(DEMO_LIKED_TRACKS.slice(0, titles.length).map((t) => t.title));
+
+    fireEvent.change(screen.getByLabelText("Sort by"), { target: { value: "title" } });
+    const sorted = rowsOf("Liked songs").map(titleOf);
+    expect(sorted).toEqual([...sorted].sort((a, b) => a!.localeCompare(b!)));
+  });
+
+  it("fills the heart of a liked album, and taking it back removes it from the list at once", async () => {
+    const app = demo();
+    const album = DEMO_LIKED_ALBUMS[0];
+    go(app, { view: "album", album });
+    const heart = await screen.findByRole("button", { name: "Unlike this album" });
+    expect(heart.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(heart);
+    expect(screen.getByRole("button", { name: "Like this album" }).getAttribute("aria-pressed")).toBe("false");
+
+    openLiked(app);
+    expect(covers()).not.toContain(album.title);
+  });
+
+  it("offers the like in an album's menu", () => {
+    const app = demo();
+    openLiked(app);
+    fireEvent.contextMenu(screen.getByRole("button", { name: `Play ${DEMO_LIKED_ALBUMS[0].title}` }));
+    expect(screen.getByRole("menuitem", { name: "Unlike" })).toBeTruthy();
   });
 });
