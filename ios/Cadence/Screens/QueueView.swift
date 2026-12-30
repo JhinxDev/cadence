@@ -75,6 +75,7 @@ struct QueueView: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button("Clear") {
+                        app.artistSongs.stopFollowing()
                         player.clearUpcoming()
                         app.messages.show("Queue cleared") { app.actions.undoQueueChange() }
                     }
