@@ -167,6 +167,37 @@ extension PlayButtons where Extra == EmptyView {
     }
 }
 
+/// The heart of an album, next to Play and Shuffle.
+struct AlbumLikeButton: View {
+    let album: AlbumDetail
+    @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let liked = app.actions.isLiked(album: album)
+        Button {
+            Task { await app.actions.setLiked(!liked, album: card) }
+        } label: {
+            Image(systemName: liked ? "heart.fill" : "heart")
+                .font(.title3)
+                .foregroundStyle(liked ? Theme.accentInk : Theme.ink)
+                .frame(minWidth: 44, maxWidth: typeSize.isAccessibilitySize ? .infinity : 44, minHeight: 44)
+                .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: Theme.Radius.card))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel(liked ? "Remove like" : "Like album")
+        .accessibilityIdentifier("album.like")
+    }
+
+    private var card: AlbumCard {
+        AlbumCard(
+            id: album.id, title: album.title, artist: album.artist, year: album.year,
+            songCount: album.tracks.count, artworkURL: album.artworkURL, inLibrary: album.inLibrary
+        )
+    }
+}
+
 /// Download state of a whole album, playlist or mix, as an icon next to Play and Shuffle.
 struct DownloadButton: View {
     let tracks: [Track]
@@ -288,12 +319,26 @@ struct AlbumTile: View {
             )
         }
         .buttonStyle(.pressable)
-        .contextMenu {
-            Button("Go to artist", systemImage: "music.mic") {
-                app.router.open(.artist(name: album.artist, id: nil))
+        .contextMenu { AlbumMenuContent(app: app, album: album) }
+        .accessibilityIdentifier("album.tile.\(album.id)")
+    }
+}
+
+/// The long-press menu of an album, worked out when it opens.
+private struct AlbumMenuContent: View {
+    let app: AppModel
+    let album: AlbumCard
+
+    var body: some View {
+        if app.actions.canLike(albumId: album.id) {
+            let liked = app.actions.isLiked(album: album)
+            Button(liked ? "Remove like" : "Like album", systemImage: liked ? "heart.slash" : "heart") {
+                Task { await app.actions.toggleLike(album: album) }
             }
         }
-        .accessibilityIdentifier("album.tile.\(album.id)")
+        Button("Go to artist", systemImage: "music.mic") {
+            app.router.open(.artist(name: album.artist, id: nil))
+        }
     }
 }
 

@@ -300,6 +300,8 @@ struct SongRows: View {
     /// A one-tap Save button on every row.
     var offersSave = false
     var onShow: (@MainActor (Track) async -> Void)?
+    /// Replaces what a tap does. It gets the place of the song among the shown ones.
+    var onPlay: (@MainActor (Int) -> Void)?
     @Environment(AppModel.self) private var app
 
     var body: some View {
@@ -313,7 +315,11 @@ struct SongRows: View {
                 detail: isAlbumArtist ? "" : nil,
                 offersSave: offersSave
             ) {
-                app.actions.play(shown, startAt: item.index, context: context)
+                if let onPlay {
+                    onPlay(item.index)
+                } else {
+                    app.actions.play(shown, startAt: item.index, context: context)
+                }
             }
             .task { await onShow?(track) }
             .plainRow(trailing: Theme.Space.s)

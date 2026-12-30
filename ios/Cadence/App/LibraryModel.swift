@@ -155,7 +155,10 @@ final class LibraryModel {
     }
 
     private(set) var playlists: [PlaylistSummary] = []
+    /// Liked songs and albums, the latest like first.
     private(set) var liked: [Track] = []
+    private(set) var likedAlbums: [AlbumCard] = []
+    private(set) var hasLoadedLikes = false
     private(set) var hasLoadedOverview = false
     private(set) var problem: String?
 
@@ -164,6 +167,8 @@ final class LibraryModel {
     let songs = Pager<Track>()
 
     @ObservationIgnored var onLoad: (@MainActor () -> Void)?
+    /// Counts the likes changed here, so that an answer asked for before one doesn't undo it.
+    @ObservationIgnored private var likeChanges = 0
     @ObservationIgnored private let services: CadenceServices
 
     init(services: CadenceServices) {
@@ -198,6 +203,7 @@ final class LibraryModel {
     func seed(_ cache: ContentCacheSnapshot) {
         playlists = cache.playlists
         liked = cache.starredTracks
+        likedAlbums = cache.likedAlbums
         albums.seed(cache.albums)
         artists.seed(cache.artists)
     }
@@ -206,6 +212,8 @@ final class LibraryModel {
         section = .playlists
         playlists = []
         liked = []
+        likedAlbums = []
+        hasLoadedLikes = false
         hasLoadedOverview = false
         problem = nil
         albums.reset()
@@ -213,7 +221,7 @@ final class LibraryModel {
         songs.reset()
     }
 
-    /// Playlists and liked songs, shown first and on CarPlay.
+    /// Playlists and likes, shown first and on CarPlay.
     func loadOverview() async {
         await loadPlaylists()
         await loadLiked()
@@ -234,19 +242,51 @@ final class LibraryModel {
     }
 
     func loadLiked() async {
-        guard let account = services.account else { return }
+        guard let account = services.account, let music = services.musicService else { return }
+        let before = likeChanges
         do {
-            let fresh = try await services.subsonic.fetchStarredTracks(account: account)
+            let fresh = try await music.likes()
             guard account.accountKey == services.account?.accountKey else { return }
-            liked = fresh
+            guard before == likeChanges else { return await loadLiked() }
+            liked = fresh.songs
+            likedAlbums = fresh.albums
+            hasLoadedLikes = true
+            problem = nil
         } catch {
             if !(error is CancellationError) { problem = error.readableMessage }
         }
     }
 
+    /// The liked song as the list has it, to put back when a change doesn't reach the server.
+    func likedEntry(of track: Track) -> Track? {
+        liked.first { $0.id == track.id || $0.id == track.navidromeId }
+    }
+
+    /// Shows a like at once. A new one goes first; one that is put back returns to its place.
     func likeChanged(_ track: Track, liked isLiked: Bool) {
+        likeChanges += 1
         liked.removeAll { $0.id == track.id || $0.id == track.navidromeId }
-        if isLiked { liked.insert(track, at: 0) }
+        if isLiked {
+            var track = track
+            track.isStarred = true
+            let likedAt = track.likedAt ?? Int(Date().timeIntervalSince1970)
+            track.likedAt = likedAt
+            liked.insert(track, at: liked.firstIndex { ($0.likedAt ?? 0) <= likedAt } ?? liked.endIndex)
+        }
+        onLoad?()
+    }
+
+    func likeChanged(album: AlbumCard, liked isLiked: Bool) {
+        likeChanges += 1
+        likedAlbums.removeAll { $0.id == album.id }
+        if isLiked {
+            var album = album
+            album.isLiked = true
+            let likedAt = album.likedAt ?? Int(Date().timeIntervalSince1970)
+            album.likedAt = likedAt
+            let place = likedAlbums.firstIndex { ($0.likedAt ?? 0) <= likedAt } ?? likedAlbums.endIndex
+            likedAlbums.insert(album, at: place)
+        }
         onLoad?()
     }
 

@@ -2,11 +2,11 @@ import CadenceCore
 import SwiftUI
 
 private enum PlaylistOrder: String, CaseIterable {
-    case server, name, songs
+    case recent, name, songs
 
     var title: String {
         switch self {
-        case .server: "Server order"
+        case .recent: "Recently changed"
         case .name: "A to Z"
         case .songs: "Most songs"
         }
@@ -16,7 +16,7 @@ private enum PlaylistOrder: String, CaseIterable {
 struct LibraryView: View {
     @Environment(AppModel.self) private var app
     @State private var filter = ""
-    @State private var playlistOrder = PlaylistOrder.server
+    @State private var playlistOrder = PlaylistOrder.recent
     @State private var downloadOrder = DownloadOrder.recent
     @State private var isNaming = false
     @State private var newName = ""
@@ -153,21 +153,27 @@ private struct PlaylistList: View {
             all = all.filter { $0.name.localizedCaseInsensitiveContains(filter) }
         }
         switch order {
-        case .server: return all
+        case .recent: return all
         case .name: return all.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         case .songs: return all.sorted { $0.songCount > $1.songCount }
         }
     }
 
+    /// "12 songs, 2 albums", without what there is none of.
+    private var likedSummary: String {
+        let songs = app.library.liked.count
+        let albums = app.library.likedAlbums.count
+        return [
+            songs > 0 ? Format.songs(songs) : nil,
+            albums > 0 ? "\(albums) \(albums == 1 ? "album" : "albums")" : nil,
+        ].compactMap { $0 }.joined(separator: ", ")
+    }
+
     var body: some View {
         List {
             if filter.isEmpty {
-                NavigationLink(value: Route.likedSongs) {
-                    LinkRow(
-                        title: "Liked songs",
-                        subtitle: app.library.liked.isEmpty ? "" : Format.songs(app.library.liked.count),
-                        url: nil, symbol: "heart.fill"
-                    )
+                NavigationLink(value: Route.liked) {
+                    LinkRow(title: "Liked", subtitle: likedSummary, url: nil, symbol: "heart.fill")
                 }
                 .plainRow()
                 .accessibilityIdentifier("library.liked")

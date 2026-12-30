@@ -18,37 +18,89 @@ struct SongListView: View {
     }
 }
 
-struct LikedSongsView: View {
+/// Liked albums as a shelf, then the liked songs, both with the latest like first.
+struct LikedView: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        let tracks = app.library.liked
+        let library = app.library
+        let albums = library.likedAlbums
+        let songs = library.liked
         List {
-            if tracks.isEmpty {
+            if !library.hasLoadedLikes && albums.isEmpty && songs.isEmpty {
                 LoadState(
-                    isLoading: !app.library.hasLoadedOverview, problem: app.library.problem,
-                    emptyTitle: "No liked songs yet", emptyText: "Songs you like with the heart appear here.",
+                    isLoading: library.problem == nil, problem: library.problem,
+                    emptyTitle: "Nothing liked yet", emptyText: "Songs and albums you like appear here.",
                     symbol: "heart"
-                ) { await app.library.loadLiked() }
+                ) { await library.loadLiked() }
                 .plainRow()
             } else {
-                Text(Format.summary(tracks))
-                    .font(.subheadline)
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.inkSecondary)
-                    .plainRow()
-                PlayButtons(tracks: tracks, context: .playlist("Liked songs", id: "liked")) {
-                    DownloadButton(tracks: tracks, groupId: "liked", title: "Liked songs", kind: .playlist)
+                header("Albums", more: albums.count > 2 ? .likedAlbums : nil)
+                if albums.isEmpty {
+                    note("No liked albums yet. Tap the heart on an album.")
+                } else {
+                    Shelf(items: albums) { AlbumTile(album: $0, width: 140) }
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                 }
-                .plainRow()
-                SongRows(tracks: tracks, context: .playlist("Liked songs", id: "liked"))
+                header("Songs", note: songs.isEmpty ? nil : Format.summary(songs))
+                if songs.isEmpty {
+                    note("No liked songs yet. Songs you like with the heart appear here.")
+                } else {
+                    PlayButtons(tracks: songs, context: Self.context) {
+                        DownloadButton(tracks: songs, groupId: "liked", title: "Liked songs", kind: .playlist)
+                    }
+                    .plainRow()
+                    SongRows(tracks: songs, context: Self.context)
+                }
             }
         }
         .buttonStyle(.borderless)
         .pageList()
-        .navigationTitle("Liked songs")
+        .navigationTitle("Liked")
         .refreshable { await app.library.loadLiked() }
         .task { await app.library.loadLiked() }
+    }
+
+    static let context = PlaybackContext.playlist("Liked songs", id: "liked")
+
+    private func header(_ title: String, note: String? = nil, more: Route? = nil) -> some View {
+        SectionTitle(title: title, note: note, more: more)
+            .padding(.top, Theme.Space.s)
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.subheadline)
+            .foregroundStyle(Theme.inkSecondary)
+            .plainRow()
+    }
+}
+
+struct LikedAlbumsView: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let albums = app.library.likedAlbums
+        ScrollView {
+            if albums.isEmpty {
+                ContentUnavailableView(
+                    "No liked albums yet", systemImage: "heart",
+                    description: Text("Tap the heart on an album.")
+                )
+            }
+            LazyVGrid(columns: tileColumns, spacing: Theme.Space.l) {
+                ForEach(albums) { AlbumTile(album: $0) }
+            }
+            .padding(Theme.Space.l)
+        }
+        .pageBackground()
+        .navigationTitle("Liked albums")
+        .refreshable { await app.library.loadLiked() }
     }
 }
 

@@ -18,6 +18,7 @@ final class AppModel {
     let library: LibraryModel
     let search: SearchModel
     let actions: LibraryActions
+    let artistSongs: ArtistSongsModel
 
     private(set) var isOnline = true
     /// The song that is playing. Rows and bars follow this, so that a change to the rest of the
@@ -43,6 +44,7 @@ final class AppModel {
         library = LibraryModel(services: services)
         search = SearchModel(services: services)
         actions = LibraryActions(services: services, messages: messages, router: router, library: library)
+        artistSongs = ArtistSongsModel(services: services, actions: actions)
         let defaults = UserDefaults.standard
         if let old = defaults.string(forKey: Self.oldRadioModeKey) {
             if defaults.string(forKey: Self.radioModeKey) == nil { defaults.set(old, forKey: Self.radioModeKey) }
@@ -127,7 +129,8 @@ final class AppModel {
             playlists: library.playlists,
             albums: Array(library.albums.items.prefix(120)),
             artists: library.artists.items,
-            starredTracks: library.liked
+            starredTracks: library.liked,
+            likedAlbums: library.likedAlbums
         ))
     }
 
@@ -150,6 +153,7 @@ final class AppModel {
         library.reset()
         search.reset()
         actions.reset()
+        artistSongs.reset()
         router.reset()
         messages.dismiss()
         artwork.clear()
