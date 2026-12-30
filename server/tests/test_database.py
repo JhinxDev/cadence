@@ -275,6 +275,89 @@ async def test_upgrading_from_0_6_adds_liked_albums(
         await db.close()
 
 
+def _every_row(path: Path) -> dict[str, list[dict]]:
+    with sqlite3.connect(path) as raw:
+        raw.row_factory = sqlite3.Row
+        tables = raw.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        return {
+            name: sorted((dict(r) for r in raw.execute(f"SELECT * FROM {name}")), key=repr)
+            for (name,) in tables
+        }
+
+
+async def test_artists_are_looked_up_again_without_losing_what_the_listener_did(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "seven.db"
+    stale = ["pool:All:2030-01-01", "mix:supermix:All:balanced:natural:", "shelves:All:morning"]
+    kept = ["releases", "subjects", "radio-library", "finds-shown", "poolside"]
+    with monkeypatch.context() as older:
+        older.setattr("cadence.db.MIGRATIONS", MIGRATIONS[:2])
+        db = Database(path)
+        await db.connect()
+        for key in (*stale, *kept):
+            await db.set_mix_snapshot("tester", key, "2030-01-01", [key])
+        await db.store_artist_fact(
+            "somebody",
+            name="Somebody",
+            deezer_id="7",
+            picture_url=None,
+            genres=["Pop"],
+            fans=900,
+        )
+        for kind, item in (("artist", "somebody"), ("track", "somebody::old find")):
+            await db.set_feedback("tester", kind=kind, item_key=item, label="Somebody")
+        await db.like_album(
+            "tester",
+            "ext:deezer-album:1",
+            title="Record",
+            artist="Somebody",
+            year=2020,
+            song_count=8,
+            artwork_url=None,
+        )
+        for number, kind in enumerate(("play_start", "play_complete", "star", "save")):
+            await db.record_listening_event(
+                username="tester",
+                track_id="ext:deezer:1",
+                navidrome_id=None,
+                title="Old Find",
+                artist="Somebody",
+                album="",
+                genre=None,
+                artwork_url=None,
+                source="discovery",
+                event_type=kind,
+                listened_sec=200,
+                duration_sec=201,
+                hour_of_day=8,
+                mood=None,
+                event_uid=f"play-{number}",
+                device="Phone",
+            )
+        await db.record_search_history("tester", "Somebody")
+        await db.record_impressions("tester", ["somebody::old find"])
+        await db.save_radio_session("r1", "tester", {"seed_artist": "Somebody"}, "balanced", [])
+        await db.set_playback_state("tester", "d", "Phone", {"queue": []}, 10)
+        await db.close()
+    before = _every_row(path)
+
+    db = Database(path)
+    await db.connect()
+    try:
+        assert sorted(await db.get_mix_snapshot_keys("tester")) == sorted(kept)
+    finally:
+        await db.close()
+    after = _every_row(path)
+
+    untouched = set(before) - {"mix_snapshots", "artist_facts"}
+    assert {"feedback", "liked_albums", "listening_events", "search_history"} <= untouched
+    assert all(before[table] for table in ("feedback", "liked_albums", "listening_events"))
+    assert {t: after[t] for t in untouched} == {t: before[t] for t in untouched}
+    [old], [new] = before["artist_facts"], after["artist_facts"]
+    assert new == {**old, "fetched_at": 0}
+
+
 async def test_liking_an_album_again_keeps_its_day(db: Database, clock: Clock) -> None:
     async def _like(title: str) -> None:
         await db.like_album(
