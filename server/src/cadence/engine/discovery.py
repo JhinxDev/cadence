@@ -5,6 +5,7 @@ import logging
 import random
 import secrets
 import time
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
@@ -147,9 +148,9 @@ class DiscoveryEngine:
         self._prepared: set[tuple[str, date]] = set()
         self._release_paces: dict[str, Pace] = {}
         self._paces: dict[Any, Pace | None] = {}  # Of the shared work that is running
-        self._finds_lock = asyncio.Lock()
+        self._finds_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._shown_lock = asyncio.Lock()
-        self._subjects_lock = asyncio.Lock()
+        self._subjects_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._radio = RadioBuilder(
             catalog,
             navidrome,
@@ -435,6 +436,7 @@ class DiscoveryEngine:
         self._prepared = {p for p in self._prepared if p[1] >= day - timedelta(days=1)}
         self._prepared.add((profile.username, day))
         self._in_background("tomorrow's songs", self._prepare(profile, day))
+        self._in_background("old data", self.db.prune_expired())
 
     async def _prepare(self, profile: TasteProfile, day: date) -> None:
         """Look up tomorrow's songs today, so the first visit doesn't have to wait for them."""
@@ -628,7 +630,7 @@ class DiscoveryEngine:
             songs = await neighbours.playable(self.similar, unique([*songs, *others]))
             self._learn_in_background(profile, [lead_artist(t.artist) for t in songs])
             named = profile.playable(unique(neighbours.interleave([s.owned for s in strands])))
-            return [*songs, *named], all(s.answered for s in strands), late
+            return [*songs, *named], neighbours.well_answered(strands, late), late
 
         return await self._daily_songs(
             profile.username, f"artist-songs:{artist_key(artist)}", day, _find
@@ -671,7 +673,7 @@ class DiscoveryEngine:
             ]
             found = await neighbours.playable(self.similar, neighbours.capped(fitting, limit=60))
             self._learn_in_background(profile, [lead_artist(t.artist) for t in found])
-            return found, all(s.answered for s in strands), late
+            return found, neighbours.well_answered(strands, late), late
 
         return await self._daily_songs(profile.username, f"genre:{genre}", day, _find)
 
@@ -709,10 +711,31 @@ class DiscoveryEngine:
             found[mixes.WEEKLY_FINDS] = weekly
         return found
 
-    async def first_new_songs(self, username: str) -> list[TrackDTO]:
+    async def _todays_finds(self, username: str, day: date) -> dict[str, Any]:
+        """The stored playlists, with those prepared while the listener stayed away as today's."""
+        stored = await self._stored_finds(username, day)
+        if not any(mix_id != mixes.WEEKLY_FINDS for mix_id in stored):
+            unseen = await self._unseen(username, "finds:", day)
+            if unseen is not None:
+                key = f"finds:{day.isoformat()}"
+                await self.db.set_mix_snapshot(username, key, day.isoformat(), unseen)
+                stored |= unseen
+        return stored
+
+    @staticmethod
+    def _usable(profile: TasteProfile, entry: dict[str, Any]) -> list[TrackDTO]:
+        """A stored playlist without what was hidden, saved or found unplayable since."""
+        return [
+            profile.present(t)
+            for t in profile.playable(_load(entry.get("tracks", [])))
+            if normalize_key(t.artist, t.title) not in profile.library.by_key
+        ]
+
+    async def first_new_songs(self, username: str, password: str) -> list[TrackDTO]:
         """What each of today's playlists of new music starts with, as far as they are made."""
+        profile = await self.profile(username, password)
         stored = await self._stored_finds(username, self.listener_day(username))
-        return [t for entry in stored.values() for t in _load(entry["tracks"][:1])]
+        return [t for entry in stored.values() for t in self._usable(profile, entry)[:1]]
 
     async def _last_finds(self, username: str, day: date) -> dict[str, Any]:
         keys = await self.db.get_mix_snapshot_keys(username)
@@ -727,12 +750,7 @@ class DiscoveryEngine:
     async def _build_finds(self, profile: TasteProfile, day: date) -> dict[str, Any]:
         username = profile.username
         key = f"finds:{day.isoformat()}"
-        stored = await self._stored_finds(username, day)
-        if not any(mix_id != mixes.WEEKLY_FINDS for mix_id in stored):
-            unseen = await self._unseen(username, "finds:", day)
-            if unseen is not None:
-                await self.db.set_mix_snapshot(username, key, day.isoformat(), unseen)
-                stored |= unseen
+        stored = await self._todays_finds(username, day)
         has_weekly = mixes.WEEKLY_FINDS in stored
         has_daily = any(mix_id != mixes.WEEKLY_FINDS for mix_id in stored)
         if has_weekly and has_daily:
@@ -770,7 +788,7 @@ class DiscoveryEngine:
     ) -> tuple[dict[str, Any], bool, list[asyncio.Task]]:
         """Fill in whatever of the week's and the day's playlists isn't there yet.
 
-        With the lists come whether the program answered for every song, and what it is still
+        With the lists come whether the program answered for enough songs, and what it is still
         working on.
         """
         username = profile.username
@@ -778,7 +796,7 @@ class DiscoveryEngine:
             profile, "All", neighbours.DAY_SEEDS, self._seed_rng(username, day, "All")
         )
         strands, late = await neighbours.asked_strands(self.similar, profile, seeds)
-        answered = all(s.answered for s in strands)
+        answered = neighbours.well_answered(strands, late)
         await neighbours.catalog_strands(self.catalog, profile, strands)
         pool = await self._pool_for(profile, "All", day)
         corners = neighbours.interleave([s.songs for s in strands])
@@ -985,23 +1003,16 @@ class DiscoveryEngine:
         if made is None:
             made = await self._last_finds(username, day)
 
-        def _usable(entry: dict[str, Any]) -> list[TrackDTO]:
-            return [
-                profile.present(t)
-                for t in profile.playable(_load(entry.get("tracks", [])))
-                if normalize_key(t.artist, t.title) not in profile.library.by_key
-            ]
-
-        async with self._finds_lock:
+        async with self._finds_locks[username]:
             lists = made | await self._stored_finds(username, day)
             entry = lists.get(mix_id)
             if mix_id == mixes.SMALL_ARTISTS and (
-                entry is None or len(_usable(entry)) < neighbours.MIN_FINDS
+                entry is None or len(self._usable(profile, entry)) < neighbours.MIN_FINDS
             ):
                 entry = await self._small_artists(profile, day, lists) or entry
             if entry is not None and (refresh or seed is not None):
                 entry = await self._redraw(profile, day, mix_id, lists | {mix_id: entry}, seed)
-        tracks = _usable(entry or {})
+        tracks = self._usable(profile, entry or {})
         if seed is None:
             await self._note_shown(username, day, tracks)
         artists = (entry or {}).get("artists", [])
@@ -1028,7 +1039,7 @@ class DiscoveryEngine:
 
         Returns the ids of the mixes that now have another artist.
         """
-        async with self._subjects_lock:
+        async with self._subjects_locks[profile.username]:
             subjects = await self._subjects(profile)
             dropped = {*subjects.get("thin", []), *thin}
             spare = [
@@ -1063,6 +1074,9 @@ class DiscoveryEngine:
                 for name in stored["artists"]
                 if spare or not profile.blocks_artist(name)
             ]
+        else:
+            # This notes the visit, after which nothing counts as unseen any more
+            await self._todays_finds(profile.username, self.listener_day(profile.username))
         await self.db.set_mix_snapshot(profile.username, "subjects", day, subjects)
         return subjects
 

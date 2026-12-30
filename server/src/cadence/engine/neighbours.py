@@ -226,6 +226,15 @@ async def asked_strands(
     return strands, late
 
 
+def well_answered(strands: Sequence[Strand], late: Sequence[asyncio.Task]) -> bool:
+    """Whether the program told enough to settle a day's choice.
+
+    A song it fails on every time must not keep the whole list from being settled.
+    """
+    missing = sum(not s.answered for s in strands)
+    return missing == 0 or (not late and missing * 5 <= len(strands))
+
+
 async def catalog_strands(
     catalog: ExternalCatalogClient, profile: TasteProfile, strands: Sequence[Strand]
 ) -> None:
@@ -332,12 +341,12 @@ async def song_neighbours(
 ) -> tuple[list[TrackDTO], list[asyncio.Task], bool]:
     """New songs that go with the seeds, at most two by one artist, best first.
 
-    Also the questions still running, and whether every seed was answered.
+    Also the questions still running, and whether enough seeds were answered.
     """
     strands, late = await asked_strands(similar, profile, seeds)
     tracks = await playable(similar, capped(tally(profile, strands), limit=limit))
     fresh = [t for t in tracks if is_fresh(t, profile)]
-    return fresh, late, all(s.answered for s in strands)
+    return fresh, late, well_answered(strands, late)
 
 
 def _overlap(a: set[str], b: set[str]) -> float:

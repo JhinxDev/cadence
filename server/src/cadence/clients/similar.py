@@ -156,7 +156,9 @@ class SimilarSongs:
         """
         known = list(titles)[:5]
         question = {"action": "artist_songs", "artist": artist, "titles": known, "limit": limit}
-        key = f"artist_songs:{normalize_key(artist, '')}:{limit}"
+        # Listeners may mean different artists by one name, and the titles say which
+        whose = hashlib.sha256("\n".join(sorted(known)).encode()).hexdigest()[:12] if known else ""
+        key = f"artist_songs:{normalize_key(artist, '')}:{whose}:{limit}"
         return await self._ask(key, question, _SONGS_TTL_SEC)
 
     async def to_tracks(self, songs: Iterable[SimilarSong], limit: int = 60) -> list[TrackDTO]:

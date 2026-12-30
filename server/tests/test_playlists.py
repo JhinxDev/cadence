@@ -18,6 +18,7 @@ from conftest import (
 
 from cadence.clients.catalog import artist_key, lead_artist, normalize_key
 from cadence.engine import neighbours
+from cadence.models import FeedbackRequest
 from cadence.services import CadenceService
 
 _AVOIDED = ("vibe", "flow", "blend", "tune", "dial", "pulse")
@@ -285,3 +286,96 @@ async def test_home_gets_the_first_song_of_the_new_playlists_ready(
     await service.home(TESTER)
 
     assert {mix.tracks[0].id for mix in lists.values()} <= set(asked)
+
+
+async def test_home_gets_ready_only_what_can_be_played(
+    service: CadenceService, program: FakeSongProgram, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await history(service)
+    lists = await _finds(service)
+    broken, hidden = (mix.tracks[0] for mix in list(lists.values())[:2])
+    await service.db.mark_unplayable(broken.id)
+    await service.block(TESTER, FeedbackRequest(kind="track", track=hidden))
+    asked: list[str] = []
+    monkeypatch.setattr(
+        service, "prepare", lambda tracks, limit=3: asked.extend(t.id for t in tracks)
+    )
+
+    await service.home(TESTER)
+    ready = set(asked)  # Opening a playlist gets songs ready too
+
+    assert not {broken.id, hidden.id} & ready
+    for mix_id in lists:
+        assert (await _open(service, mix_id)).tracks[0].id in ready, mix_id
+
+
+async def test_a_song_the_program_always_fails_on_does_not_unsettle_the_day(
+    service: CadenceService, program: FakeSongProgram, clock: Clock
+) -> None:
+    await history(service)
+    await _finds(service)
+    broken = program.seeds()[0]
+    clock.advance(days=3)  # Nothing is prepared for this day
+    await service.db.conn.execute("DELETE FROM mix_snapshots")
+    await service.db.conn.execute("DELETE FROM external_cache")
+    await service.db.conn.commit()
+    answer = program._run
+
+    async def _run(question: dict) -> dict | None:
+        failed = (question["artist"], question.get("title")) == broken
+        return None if failed else await answer(question)
+
+    service.similar._run_program = _run
+    first = await _finds(service)
+    clock.advance(seconds=3600)
+    second = await _finds(service)
+
+    assert {k: _keys(m.tracks) for k, m in first.items()} == {
+        k: _keys(m.tracks) for k, m in second.items()
+    }
+
+
+async def test_playlists_prepared_for_a_day_away_are_there_at_the_next_visit(
+    service: CadenceService, program: FakeSongProgram, clock: Clock
+) -> None:
+    await history(service)
+    await _home(service)
+    await settle(service)
+    tomorrow = service.engine.listener_day(TESTER.username) + timedelta(days=1)
+    prepared = await service.db.get_mix_snapshot(TESTER.username, f"finds:{tomorrow}")
+    assert prepared
+
+    clock.advance(days=2)
+    await _open(service, "artist-mix-0")  # Any page may be the first of the visit
+    await _home(service)
+
+    day = service.engine.listener_day(TESTER.username)
+    assert await service.db.get_mix_snapshot(TESTER.username, f"finds:{day}") == prepared
+
+
+async def test_artists_who_share_a_name_are_kept_apart(
+    service: CadenceService, program: FakeSongProgram
+) -> None:
+    async def _run(question: dict) -> dict:
+        return {"songs": [{"artist": "Twin", "title": f"After {question['titles'][0]}"}]}
+
+    service.similar._run_program = _run
+    for title in ("One", "Two", "One"):
+        songs = await service.similar.artist_songs("Twin", [title])
+        assert [s.title for s in songs] == [f"After {title}"]
+
+
+async def test_old_data_is_cleared_while_the_server_runs(
+    service: CadenceService, program: FakeSongProgram, clock: Clock
+) -> None:
+    await history(service)
+    await service.db.set_cache("song-source:old", [], 60)
+    await _home(service)
+    clock.advance(days=1)
+    await _home(service)
+    await settle(service)
+
+    async with service.db.conn.execute(
+        "SELECT count(*) FROM external_cache WHERE cache_key = 'song-source:old'"
+    ) as cur:
+        assert (await cur.fetchone())[0] == 0
