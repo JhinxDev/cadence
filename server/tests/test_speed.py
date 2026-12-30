@@ -11,6 +11,7 @@ from cadence.engine import waiting
 from cadence.models import RadioStartRequest
 from cadence.services import CadenceService
 
+PAGE_SEC = waiting.PAGE_SEC  # The real one: conftest gives every other test more time
 _SLOW_SEC = 0.4
 # Facts are learned one by one in the background, so slowing them only makes the test slow
 _SLOWED = (
@@ -48,6 +49,7 @@ async def test_a_cold_home_is_quick_and_the_next_one_is_complete(
     service: CadenceService, program: FakeSongProgram, monkeypatch
 ) -> None:
     await history(service)
+    monkeypatch.setattr(waiting, "PAGE_SEC", PAGE_SEC)
     _slow_catalog(monkeypatch, service)
     program.gate = asyncio.Event()  # It doesn't answer until this is set
 

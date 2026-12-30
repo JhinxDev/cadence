@@ -672,6 +672,7 @@ async def test_the_library_is_measured_in_the_background(
 
     monkeypatch.setattr(meter, "_measure", _measure)
     service = await make_service(loudness=meter)
+    meter.db = service.db  # One connection, as in a running server. Two would lock each other out
     app.state.service = service
     auth = await login(client)
 
