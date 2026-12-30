@@ -19,6 +19,8 @@ public final class CadenceServices {
     public let radio: RadioCoordinator
     public let downloads: DownloadManager
     public let stateSync: PlaybackStateSync
+    /// Album, artist and playlist pages opened before.
+    public let pages = PageCache()
 
     public private(set) var account: UserAccount?
     public private(set) var capabilities: ServerCapabilities = .standaloneSubsonic
@@ -280,6 +282,7 @@ public final class CadenceServices {
         contentCache = nil
         if let outbox { Task { await outbox.setSender(nil) } }
         outbox = nil
+        pages.removeAll()
         accounts.clearAccount()
         api.resetSession()
         subsonic.clearCachedListings()
@@ -293,6 +296,7 @@ public final class CadenceServices {
         if changed {
             player.stop()
             radio.reset()
+            pages.removeAll()
         }
         let storage = AccountStorage(account: new, root: storageRoot)
         storage.prepare()
