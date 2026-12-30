@@ -45,6 +45,11 @@ def _lead(track: Any) -> str:
 
 
 async def test_a_radio_starts_with_a_queue_for_each_mode(client, auth, service) -> None:
+    # The balance of a mode needs enough of the listener's songs that belong to the seed
+    for artist in ("Juno Ashby", "Kestrel Row", "Lio Marsh"):
+        for number in range(4):
+            song = {"id": f"{artist[:3]}-{number}", "title": f"Gravel {artist} {number}"}
+            service.navidrome.add_song({**song, "artist": artist, "genre": "Rock"})
     await history(service)
     radio = await _start(client, auth, seed_artist=SEED, count=20)
 

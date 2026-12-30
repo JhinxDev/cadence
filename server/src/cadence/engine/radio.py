@@ -48,6 +48,12 @@ class RadioPool:
     fresh: list[TrackDTO] = field(default_factory=list)
     explored: set[str] = field(default_factory=set)
     created_at: float = field(default_factory=time.monotonic)
+    # What ties the listener's own songs to the seed, see ``RadioBuilder._own_part``
+    around: set[str] = field(default_factory=set)  # Its artists and those near them
+    genres: set[str] = field(default_factory=set)
+    named: list[TrackDTO] = field(default_factory=list)  # Owned songs the program named
+    similar: list[TrackDTO] = field(default_factory=list)  # Owned songs Navidrome named
+    recent: set[str] = field(default_factory=set)  # Owned songs the last few radios had
 
 
 @dataclass(frozen=True)
@@ -130,9 +136,17 @@ class RadioBuilder:
         )
 
     async def create(
-        self, profile: TasteProfile, password: str, seed: dict[str, Any], rng: random.Random
+        self,
+        profile: TasteProfile,
+        password: str,
+        seed: dict[str, Any],
+        rng: random.Random,
+        *,
+        recent: set[str] | None = None,
     ) -> RadioPool:
+        """``recent`` are the listener's own songs that the last few radios played."""
         pool = RadioPool(username=profile.username, seed=seed, label=seed_label(seed))
+        pool.recent = recent or set()
         track = seed.get("seed_track") or {}
         credit = str(track.get("artist") or seed.get("seed_artist") or "")
         mood = normalize_mood(seed.get("mood"))
@@ -143,7 +157,6 @@ class RadioBuilder:
             pool.fresh = discoveries(profile, shelf, rng, limit=90)
             return pool
 
-        similar: list[TrackDTO] = []
         library_id = track.get("navidrome_id") or (
             track.get("id") if track.get("source") == "library" else None
         )
@@ -151,10 +164,12 @@ class RadioBuilder:
             rows = await self.navidrome.get_similar_songs2(
                 profile.username, password, str(library_id), count=40
             )
-            similar = [self.navidrome.song_to_dto(row) for row in rows]
+            pool.similar = [self.navidrome.song_to_dto(row) for row in rows]
 
         seeds = list(dict.fromkeys([lead_artist(credit), *split_artists(credit)]))[:3]
-        explored = self._start(self.explore(pool, profile, seeds, rng))
+        pool.around = {artist_key(name) for name in seeds}
+        pool.genres = self._seed_genres(profile, track, seeds)
+        explored = self._start(self.explore(pool, profile, seeds, rng, of_seed=True))
         if self._knows_songs:
             program = self._start(self._from_program(pool, profile, track, seeds[0], rng))
             await self._wait(program, explored)
@@ -171,33 +186,57 @@ class RadioBuilder:
             pool.fresh += discoveries(profile, shelf, rng, limit=40)
             pool.fresh = unique(pool.fresh)
 
-        orbit = {artist_key(lead_artist(t.artist)) for t in pool.fresh} | pool.explored
-        seed_keys = {artist_key(name) for name in seeds}
-
-        def closeness(song: TrackDTO) -> float:
-            key = artist_key(lead_artist(song.artist))
-            if key in seed_keys:
-                return 14.0
-            if key in orbit:
-                return 12.0
-            shared = set(profile.genres_of(song)[:1]) & seed_genres
-            return 6.0 if shared else 0.0
-
-        seed_genres = {
-            genre
-            for key in seed_keys
-            for genre in (profile.facts.get(key) or {}).get("genres", [])[:2]
-        }
-        near = favourites(
-            profile,
-            profile.playable(profile.library.songs),
-            rng,
-            temperature=3.0,
-            extra=closeness,
-        )
-        # pool.known already holds the owned songs the program named, if it has answered
-        pool.known = self._rested(profile, profile.playable(unique([*pool.known, *similar, *near])))
+        pool.known = self._own_part(pool, profile, rng)
         return pool
+
+    @staticmethod
+    def _seed_genres(profile: TasteProfile, track: dict[str, Any], seeds: list[str]) -> set[str]:
+        """The main genre of the seed, or of its artists."""
+        if track and (genres := profile.genres_of(TrackDTO.model_validate(track))[:1]):
+            return set(genres)
+        found: set[str] = set()
+        for name in seeds:
+            genres = (profile.facts.get(artist_key(name)) or {}).get("genres")
+            if not genres and (songs := profile.library.songs_by(name)):
+                genres = profile.genres_of(songs[0])
+            found |= set((genres or [])[:1])
+        return found
+
+    def _own_part(
+        self, pool: RadioPool, profile: TasteProfile, rng: random.Random
+    ) -> list[TrackDTO]:
+        """The listener's songs that belong to this radio, the closest to its seed first.
+
+        Songs the program named, then songs by artists around the seed, then its genre. A
+        favourite with none of these stays out and new songs take its place: the balance of a
+        mode is the most of the listener's songs a radio holds, not a number to make up. Songs
+        the last few radios had step back.
+        """
+        named = {normalize_key(t.artist, t.title) for t in pool.named}
+        nearby = {t.id for t in pool.similar}
+
+        def closeness(song: TrackDTO) -> int | None:
+            if normalize_key(song.artist, song.title) in named:
+                return 0
+            if song.id in nearby or artist_key(lead_artist(song.artist)) in pool.around:
+                return 1
+            return 2 if set(profile.genres_of(song)[:1]) & pool.genres else None
+
+        songs = favourites(profile, profile.library.songs, rng, temperature=3.0)
+        ranked = []
+        for song in unique([*pool.named, *pool.similar, *songs]):
+            close = closeness(song)
+            if close is not None:
+                recent = normalize_key(song.artist, song.title) in pool.recent
+                ranked.append((close + recent, recent, len(ranked), song))
+        fitting = profile.playable(row[-1] for row in sorted(ranked, key=lambda row: row[:3]))
+        analytics = profile.analytics
+        rested = [
+            t
+            for t in fitting
+            if analytics.now - analytics.last_heard(normalize_key(t.artist, t.title)) > _DAY
+        ]
+        return (rested or fitting)[:_KNOWN_SONGS]
 
     async def _own_songs(self, profile: TasteProfile, artist: str) -> list[TrackDTO]:
         """The songs that stand for an artist: what the listener plays most, else the best known."""
@@ -231,14 +270,16 @@ class RadioBuilder:
             seeds = [TrackDTO.model_validate(track)]
         else:
             seeds = await self._own_songs(profile, artist)
-        songs, owned = await self._similar_to(profile, seeds, rng)
+        songs, owned, artists = await self._similar_to(profile, seeds, rng)
         pool.fresh = unique([*songs, *pool.fresh])
-        pool.known = unique([*owned, *pool.known])[:_KNOWN_SONGS]
+        pool.named = unique([*owned, *pool.named])
+        pool.around |= artists
+        pool.known = self._own_part(pool, profile, rng)
 
     async def _similar_to(
         self, profile: TasteProfile, seeds: list[TrackDTO], rng: random.Random
-    ) -> tuple[list[TrackDTO], list[TrackDTO]]:
-        """New and owned songs that go with these, the closest first."""
+    ) -> tuple[list[TrackDTO], list[TrackDTO], set[str]]:
+        """New and owned songs that go with these, the closest first, and who they are by."""
         strands, _ = await asked_strands(
             self.similar, profile, [Seed(t, 1.0) for t in seeds], unhurried=True
         )
@@ -247,7 +288,7 @@ class RadioBuilder:
         order = sorted(range(len(fresh)), key=lambda i: i + rng.uniform(0.0, 3.0))
         songs = await playable(self.similar, [fresh[i] for i in order[:_PROGRAM_SONGS]])
         owned = profile.playable(unique(interleave([s.owned for s in strands])))
-        return songs, owned
+        return songs, owned, set().union(*(s.artists for s in strands))
 
     async def follow(
         self,
@@ -269,10 +310,11 @@ class RadioBuilder:
         pool.explored.update(new)
 
         async def _bring() -> None:
-            songs, owned = await self._similar_to(profile, list(new.values()), rng)
+            songs, owned, _ = await self._similar_to(profile, list(new.values()), rng)
             # Taking turns with what was waiting keeps the radio close to where it started
             pool.fresh = unique(interleave([songs, pool.fresh]))
-            pool.known = unique([*owned, *pool.known])[:_KNOWN_SONGS]
+            pool.named = unique(interleave([owned, pool.named]))
+            pool.known = self._own_part(pool, profile, rng)
 
         task = self._start(_bring())
         await self._wait(task)
@@ -291,9 +333,18 @@ class RadioBuilder:
         return (rested if len(rested) >= 10 else songs)[:_KNOWN_SONGS]
 
     async def explore(
-        self, pool: RadioPool, profile: TasteProfile, artists: list[str], rng: random.Random
+        self,
+        pool: RadioPool,
+        profile: TasteProfile,
+        artists: list[str],
+        rng: random.Random,
+        *,
+        of_seed: bool = False,
     ) -> None:
-        """Add songs from around these artists."""
+        """Add songs from around these artists.
+
+        With ``of_seed`` they are the seed's, so those around them count as close to it.
+        """
         todo = [a for a in artists if a and artist_key(a) not in pool.explored][:4]
         if not todo:
             return
@@ -351,6 +402,10 @@ class RadioBuilder:
                 found_songs.insert(min(len(found_songs), 2 + offset * 6), song)
         await self.store(found_songs)  # A song may be served the moment it is in the pool
         pool.fresh = unique([*pool.fresh, *found_songs])
+        if of_seed:
+            pool.around |= set(cards)
+            pool.around |= {artist_key(lead_artist(t.artist)) for songs in radios for t in songs}
+            pool.known = self._own_part(pool, profile, rng)
 
     def serve(
         self,

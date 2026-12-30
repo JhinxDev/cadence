@@ -73,6 +73,7 @@ _FACTS_PER_RUN = 400
 _FACT_PAUSE_SEC = 0.5
 _RADIO_POOL_TTL_SEC = 3600.0
 _RADIO_POOL_MAX = 32
+_RECENT_RADIOS = 3  # Their songs step back in the next one
 _OUTAGE_PAUSE_SEC = 600.0
 _LATE_PAUSE_SEC = 20.0  # The similar songs program was slow, and its answers are kept by now
 _POOL_SPARE_SEC = 1.0  # A page stops waiting for the pool this early, to build from it
@@ -1453,7 +1454,8 @@ class DiscoveryEngine:
     async def _new_radio_pool(
         self, session_id: str, profile: TasteProfile, password: str, seed: dict[str, Any]
     ) -> RadioPool:
-        pool = await self._radio.create(profile, password, seed, random.Random())
+        recent = await self._radio_heard(profile.username, but=session_id)
+        pool = await self._radio.create(profile, password, seed, random.Random(), recent=recent)
         await self.db.upsert_discovery_tracks(pool.fresh)
         now = time.monotonic()
         self._radio_pools = {
@@ -1466,6 +1468,21 @@ class DiscoveryEngine:
             del self._radio_pools[oldest]
         self._radio_pools[session_id] = pool
         return pool
+
+    async def _radio_heard(self, username: str, *, but: str) -> set[str]:
+        """The listener's own songs that the last few other radios played."""
+        log = await self.db.get_mix_snapshot(username, "radio-library") or []
+        return {key for session, keys in log if session != but for key in keys}
+
+    async def _note_radio(self, username: str, session_id: str, tracks: list[TrackDTO]) -> None:
+        keys = {normalize_key(t.artist, t.title) for t in tracks if t.in_library}
+        async with self._shown_lock:
+            log = await self.db.get_mix_snapshot(username, "radio-library") or []
+            held = next((songs for session, songs in log if session == session_id), [])
+            others = [row for row in log if row[0] != session_id]
+            log = [[session_id, sorted(keys.union(held))], *others][:_RECENT_RADIOS]
+            today = self.listener_day(username).isoformat()
+            await self.db.set_mix_snapshot(username, "radio-library", today, log)
 
     async def _serve_all_modes(
         self,
@@ -1489,6 +1506,7 @@ class DiscoveryEngine:
         await self.db.save_radio_session(
             session_id, profile.username, pool.seed, mode, [*exclude, *served]
         )
+        await self._note_radio(profile.username, session_id, by_mode[mode])
         await self._remember_shown(profile.username, by_mode[mode])
         return RadioResponse(
             session_id=session_id,
@@ -1560,6 +1578,7 @@ class DiscoveryEngine:
         await self.db.save_radio_session(
             session_id, username, pool.seed, active, [*session["served_keys"], *served]
         )
+        await self._note_radio(username, session_id, tracks)
         await self._remember_shown(username, tracks)
         return RadioResponse(
             session_id=session_id, mode=active, seed_label=pool.label, tracks=tracks
