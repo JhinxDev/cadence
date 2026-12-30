@@ -185,16 +185,27 @@ class DiscoveryEngine:
         self._hold(task)
         return await waiting.soon(task, spare=spare, at_least=at_least)
 
-    def _redo_later(self, late: list[asyncio.Task], key: tuple[str, str]) -> None:
-        """Once the program has answered, the next visit makes this again, in full."""
+    def _redo_later(
+        self,
+        late: list[asyncio.Task],
+        key: tuple[str, str],
+        again: Callable[[], Awaitable[Any]],
+    ) -> None:
+        """Once the program has answered, make this again, in full.
+
+        Called from the build that had to do without, after it kept what it made for now.
+        """
         if not late:
             return
+        build = asyncio.current_task()
+        assert build is not None
 
         async def _wait() -> None:
-            await asyncio.gather(*late, return_exceptions=True)
+            await asyncio.wait([*late, build])
             self._makeshift.pop(key, None)
+            await again()
 
-        self._hold(asyncio.create_task(_wait()))
+        self._in_background("late answers", _wait())
 
     def _kept(self, key: tuple[str, str]) -> Any | None:
         """Something made while the day's best wasn't to be had, still good for a moment."""
@@ -495,13 +506,17 @@ class DiscoveryEngine:
                 pool = await build_discovery_pool(
                     self.catalog, profile, mood=source_mood, rng=rng, neighbours=near()
                 )
-            self._redo_later(late, (username, key))
             pool.reliable = lookups.reliable and whole
             await self.db.upsert_discovery_tracks(pool.tracks)
             if not pool.reliable:
                 # Good enough for now, but the day deserves a full choice
                 pause = _LATE_PAUSE_SEC if late else _OUTAGE_PAUSE_SEC
                 self._keep_for_now((username, key), pool, pause)
+                self._redo_later(
+                    late,
+                    (username, key),
+                    lambda: asyncio.shield(self._start_pool(profile, mood, day)),
+                )
             elif pool.tracks:
                 await self.db.set_mix_snapshot(username, key, day.isoformat(), pool.to_payload())
             self._learn_in_background(profile, [a.name for a in pool.artists])
@@ -516,11 +531,11 @@ class DiscoveryEngine:
         username: str,
         name: str,
         day: date,
-        find: Callable[[], Awaitable[tuple[list[TrackDTO], bool]]],
+        find: Callable[[], Awaitable[tuple[list[TrackDTO], bool, list[asyncio.Task]]]],
     ) -> tuple[list[TrackDTO], bool]:
         """A list of songs for one day, and whether it is all it should be.
 
-        ``find`` says whether every source it asked has answered.
+        ``find`` gives the songs, whether every source has answered and what is still working.
         """
         today = day.isoformat()
         key = f"{name}:{today}"
@@ -532,13 +547,16 @@ class DiscoveryEngine:
             if (makeshift := self._kept((username, key))) is not None:
                 return makeshift, False
             with count_lookups() as lookups:
-                songs, whole = await find()
+                songs, whole, late = await find()
             await self.db.upsert_discovery_tracks(songs)
             whole = whole and lookups.reliable
             if whole:
                 await self.db.set_mix_snapshot(username, key, today, _dump(songs))
             else:
                 self._keep_for_now((username, key), songs)
+                self._redo_later(
+                    late, (username, key), lambda: self._daily_songs(username, name, day, find)
+                )
             return songs, whole
 
         return await asyncio.shield(self._share((username, key), _build))
@@ -546,9 +564,10 @@ class DiscoveryEngine:
     async def _artist_radio(
         self, profile: TasteProfile, artist: str, day: date
     ) -> tuple[list[TrackDTO], bool]:
-        async def _find() -> tuple[list[TrackDTO], bool]:
+        async def _find() -> tuple[list[TrackDTO], bool, list[asyncio.Task]]:
             titles = profile.known_titles(artist)
-            return await self.catalog.get_artist_radio(artist, limit=40, titles=titles), True
+            songs = await self.catalog.get_artist_radio(artist, limit=40, titles=titles)
+            return songs, True, []
 
         return await self._daily_songs(
             profile.username, f"radio-of:{artist_key(artist)}", day, _find
@@ -569,10 +588,9 @@ class DiscoveryEngine:
     ) -> tuple[list[TrackDTO], bool]:
         """New songs that go with the listener's songs of one genre."""
 
-        async def _find() -> tuple[list[TrackDTO], bool]:
+        async def _find() -> tuple[list[TrackDTO], bool, list[asyncio.Task]]:
             seeds = self._genre_seeds(profile, genre, day)
             strands, late = await neighbours.asked_strands(self.similar, profile, seeds)
-            self._redo_later(late, (profile.username, f"genre:{genre}:{day.isoformat()}"))
             songs = neighbours.tally(profile, strands)
             if len(songs) < _GENRE_ENOUGH:
                 artists = list(dict.fromkeys(s.artist for s in seeds))[:3]
@@ -592,7 +610,7 @@ class DiscoveryEngine:
             ]
             found = await neighbours.playable(self.similar, neighbours.capped(fitting, limit=60))
             self._learn_in_background(profile, [lead_artist(t.artist) for t in found])
-            return found, all(s.answered for s in strands)
+            return found, all(s.answered for s in strands), late
 
         return await self._daily_songs(profile.username, f"genre:{genre}", day, _find)
 
@@ -656,12 +674,15 @@ class DiscoveryEngine:
         if (makeshift := self._kept((username, key))) is not None:
             return makeshift
         with count_lookups() as lookups:
-            lists, late = await self._new_finds(profile, day, stored, has_daily=has_daily)
+            lists, answered, late = await self._new_finds(profile, day, stored, has_daily=has_daily)
         self._learn_little_known(profile, lists)
-        if not lookups.reliable or late is not None:
+        if not lookups.reliable or not answered:
             # Good enough for now. The day's own lists are made once every source has answered
             pause = _LATE_PAUSE_SEC if late else _OUTAGE_PAUSE_SEC
             self._keep_for_now((username, key), lists, pause)
+            self._redo_later(
+                late, (username, key), lambda: asyncio.shield(self._start_finds(profile, day))
+            )
             return lists
         daily = {k: v for k, v in lists.items() if k != mixes.WEEKLY_FINDS}
         if not has_weekly and lists[mixes.WEEKLY_FINDS]["tracks"]:
@@ -680,19 +701,18 @@ class DiscoveryEngine:
         stored: dict[str, Any],
         *,
         has_daily: bool,
-    ) -> tuple[dict[str, Any], bool | None]:
+    ) -> tuple[dict[str, Any], bool, list[asyncio.Task]]:
         """Fill in whatever of the week's and the day's playlists isn't there yet.
 
-        The second value is None when the program answered for every song, else whether it is
-        still working on some of them.
+        With the lists come whether the program answered for every song, and what it is still
+        working on.
         """
         username = profile.username
         seeds = neighbours.seed_songs(
             profile, "All", neighbours.DAY_SEEDS, self._seed_rng(username, day, "All")
         )
         strands, late = await neighbours.asked_strands(self.similar, profile, seeds)
-        self._redo_later(late, (username, f"finds:{day.isoformat()}"))
-        missing = None if all(s.answered for s in strands) else bool(late)
+        answered = all(s.answered for s in strands)
         await neighbours.catalog_strands(self.catalog, profile, strands)
         pool = await self._pool_for(profile, "All", day)
         corners = neighbours.interleave([s.songs for s in strands])
@@ -713,7 +733,7 @@ class DiscoveryEngine:
         if mixes.WEEKLY_FINDS not in lists:
             await _fill(mixes.WEEKLY_FINDS, everything, _WEEKLY_SIZE, [])
         if has_daily:
-            return lists, missing
+            return lists, answered, late
         facts = await self.facts()
         small = [t for t in everything if neighbours.little_known(facts, t)]
         if len(small) >= neighbours.MIN_FINDS:
@@ -729,7 +749,7 @@ class DiscoveryEngine:
             artists.sort(key=lambda a: artist_key(a) in named)  # Never "If you like X" twice
             named.add(artist_key(artists[0]))
             await _fill(mix_id, songs, _FINDS_SIZE, artists)
-        return lists, missing
+        return lists, answered, late
 
     async def _playlist(
         self,
