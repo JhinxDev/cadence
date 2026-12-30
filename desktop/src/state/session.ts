@@ -36,7 +36,17 @@ export const DEMO_CAPABILITIES: ServerCapabilities = {
   subsonic_proxy_enabled: true,
   mode: "demo",
   library_delete_enabled: true,
-  features: ["feedback", "releases", "artist_pages", "playback_state", "stats", "loudness"],
+  features: [
+    "feedback",
+    "releases",
+    "artist_pages",
+    "playback_state",
+    "stats",
+    "loudness",
+    "likes",
+    "artist_songs",
+    "discovery_playlists",
+  ],
 };
 
 export class SessionController {

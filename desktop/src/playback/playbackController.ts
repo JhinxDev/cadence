@@ -90,6 +90,8 @@ export interface PlayRequest {
   tracks: Track[];
   startAt?: number;
   options?: Omit<PlayOptions, "ticket">;
+  /** Called once these songs are the queue, with its number for `extendContext`. */
+  onStarted?: (context: number) => void;
 }
 
 export interface ListenNotice {
@@ -135,6 +137,16 @@ interface SavedSession extends QueueLoadOptions {
   play?: PlayRecord | null;
 }
 
+/** Written every few seconds, apart from the queue. */
+interface SavedPosition {
+  /** The queue row the time belongs to. */
+  entry: number | null;
+  currentTime: number;
+  play: PlayRecord | null;
+}
+
+const positionKey = (sessionKey: string): string => `${sessionKey}.position`;
+
 const RADIO_THRESHOLD = 5;
 const RETRY_DELAYS_MS = [2000, 5000, 15000, 30000, 60000];
 const MAX_SKIPS = 4;
@@ -146,6 +158,9 @@ const STALL_CHECKS = 3;
 const PROVEN_AFTER_SEC = 10;
 const REPORT_EVERY_MS = 30_000;
 const SLEEP_FADE_SEC = 10;
+/** Catalog songs the server is asked to prepare ahead, and how long the queue has to sit still. */
+const PREFETCH_AHEAD = 3;
+const PREFETCH_DEBOUNCE_MS = 600;
 
 const PROBLEM_MESSAGES: Record<PlaybackProblemKind, string> = {
   offline: "You are offline. Your queue is kept; try again when you are connected.",
@@ -198,6 +213,12 @@ export class PlaybackController {
   private radioModes: Record<string, Partial<Record<RadioMode, Track[]>>> = {};
   private undoStack: QueueCapture[] = [];
   private autoplayBlocked = false;
+  /** A new number whenever the queue becomes a different one, also when it is cleared. */
+  private contextId = 0;
+  private prefetched = new Set<string>();
+  private prefetchTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The queue is large, so it is written only when it changed; the position goes beside it. */
+  private queueDirty = false;
 
   private currentPlay: PlayRecord | null = null;
   private lastTickAt = 0;
@@ -316,14 +337,16 @@ export class PlaybackController {
     this.publishQueue();
   }
 
-  /** For a start that has to load its songs first. */
-  async startFrom(load: () => Promise<PlayRequest | null>): Promise<void> {
+  /** For a start that has to load its songs first. `isCurrent` turns false once another start was chosen. */
+  async startFrom(load: (isCurrent: () => boolean) => Promise<PlayRequest | null>): Promise<void> {
     const ticket = this.beginStart();
     this.state.set({ isStartingContext: true });
     try {
-      const request = await load();
+      const request = await load(() => this.isLatest(ticket));
       if (!this.isLatest(ticket) || !request) return;
-      this.playTracks(request.tracks, request.startAt, { ...request.options, ticket });
+      if (this.playTracks(request.tracks, request.startAt, { ...request.options, ticket })) {
+        request.onStarted?.(this.context);
+      }
     } catch (err) {
       if (this.isLatest(ticket)) {
         this.host.notify(err instanceof Error ? err.message : "Unable to start playback");
@@ -331,6 +354,22 @@ export class PlaybackController {
     } finally {
       if (this.isLatest(ticket)) this.state.set({ isStartingContext: false });
     }
+  }
+
+  get context(): number {
+    return this.contextId;
+  }
+
+  /** Adds songs that arrived late to the queue they belong to. False once that queue is gone. */
+  extendContext(context: number, tracks: Track[]): boolean {
+    if (context !== this.contextId || !this.queue.length) return false;
+    if (this.queue.appendContext(this.usable(tracks))) {
+      this.publishQueue();
+      this.engine.recheckStandby();
+      this.continueAfterWait();
+      this.ensureUpcoming();
+    }
+    return true;
   }
 
   /** Plays one song now and continues with radio from it. */
@@ -387,7 +426,6 @@ export class PlaybackController {
         count: 22,
       });
       this.cacheBatch(batch);
-      this.prefetch(batch.tracks);
       return {
         tracks: batch.tracks,
         options: {
@@ -412,6 +450,7 @@ export class PlaybackController {
 
   private enterContext(ticket: number, keepPlay = false): void {
     this.generation = ticket;
+    this.contextId += 1;
     this.extendSeq += 1;
     this.modeSeq += 1;
     this.clearRadioRetry();
@@ -520,15 +559,15 @@ export class PlaybackController {
 
   toggleShuffle(): void {
     this.queue.toggleShuffle();
-    this.dropStandby();
     this.publishQueue();
+    this.engine.recheckStandby();
     this.ensureUpcoming();
   }
 
   cycleRepeat(): void {
     this.queue.cycleRepeat();
-    this.dropStandby();
     this.publishQueue();
+    this.engine.recheckStandby();
     this.ensureUpcoming();
   }
 
@@ -906,8 +945,7 @@ export class PlaybackController {
       this.retryCount = 0;
       this.state.set({ radioError: null });
       this.publishQueue();
-      if (added) this.prefetch(usable);
-      else if (this.state.get().isWaitingForRadio) this.scheduleRadioRetry();
+      if (!added && this.state.get().isWaitingForRadio) this.scheduleRadioRetry();
       this.continueAfterWait();
     } catch (err) {
       if (stale()) return;
@@ -1000,9 +1038,8 @@ export class PlaybackController {
     const usable = tracks.filter((track) => !this.host.isExcluded(track.id));
     this.queue.radioSessionId = sessionId;
     this.queue.replaceUpcoming(usable, mode);
-    this.dropStandby();
     this.publishQueue();
-    this.prefetch(usable);
+    this.engine.recheckStandby();
     this.continueAfterWait();
     this.ensureUpcoming();
   }
@@ -1021,9 +1058,24 @@ export class PlaybackController {
     };
   }
 
-  private prefetch(tracks: Track[]): void {
-    const ids = tracks.filter((track) => !track.in_library).map((track) => track.id);
-    if (ids.length) this.host.prefetch(ids);
+  private schedulePrefetch(): void {
+    if (this.prefetchTimer) clearTimeout(this.prefetchTimer);
+    this.prefetchTimer = setTimeout(() => {
+      this.prefetchTimer = null;
+      this.prefetchUpcoming();
+    }, PREFETCH_DEBOUNCE_MS);
+  }
+
+  /** The server fetches a catalog song before it can play it: the next few are asked for early. */
+  private prefetchUpcoming(): void {
+    const ids = this.queue.upNextTracks
+      .filter((track) => track.id.startsWith("ext:") && !track.in_library)
+      .slice(0, PREFETCH_AHEAD)
+      .map((track) => track.id)
+      .filter((id) => !this.prefetched.has(id));
+    if (!ids.length) return;
+    for (const id of ids) this.prefetched.add(id);
+    this.host.prefetch(ids);
   }
 
   /* ---------------------------------------------------------------- queue edits */
@@ -1036,15 +1088,10 @@ export class PlaybackController {
     this.afterEdit();
   }
 
-  /** The prepared next song may be wrong now. A crossfade that is running is left to finish. */
-  private dropStandby(): void {
-    if (!this.state.get().isCrossfading) this.engine.cancelCrossfadeAndStandby();
-  }
-
   private afterEdit(): void {
     this.extendSeq += 1;
-    this.dropStandby();
     this.publishQueue();
+    this.engine.recheckStandby();
     this.continueAfterWait();
     this.ensureUpcoming();
   }
@@ -1094,6 +1141,7 @@ export class PlaybackController {
     this.edit(() => {
       if (!this.queue.remaining && !this.queue.isRadioActive) return false;
       this.queue.clearUpcoming();
+      this.contextId += 1;
       this.queue.isRadioActive = false;
       this.autoplayBlocked = true;
       this.clearRadioRetry();
@@ -1116,7 +1164,10 @@ export class PlaybackController {
       this.engineKey = null;
       this.currentPlay = null;
       const key = this.host.sessionKey();
-      if (key) removeKey(key);
+      if (key) {
+        removeKey(key);
+        removeKey(positionKey(key));
+      }
       this.engine.reset();
     } else if (play) {
       this.playCurrent(0);
@@ -1140,10 +1191,9 @@ export class PlaybackController {
     if (wasCurrent) {
       this.state.set({ problem: null });
       this.showAfterRemoval(playing && hasNext);
-    } else {
-      this.dropStandby();
     }
     this.publishQueue();
+    this.engine.recheckStandby();
     this.ensureUpcoming();
   }
 
@@ -1212,7 +1262,9 @@ export class PlaybackController {
       currentTrack: this.queue.currentTrack,
       canUndoQueue: this.undoStack.length > 0,
     });
+    this.queueDirty = true;
     this.persist();
+    this.schedulePrefetch();
     const key = this.queue.currentEntry?.key ?? null;
     if (key !== this.reportedKey) {
       this.reportedKey = key;
@@ -1239,19 +1291,26 @@ export class PlaybackController {
     const key = this.host.sessionKey();
     // An empty queue never overwrites the saved one; removing the last song does that itself.
     if (!key || this.resetting || !this.queue.length) return;
-    const saved: SavedSession = {
-      ...this.queue.snapshot(),
+    if (this.queueDirty) {
+      this.queueDirty = false;
+      writeJson(key, this.queue.snapshot());
+    }
+    const position: SavedPosition = {
+      entry: this.queue.currentEntry?.key ?? null,
       currentTime: this.progress.get().currentTime,
       play: this.currentPlay && !this.currentPlay.ended ? this.currentPlay : null,
     };
-    writeJson(key, saved);
+    writeJson(positionKey(key), position);
   }
 
   /** Brings back the saved queue and position without starting playback. */
   restore(): void {
     const key = this.host.sessionKey();
     const saved = key ? readJson<SavedSession | null>(key, null) : null;
-    if (!saved?.tracks?.length) return;
+    if (!key || !saved?.tracks?.length) return;
+    // A queue saved by an earlier version carries the position itself.
+    const position = readJson<SavedPosition | null>(positionKey(key), null);
+    this.contextId += 1;
     this.queue.load({
       ...saved,
       tracks: saved.tracks.map((track) =>
@@ -1261,19 +1320,21 @@ export class PlaybackController {
     const track = this.queue.currentTrack;
     if (!track) return;
     this.generation = this.beginStart();
-    if (saved.play) {
-      this.currentPlay = saved.play;
+    const play = position ? position.play : saved.play;
+    if (play) {
+      this.currentPlay = play;
       // The app stopped between two songs: the old play broke off and sends no ending.
-      if (saved.play.track.id !== track.id) this.finishPlay("system");
+      if (play.track.id !== track.id) this.finishPlay("system");
     }
-    const time = saved.currentTime;
+    const sameSong = !position || position.entry === this.queue.currentEntry?.key;
+    const time = position ? position.currentTime : saved.currentTime;
     const duration = track.duration_sec;
-    const position =
-      typeof time === "number" && Number.isFinite(time) && time > 0 && (duration <= 0 || time < duration - 3)
+    const at =
+      sameSong && typeof time === "number" && Number.isFinite(time) && time > 0 && (duration <= 0 || time < duration - 3)
         ? time
         : 0;
     this.reportedKey = this.queue.currentEntry?.key ?? null;
-    this.loadPaused(position);
+    this.loadPaused(at);
     this.publishQueue();
   }
 
@@ -1294,6 +1355,10 @@ export class PlaybackController {
     this.undoStack = [];
     this.radioModes = {};
     this.badCache.clear();
+    this.contextId += 1;
+    this.clearPrefetch();
+    this.prefetched.clear();
+    this.queueDirty = false;
     this.skipStreak = 0;
     this.retryCount = 0;
     this.autoplayBlocked = false;
@@ -1308,9 +1373,15 @@ export class PlaybackController {
     this.progress.set(EMPTY_PROGRESS);
   }
 
+  private clearPrefetch(): void {
+    if (this.prefetchTimer) clearTimeout(this.prefetchTimer);
+    this.prefetchTimer = null;
+  }
+
   dispose(): void {
     this.clearRadioRetry();
     this.clearStall();
+    this.clearPrefetch();
     if (this.sleepInterval) clearInterval(this.sleepInterval);
     this.sleepInterval = null;
   }

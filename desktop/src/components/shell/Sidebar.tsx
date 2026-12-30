@@ -17,12 +17,12 @@ import {
 import {
   useApp,
   useCompanion,
-  useLibrary,
   useRouter,
   useSession,
   useUiActions,
   useUpdateNotice,
 } from "../../state/CadenceContext";
+import { useStoreSelector } from "../../lib/store";
 import type { PlaylistSummary } from "../../types/cadence";
 import { collectionMenu } from "../menus/actions";
 import { draggedSongs } from "../table/drag";
@@ -83,7 +83,7 @@ function PlaylistLink({ playlist, current, tip }: { playlist: PlaylistSummary; c
 export function Sidebar() {
   const { route, navigate, back, forward, canGoBack, canGoForward } = useRouter();
   const { account, signOut } = useSession();
-  const { playlists } = useLibrary();
+  const playlists = useStoreSelector(useApp().library.store, (s) => s.playlists);
   const { has } = useCompanion();
   const { notice, open } = useUpdateNotice();
   const ui = useUiActions();

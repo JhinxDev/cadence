@@ -400,6 +400,14 @@ describe("Sign-in and a plain Navidrome server", () => {
     fireEvent.change(screen.getByLabelText("Search songs, artists and albums"), { target: { value: "Night" } });
     await waitFor(() => expect(screen.getByRole("heading", { name: "Best match" })).toBeTruthy());
 
+    fireEvent.click(within(nav).getByRole("button", { name: "Library" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Songs" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Liked" }));
+    expect(screen.getByText("Nothing liked yet")).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "All songs" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Marlowe Vale" }))[0]);
+    await waitFor(() => expect(screen.getByRole("grid", { name: "Songs" })).toBeTruthy());
+
     expect(apiCalls).toEqual([]);
   });
 });

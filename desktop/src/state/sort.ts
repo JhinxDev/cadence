@@ -1,14 +1,32 @@
-import type { AlbumCard, ArtistCard, Track } from "../types/cadence";
+import type { AlbumCard, ArtistCard, PlaylistSummary, Track } from "../types/cadence";
 
 export type AlbumSort = "name" | "artist" | "year" | "added" | "played" | "plays";
 export type ArtistSort = "name" | "albums";
 export type SongSort = "title" | "artist" | "album" | "added" | "plays" | "duration" | "year";
+/** Liked songs can also stay in the order they were liked. */
+export type LikedSort = "recent" | SongSort;
 
 const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 const text = (a?: string | null, b?: string | null) => collator.compare(a ?? "", b ?? "");
 /** Largest or newest first; missing values last. */
 const desc = (a?: number | null, b?: number | null) => (b ?? -Infinity) - (a ?? -Infinity) || 0;
 const newest = (a?: string | null, b?: string | null) => (b ?? "").localeCompare(a ?? "");
+const moment = (date?: string | null) => Date.parse(date ?? "") || 0;
+
+/** When something was liked, in milliseconds; 0 when nobody knows. */
+export const likedAt = (item: { liked_at?: number | null; starred_at?: string | null }): number =>
+  item.liked_at ? item.liked_at * 1000 : moment(item.starred_at);
+
+/** Latest like first. Items without a date go last, in the order they came. */
+export function newestLikedFirst<T extends { liked_at?: number | null; starred_at?: string | null }>(
+  items: readonly T[]
+): T[] {
+  return [...items].sort((a, b) => likedAt(b) - likedAt(a));
+}
+
+export function newestChangedFirst(playlists: readonly PlaylistSummary[]): PlaylistSummary[] {
+  return [...playlists].sort((a, b) => moment(b.changed) - moment(a.changed));
+}
 
 export function sortAlbums(albums: readonly AlbumCard[], sort: AlbumSort): AlbumCard[] {
   const by: Record<AlbumSort, (a: AlbumCard, b: AlbumCard) => number> = {

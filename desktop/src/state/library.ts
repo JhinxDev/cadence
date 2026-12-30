@@ -3,30 +3,38 @@ import {
   DEMO_ALBUMS,
   DEMO_ARTISTS,
   DEMO_LIBRARY_TRACKS,
+  DEMO_LIKED_ALBUMS,
+  DEMO_LIKED_TRACKS,
   DEMO_PLAYLISTS,
+  demoAlbumDetail,
   demoAlbumTracks,
   demoPlaylistTracks,
 } from "../api/demoCatalog";
 import { errorMessage } from "../api/errors";
 import * as subsonicApi from "../api/subsonicClient";
+import { Recent } from "../lib/recent";
 import { readJson, scopedKey, STORAGE_KEYS, writeJson } from "../lib/storage";
 import { createStore } from "../lib/store";
 import type {
   AlbumCard,
+  AlbumDetail,
   ArtistCard,
+  Likes,
   PlaylistChange,
   PlaylistSummary,
   Track,
   UserAccount,
 } from "../types/cadence";
 import type { SessionController } from "./session";
-import type { AlbumSort, ArtistSort, SongSort } from "./sort";
+import { newestChangedFirst, type AlbumSort, type ArtistSort, type LikedSort, type SongSort } from "./sort";
 
 export interface LibraryState {
   playlists: PlaylistSummary[];
   albums: AlbumCard[];
   artists: ArtistCard[];
+  /** Liked songs and albums, the latest like first. */
   starredTracks: Track[];
+  likedAlbums: AlbumCard[];
   /** Every song; empty until `loadSongs()` is called. Not saved between runs. */
   songs: Track[];
   songsStatus: "idle" | "loading" | "ready" | "error";
@@ -39,6 +47,7 @@ export interface LibraryState {
   albumSort: AlbumSort;
   artistSort: ArtistSort;
   songSort: SongSort;
+  likedSort: LikedSort;
 }
 
 const EMPTY: LibraryState = {
@@ -46,6 +55,7 @@ const EMPTY: LibraryState = {
   albums: [],
   artists: [],
   starredTracks: [],
+  likedAlbums: [],
   songs: [],
   songsStatus: "idle",
   playlistTracks: {},
@@ -55,12 +65,44 @@ const EMPTY: LibraryState = {
   albumSort: "name",
   artistSort: "name",
   songSort: "title",
+  likedSort: "recent",
 };
 
 type SavedLibrary = Pick<
   LibraryState,
-  "playlists" | "albums" | "artists" | "starredTracks" | "albumSort" | "artistSort" | "songSort"
+  | "playlists"
+  | "albums"
+  | "artists"
+  | "starredTracks"
+  | "likedAlbums"
+  | "albumSort"
+  | "artistSort"
+  | "songSort"
+  | "likedSort"
 >;
+
+/** How many opened pages are kept in memory. */
+const RECENT_PAGES = 40;
+
+const sameSong = (a: Track, b: Track): boolean => {
+  const ids = [a.id, a.navidrome_id];
+  return ids.includes(b.id) || Boolean(b.navidrome_id && ids.includes(b.navidrome_id));
+};
+
+/** Takes the matches out of a liked list, puts `added` first, and remembers what was there. */
+function relike<T>(list: T[], matches: (item: T) => boolean, added: T | null) {
+  const index = list.findIndex(matches);
+  const rest = list.filter((item) => !matches(item));
+  return { next: added ? [added, ...rest] : rest, before: index < 0 ? null : list[index], index };
+}
+
+function unrelike<T>(list: T[], matches: (item: T) => boolean, before: T | null, index: number): T[] {
+  const rest = list.filter((item) => !matches(item));
+  if (before) rest.splice(Math.min(index, rest.length), 0, before);
+  return rest;
+}
+
+const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 export class LibraryController {
   readonly store = createStore<LibraryState>(EMPTY);
@@ -71,6 +113,10 @@ export class LibraryController {
   private writes: Promise<unknown> = Promise.resolve();
   /** Counts failed changes per playlist: rows chosen on top of one no longer match the server. */
   private failedChanges: Record<string, number> = {};
+  private recentAlbums = new Recent<true>(RECENT_PAGES);
+  private recentPlaylists = new Recent<true>(RECENT_PAGES);
+  private releases = new Recent<AlbumDetail>(RECENT_PAGES);
+  private songsRequest: Promise<void> | null = null;
 
   constructor(
     private readonly session: SessionController,
@@ -88,6 +134,8 @@ export class LibraryController {
       albums: saved.albums ?? [],
       artists: saved.artists ?? [],
       starredTracks: saved.starredTracks ?? [],
+      likedAlbums: saved.likedAlbums ?? [],
+      likedSort: saved.likedSort ?? "recent",
       albumSort: saved.albumSort ?? "name",
       artistSort: saved.artistSort ?? "name",
       songSort: saved.songSort ?? "title",
@@ -97,21 +145,27 @@ export class LibraryController {
   close(): void {
     this.generation += 1;
     this.storageKey = null;
+    this.recentAlbums.clear();
+    this.recentPlaylists.clear();
+    this.releases.clear();
+    this.songsRequest = null;
     this.store.set(EMPTY);
   }
 
   private persist(): void {
     if (!this.storageKey) return;
     const s = this.store.get();
-    if (!s.playlists.length && !s.albums.length && !s.starredTracks.length) return;
+    if (!s.playlists.length && !s.albums.length && !s.starredTracks.length && !s.likedAlbums.length) return;
     const saved: SavedLibrary = {
       playlists: s.playlists,
       albums: s.albums,
       artists: s.artists,
       starredTracks: s.starredTracks,
+      likedAlbums: s.likedAlbums,
       albumSort: s.albumSort,
       artistSort: s.artistSort,
       songSort: s.songSort,
+      likedSort: s.likedSort,
     };
     writeJson(this.storageKey, saved);
   }
@@ -121,13 +175,20 @@ export class LibraryController {
       playlists: DEMO_PLAYLISTS,
       albums: DEMO_ALBUMS,
       artists: DEMO_ARTISTS,
-      starredTracks: DEMO_LIBRARY_TRACKS.filter((t) => t.is_starred),
+      starredTracks: DEMO_LIKED_TRACKS,
+      likedAlbums: DEMO_LIKED_ALBUMS,
       songs: DEMO_LIBRARY_TRACKS,
       songsStatus: "ready",
     });
   }
 
-  /** All albums, every artist, playlists and liked songs. What fails keeps what was cached. */
+  /** The Cadence server also knows liked albums and catalog songs; Navidrome only the library. */
+  usesServerLikes(): boolean {
+    const account = this.session.account;
+    return Boolean(account?.bearerToken) && cadenceApi.hasFeature(this.session.capabilities, "likes");
+  }
+
+  /** All albums, every artist, playlists and what is liked. What fails keeps what was cached. */
   async load(): Promise<void> {
     const account = this.session.account;
     if (!account) return;
@@ -143,30 +204,43 @@ export class LibraryController {
       const value = await request;
       if (isCurrent()) this.store.set(show(value));
     };
+    const liked = this.usesServerLikes()
+      ? this.session.withAuthRetry(cadenceApi.fetchLikes)
+      : subsonicApi.fetchStarred(account);
+    const showLiked = ({ songs, albums }: Likes) => ({
+      starredTracks: songs.map((song) => ({ ...song, is_starred: true })),
+      likedAlbums: albums,
+      likedLoaded: true,
+    });
     // Each part stands alone, so one slow or failing request cannot hide the others.
     await Promise.allSettled([
       part(subsonicApi.fetchPlaylists(account), (playlists) => ({ playlists })),
       part(subsonicApi.fetchAllAlbums(account), (albums) => ({ albums })),
       part(subsonicApi.fetchArtists(account), (artists) => ({ artists })),
-      part(subsonicApi.fetchStarredTracks(account), (starredTracks) => ({ starredTracks, likedLoaded: true })),
+      part(liked, showLiked),
     ]);
     if (!isCurrent()) return;
     this.persist();
     this.store.set({ isLoading: false });
   }
 
-  async loadSongs(force = false): Promise<void> {
+  /** A second caller waits for the request that is running. */
+  loadSongs(force = false): Promise<void> {
     const account = this.session.account;
     const { songsStatus } = this.store.get();
-    if (!account || account.isDemo || songsStatus === "loading" || (songsStatus === "ready" && !force)) return;
+    if (!account || account.isDemo || (songsStatus === "ready" && !force)) return Promise.resolve();
+    if (songsStatus === "loading" && this.songsRequest) return this.songsRequest;
     const generation = this.generation;
     this.store.set({ songsStatus: "loading" });
-    try {
-      const songs = await subsonicApi.fetchAllSongs(account);
-      if (generation === this.generation) this.store.set({ songs, songsStatus: "ready" });
-    } catch {
-      if (generation === this.generation) this.store.set({ songsStatus: "error" });
-    }
+    this.songsRequest = subsonicApi.fetchAllSongs(account).then(
+      (songs) => {
+        if (generation === this.generation) this.store.set({ songs, songsStatus: "ready" });
+      },
+      () => {
+        if (generation === this.generation) this.store.set({ songsStatus: "error" });
+      }
+    );
+    return this.songsRequest;
   }
 
   setAlbumSort = (albumSort: AlbumSort): void => {
@@ -184,12 +258,38 @@ export class LibraryController {
     this.persist();
   };
 
-  setStarred(track: Track, starred: boolean): void {
-    this.store.set((s) => {
-      const without = s.starredTracks.filter((t) => t.id !== track.id);
-      return { starredTracks: starred ? [{ ...track, is_starred: true }, ...without] : without };
-    });
+  setLikedSort = (likedSort: LikedSort): void => {
+    this.store.set({ likedSort });
     this.persist();
+  };
+
+  /** Puts a song on or off the liked list. The returned function takes that back. */
+  setStarred(track: Track, starred: boolean): () => void {
+    const matches = (t: Track) => sameSong(t, track);
+    const added = starred ? { ...track, is_starred: true, liked_at: nowSeconds(), starred_at: null } : null;
+    const { next, before, index } = relike(this.store.get().starredTracks, matches, added);
+    this.store.set({ starredTracks: next });
+    this.persist();
+    const generation = this.generation;
+    return () => {
+      if (generation !== this.generation) return;
+      this.store.set((s) => ({ starredTracks: unrelike(s.starredTracks, matches, before, index) }));
+      this.persist();
+    };
+  }
+
+  setAlbumStarred(album: AlbumCard, starred: boolean): () => void {
+    const matches = (a: AlbumCard) => a.id === album.id;
+    const added = starred ? { ...album, liked_at: nowSeconds(), starred_at: null } : null;
+    const { next, before, index } = relike(this.store.get().likedAlbums, matches, added);
+    this.store.set({ likedAlbums: next });
+    this.persist();
+    const generation = this.generation;
+    return () => {
+      if (generation !== this.generation) return;
+      this.store.set((s) => ({ likedAlbums: unrelike(s.likedAlbums, matches, before, index) }));
+      this.persist();
+    };
   }
 
   removeTrack(trackId: string): void {
@@ -214,12 +314,33 @@ export class LibraryController {
     this.store.get().playlistTracks[playlistId] ?? null;
 
   private cacheAlbum(albumId: string, tracks: Track[]): void {
-    this.store.set((s) => ({ albumTracks: { ...s.albumTracks, [albumId]: tracks } }));
+    const dropped = this.recentAlbums.set(albumId, true);
+    this.store.set((s) => {
+      const albumTracks = { ...s.albumTracks, [albumId]: tracks };
+      if (dropped) delete albumTracks[dropped];
+      return { albumTracks };
+    });
   }
 
   private cachePlaylist(playlistId: string, tracks: Track[]): void {
-    this.store.set((s) => ({ playlistTracks: { ...s.playlistTracks, [playlistId]: tracks } }));
+    const dropped = this.recentPlaylists.set(playlistId, true);
+    this.store.set((s) => {
+      const playlistTracks = { ...s.playlistTracks, [playlistId]: tracks };
+      if (dropped) delete playlistTracks[dropped];
+      return { playlistTracks };
+    });
   }
+
+  getCachedRelease = (releaseId: string): AlbumDetail | null => this.releases.get(releaseId) ?? null;
+
+  loadRelease = async (releaseId: string): Promise<AlbumDetail> => {
+    const generation = this.generation;
+    const detail = this.session.account?.isDemo
+      ? demoAlbumDetail(releaseId)
+      : await this.session.withAuthRetry((acct) => cadenceApi.fetchAlbumDetail(acct, releaseId));
+    if (generation === this.generation) this.releases.set(releaseId, detail);
+    return detail;
+  };
 
   loadAlbumTracks = async (albumId: string): Promise<Track[]> => {
     const account = this.session.account;
@@ -267,6 +388,17 @@ export class LibraryController {
     } catch {
       // The next library load corrects it
     }
+  }
+
+  /** A change made here leads the list at once, without waiting for the next load. */
+  private touchPlaylist(playlistId: string, patch: Partial<PlaylistSummary>): void {
+    const changed = new Date().toISOString();
+    this.store.set((s) => ({
+      playlists: newestChangedFirst(
+        s.playlists.map((p) => (p.id === playlistId ? { ...p, ...patch, changed } : p))
+      ),
+    }));
+    this.persist();
   }
 
   private write<T>(run: (account: UserAccount) => Promise<T>, failure: string): Promise<T | null> {
@@ -343,10 +475,7 @@ export class LibraryController {
   renamePlaylist = async (playlistId: string, name: string): Promise<boolean> =>
     (await this.write(async (account) => {
       if (!account.isDemo) await subsonicApi.renamePlaylist(account, playlistId, name);
-      this.store.set((s) => ({
-        playlists: s.playlists.map((p) => (p.id === playlistId ? { ...p, name } : p)),
-      }));
-      this.persist();
+      this.touchPlaylist(playlistId, { name });
       return true;
     }, "Could not rename the playlist")) ?? false;
 
@@ -373,10 +502,7 @@ export class LibraryController {
         }
         await send(account);
       }
-      this.store.set((s) => ({
-        playlists: s.playlists.map((p) => (p.id === playlistId ? { ...p, songCount: after.length } : p)),
-      }));
-      this.persist();
+      this.touchPlaylist(playlistId, { songCount: after.length });
       return true;
     }, failure);
     if (done) return true;

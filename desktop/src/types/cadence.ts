@@ -37,7 +37,10 @@ export type ServerFeature =
   | "playlists"
   | "loudness"
   | "stats"
-  | "daily_mixes";
+  | "daily_mixes"
+  | "likes"
+  | "artist_songs"
+  | "discovery_playlists";
 
 export interface LoginResponse {
   token: string;
@@ -86,6 +89,8 @@ export interface Track {
   added_at?: string | null;
   /** When the listener liked the song, when the server says so (direct Navidrome only). */
   starred_at?: string | null;
+  /** The same moment in seconds, as the Cadence server says it. */
+  liked_at?: number | null;
 }
 
 export interface SpeedDialItem {
@@ -126,6 +131,10 @@ export interface AlbumCard {
   created?: string | null;
   played?: string | null;
   play_count?: number | null;
+  /** False for a liked album that is not saved yet. */
+  in_library?: boolean;
+  liked_at?: number | null;
+  starred_at?: string | null;
 }
 
 export interface ArtistCard {
@@ -144,6 +153,8 @@ export interface PlaylistSummary {
   songCount: number;
   durationSec: number;
   artworkUrl?: string | null;
+  /** When the playlist last changed, so the list can lead with what was touched. */
+  changed?: string | null;
 }
 
 export interface ListeningPulse {
@@ -322,6 +333,7 @@ export interface AlbumDetail {
   artwork_url?: string | null;
   genre?: string | null;
   in_library: boolean;
+  is_starred?: boolean;
   tracks: Track[];
 }
 
@@ -337,6 +349,20 @@ export interface ArtistProfile {
   top_tracks: Track[];
   releases: Release[];
   related_artists: ArtistCard[];
+}
+
+/** What was liked, the latest like first. */
+export interface Likes {
+  songs: Track[];
+  albums: AlbumCard[];
+}
+
+/** Every song by one artist. While `complete` is false the server is still reading. */
+export interface ArtistSongList {
+  name: string;
+  songs: Track[];
+  total: number;
+  complete: boolean;
 }
 
 export type FeedbackKind = "track" | "artist";

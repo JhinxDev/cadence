@@ -35,6 +35,13 @@
   margin-bottom: 12px;
 }
 
+.section-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+
 .is-refreshing {
   opacity: 0.55;
   transition: opacity 150ms var(--ease-out);
@@ -313,20 +320,6 @@
 
   .collection-cover {
     width: 128px;
-  }
-}
-
-/* An artist's two song lists stand side by side where the content is wide enough. */
-.artist-page {
-  container: artist / inline-size;
-}
-
-@container artist (min-width: 900px) {
-  .artist-songs.is-pair {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
-    column-gap: 24px;
   }
 }
 

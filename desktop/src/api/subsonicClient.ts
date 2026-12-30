@@ -1,6 +1,8 @@
+import { newestChangedFirst, newestLikedFirst } from "../state/sort";
 import type {
   AlbumCard,
   ArtistCard,
+  Likes,
   LyricsLine,
   LyricsResponse,
   PlaylistSummary,
@@ -166,6 +168,7 @@ interface RawAlbum {
   created?: string;
   played?: string;
   playCount?: number;
+  starred?: string;
 }
 
 interface RawArtist {
@@ -214,6 +217,8 @@ function parseAlbum(raw: RawAlbum, account: UserAccount): AlbumCard {
     created: raw.created ?? null,
     played: raw.played ?? null,
     play_count: raw.playCount ?? null,
+    in_library: true,
+    starred_at: raw.starred ?? null,
   };
 }
 
@@ -279,18 +284,29 @@ export async function pingSubsonic(account: UserAccount): Promise<boolean> {
   return true;
 }
 
+interface RawPlaylist {
+  id: string;
+  name: string;
+  songCount?: number;
+  duration?: number;
+  coverArt?: string;
+  created?: string;
+  changed?: string;
+}
+
 export async function fetchPlaylists(account: UserAccount): Promise<PlaylistSummary[]> {
-  const data = await callSubsonic<{
-    playlists?: { playlist?: Array<{ id: string; name: string; songCount?: number; duration?: number; coverArt?: string }> };
-  }>(account, "getPlaylists.view");
+  const data = await callSubsonic<{ playlists?: { playlist?: RawPlaylist[] } }>(account, "getPlaylists.view");
   const rows = data.playlists?.playlist ?? [];
-  return rows.map((p) => ({
-    id: p.id,
-    name: p.name,
-    songCount: p.songCount ?? 0,
-    durationSec: p.duration ?? 0,
-    artworkUrl: coverArtworkUrl(account, p.coverArt),
-  }));
+  return newestChangedFirst(
+    rows.map((p) => ({
+      id: p.id,
+      name: p.name,
+      songCount: p.songCount ?? 0,
+      durationSec: p.duration ?? 0,
+      artworkUrl: coverArtworkUrl(account, p.coverArt),
+      changed: p.changed ?? p.created ?? null,
+    }))
+  );
 }
 
 /** Entries in server order: a row index here is the index the server removes. */
@@ -453,9 +469,28 @@ export async function fetchArtists(account: UserAccount): Promise<ArtistCard[]> 
   return out;
 }
 
+/** Liked songs and albums, the latest like first. */
+export async function fetchStarred(account: UserAccount): Promise<Likes> {
+  const data = await callSubsonic<{ starred2?: { song?: RawSong[]; album?: RawAlbum[] } }>(
+    account,
+    "getStarred2.view"
+  );
+  return {
+    songs: newestLikedFirst((data.starred2?.song ?? []).map((s) => parseSong(s, account))),
+    albums: newestLikedFirst((data.starred2?.album ?? []).map((a) => parseAlbum(a, account))),
+  };
+}
+
 export async function fetchStarredTracks(account: UserAccount): Promise<Track[]> {
-  const data = await callSubsonic<{ starred2?: { song?: RawSong[] } }>(account, "getStarred2.view");
-  return (data.starred2?.song ?? []).map((s) => parseSong(s, account));
+  return (await fetchStarred(account)).songs;
+}
+
+/** The albums of one artist. Takes the id `getArtists` gave. */
+export async function fetchArtistAlbums(account: UserAccount, artistId: string): Promise<AlbumCard[]> {
+  const data = await callSubsonic<{ artist?: { album?: RawAlbum[] } }>(account, "getArtist.view", {
+    id: artistId,
+  });
+  return (data.artist?.album ?? []).map((a) => parseAlbum(a, account));
 }
 
 export async function fetchRandomSongs(
@@ -498,6 +533,10 @@ export async function starTrackSubsonic(
   starred: boolean
 ): Promise<void> {
   await callSubsonic(account, starred ? "star.view" : "unstar.view", { id: trackId });
+}
+
+export async function starAlbumSubsonic(account: UserAccount, albumId: string, starred: boolean): Promise<void> {
+  await callSubsonic(account, starred ? "star.view" : "unstar.view", { albumId });
 }
 
 export async function searchSubsonic(

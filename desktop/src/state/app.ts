@@ -36,6 +36,7 @@ import type {
   StatsRange,
   Track,
 } from "../types/cadence";
+import { ArtistController } from "./artists";
 import { DownloadManager } from "./downloads";
 import { HomeController } from "./home";
 import { handleShortcut, isOverlayOpen, type ShortcutTarget } from "./keyboard";
@@ -75,6 +76,7 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
   const isExcluded = (trackId: string): boolean => actions.isDeleted(trackId);
   const library = new LibraryController(session, notify);
   const home = new HomeController(session, notify, isExcluded);
+  const artists = new ArtistController(session, library);
   const search = new SearchController(session, home);
   const lyrics = new LyricsController(session);
 
@@ -157,7 +159,9 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
     listened: (notice) => home.noteListened(notice),
     prefetch: (trackIds) => {
       const account = session.account;
-      if (account && !account.isDemo) void cadenceApi.prefetchStreams(account, trackIds);
+      if (account && !account.isDemo && session.capabilities.discovery_enabled) {
+        void cadenceApi.prefetchStreams(account, trackIds);
+      }
     },
     report: (report) => sync.report(report),
     deviceName: () => settings.get().deviceName,
@@ -172,6 +176,7 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
     playback: () => playback,
     library,
     home,
+    artists,
     downloads: () => downloads,
   });
 
@@ -236,6 +241,47 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
       options: { contextTitle: release.title, contextKind: "album", shuffle },
     }));
 
+  /** Songs that arrive while the queue of an artist plays join it at the end. */
+  const followArtist = (name: string, context: number, queued: Track[]): void => {
+    const offered = new Set(queued.map((t) => t.id));
+    let stop: (() => void) | null = null;
+    const check = () => {
+      // The list is gone after a sign-out.
+      const list = artists.getSongs(name);
+      const late = list?.songs.filter((t) => !offered.has(t.id)) ?? [];
+      late.forEach((t) => offered.add(t.id));
+      const current = late.length ? playback.extendContext(context, late) : context === playback.context;
+      if (!current || !list?.loading) {
+        stop?.();
+        stop = null;
+      }
+    };
+    stop = artists.store.subscribe(check);
+    check();
+  };
+
+  /** Plays an artist's list as it stands on a page, from one of its rows. */
+  const playArtistSongs = (name: string, songs: Track[], startAt: number): void => {
+    const options = { contextTitle: name, contextKind: "list" as const };
+    if (playback.playTracks(songs, startAt, options)) followArtist(name, playback.context, songs);
+  };
+
+  /** Every song of an artist, or their radio when there is none. Does not wait for the whole list. */
+  const playArtist = async (name: string, shuffle = false): Promise<void> => {
+    let none = false;
+    await playback.startFrom(async (isCurrent) => {
+      const songs = await artists.firstSongs(name);
+      none = !songs.length && isCurrent();
+      if (!songs.length) return null;
+      return {
+        tracks: songs,
+        options: { contextTitle: name, contextKind: "list", shuffle },
+        onStarted: (context) => followArtist(name, context, songs),
+      };
+    });
+    if (none) await playback.startArtistRadio(name);
+  };
+
   /** Play was pressed with nothing queued: start what the page shows. */
   function startDefault(): void {
     const route = router.store.get().route;
@@ -274,6 +320,7 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
     outbox.close();
     home.close();
     library.close();
+    artists.reset();
     search.clear();
     lyrics.reset();
     related.reset();
@@ -563,6 +610,7 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
     updates,
     library,
     home,
+    artists,
     search,
     lyrics,
     related,
@@ -585,6 +633,8 @@ export function createCadenceApp(options: CadenceAppOptions = {}) {
     playMoodMix,
     playSpeedDial,
     playRelease,
+    playArtist,
+    playArtistSongs,
     toggleMute,
     artworkUrlFor,
     updateSettings: (patch: Partial<Settings>): void => settings.set(patch),

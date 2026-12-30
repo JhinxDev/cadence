@@ -17,7 +17,8 @@ import { useLoad } from "./useLoad";
 export function MixPage({ mix }: { mix: MixCard }) {
   const app = useApp();
   const { loadMixDetail, getCachedMixDetail } = useMixes();
-  const smart = useHasDiscover();
+  // A playlist of new music is always made in the Discover mode, so there is nothing to choose.
+  const smart = useHasDiscover() && mix.kind !== "discovery";
   const [mode, setMode] = usePageState<RadioMode | "">("mode", "");
   const [version, setVersion] = useState(0);
   const wantsNew = useRef(false);

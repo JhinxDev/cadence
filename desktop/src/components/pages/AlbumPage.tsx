@@ -1,6 +1,5 @@
-import { useState } from "react";
 import { Ellipsis, Play, Radio, Shuffle } from "lucide-react";
-import { useApp, useCompanion, useLibrary } from "../../state/CadenceContext";
+import { useApp, useLibrary } from "../../state/CadenceContext";
 import type { AlbumCard, AlbumDetail, Release, Track } from "../../types/cadence";
 import { formatDate, formatTotal, plural } from "../../lib/format";
 import { collectionMenu, hasArtistPage } from "../menus/actions";
@@ -8,7 +7,7 @@ import { SongTable } from "../table/SongTable";
 import { Button, IconButton } from "../ui/Button";
 import { EmptyState, Notice } from "../ui/feedback";
 import { openMenu } from "../ui/menuStore";
-import { CollectionHeader } from "./parts";
+import { AlbumHeart, CollectionHeader, releaseCard } from "./parts";
 import { useLoad } from "./useLoad";
 
 interface Shown {
@@ -23,12 +22,17 @@ interface Shown {
 /** One album or release: its header and its songs. */
 function Record({
   shown,
+  album,
+  likedHint,
   tracks,
   loading,
   error,
   reload,
 }: {
   shown: Shown;
+  /** As the liked list holds it. */
+  album: AlbumCard;
+  likedHint?: boolean;
   tracks: Track[] | null;
   loading: boolean;
   error: string | null;
@@ -85,6 +89,7 @@ function Record({
             <Button onClick={radio} disabled={!songs.length}>
               <Radio size={16} /> Radio
             </Button>
+            <AlbumHeart album={album} hint={likedHint} />
             <IconButton
               label="More for this album"
               aria-haspopup="menu"
@@ -92,7 +97,13 @@ function Record({
                 openMenu(
                   event,
                   `Actions for ${shown.title}`,
-                  collectionMenu(app, { tracks: async () => songs, play, artist: shown.artist })
+                  collectionMenu(app, {
+                    tracks: async () => songs,
+                    play,
+                    artist: shown.artist,
+                    album,
+                    albumHint: likedHint,
+                  })
                 )
               }
             >
@@ -134,6 +145,7 @@ export function AlbumPage({ album }: { album: AlbumCard }) {
   const full = albums.find((a) => a.id === album.id) ?? album;
   return (
     <Record
+      album={{ ...full, song_count: full.song_count || (data?.length ?? 0), year: full.year ?? data?.[0]?.year }}
       shown={{
         title: full.title,
         artist: full.artist,
@@ -150,15 +162,21 @@ export function AlbumPage({ album }: { album: AlbumCard }) {
 }
 
 export function ReleasePage({ release }: { release: Release }) {
-  const { album } = useCompanion();
-  const [detail, setDetail] = useState<AlbumDetail | null>(null);
-  const { error, loading, reload } = useLoad<AlbumDetail>(release.id, async () => {
-    const found = await album(release.id);
-    setDetail(found);
-    return found;
-  });
+  const app = useApp();
+  const {
+    data: detail,
+    error,
+    loading,
+    reload,
+  } = useLoad<AlbumDetail>(
+    release.id,
+    () => app.library.loadRelease(release.id),
+    () => app.library.getCachedRelease(release.id)
+  );
   return (
     <Record
+      album={releaseCard(release, detail?.artwork_url ?? release.artwork_url)}
+      likedHint={detail?.is_starred}
       shown={{
         title: release.title,
         artist: release.artist,

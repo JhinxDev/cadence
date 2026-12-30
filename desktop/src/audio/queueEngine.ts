@@ -238,6 +238,41 @@ export class QueueEngine {
     return added.length;
   }
 
+  /**
+   * Adds songs of the current context that arrived late, before the radio's songs, and mixes them
+   * into what is still to come when shuffling. Returns how many were new.
+   */
+  appendContext(tracks: Track[]): number {
+    const seen = new Set(this.entries.flatMap((e) => [e.track.id, e.track.navidrome_id ?? e.track.id]));
+    const added: QueueEntry[] = [];
+    for (const track of tracks) {
+      if (seen.has(track.id) || seen.has(track.navidrome_id ?? track.id)) continue;
+      seen.add(track.id);
+      added.push({ key: this.nextKey++, track, origin: "context" });
+    }
+    if (!added.length) return 0;
+
+    const radio = this.entries.findIndex((e, i) => i > this.currentIndex && e.origin === "radio");
+    let end = radio < 0 ? this.entries.length : radio;
+    const radioKeys = new Set(this.entries.filter((e) => e.origin === "radio").map((e) => e.key));
+    const firstRadio = this.originalOrder.findIndex((key) => radioKeys.has(key));
+    this.originalOrder.splice(
+      firstRadio < 0 ? this.originalOrder.length : firstRadio,
+      0,
+      ...added.map((entry) => entry.key)
+    );
+    if (!this.isShuffled) {
+      this.entries.splice(end, 0, ...added);
+      return added.length;
+    }
+    for (const entry of added) {
+      const from = this.currentIndex + 1;
+      this.entries.splice(from + Math.floor(this.random() * (end - from + 1)), 0, entry);
+      end += 1;
+    }
+    return added.length;
+  }
+
   private createUserEntries(tracks: Track[]): QueueEntry[] {
     return tracks.map((track) => ({ key: this.nextKey++, track, origin: "user" as const }));
   }

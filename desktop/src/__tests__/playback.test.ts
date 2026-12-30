@@ -589,3 +589,80 @@ describe("carrying on from another device", () => {
     expect(t.player.state.get().queue.contextTitle).toBe("Road trip");
   });
 });
+
+describe("catalog songs ahead", () => {
+  const catalog = (id: string) => makeTrack(`ext:${id}`, { in_library: false, source: "discovery" });
+
+  it("asks the server to prepare the next three, once each, after the queue sits still", () => {
+    vi.useFakeTimers();
+    const t = makePlayer();
+    const list = [makeTrack("a"), catalog("1"), makeTrack("b"), catalog("2"), catalog("3"), catalog("4")];
+    t.player.playTracks(list, 0);
+    expect(t.host.prefetch).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
+    expect(vi.mocked(t.host.prefetch).mock.calls).toEqual([[["ext:1", "ext:2", "ext:3"]]]);
+
+    // Skipping fast asks only for what was not asked for yet.
+    t.player.next();
+    t.player.next();
+    t.player.next();
+    vi.advanceTimersByTime(1000);
+    expect(vi.mocked(t.host.prefetch).mock.calls).toEqual([[["ext:1", "ext:2", "ext:3"]], [["ext:4"]]]);
+  });
+});
+
+describe("saving the queue", () => {
+  it("writes the position every few seconds and the queue only when it changes", () => {
+    const t = makePlayer();
+    t.player.playTracks(tracks("a", "b"), 0);
+    const writes = vi.spyOn(Storage.prototype, "setItem");
+
+    t.engine.listen(30);
+
+    const keys = writes.mock.calls.map(([key]) => key);
+    expect(keys.filter((key) => key === "test.session")).toEqual([]);
+    expect(keys.filter((key) => key === "test.session.position").length).toBeGreaterThan(3);
+    t.player.addToQueue(tracks("c"));
+    expect(writes.mock.calls.map(([key]) => key)).toContain("test.session");
+    writes.mockRestore();
+  });
+
+  it("opens a queue saved by the version before, which held the position itself", () => {
+    localStorage.setItem(
+      "test.session",
+      JSON.stringify({ tracks: tracks("a", "b"), currentIndex: 1, currentTime: 42 })
+    );
+    const t = makePlayer();
+    t.player.restore();
+
+    expect(t.currentId()).toBe("b");
+    expect(t.engine.position).toBe(42);
+  });
+});
+
+describe("songs that arrive late", () => {
+  it("join the queue they belong to, before the radio and without repeats", () => {
+    const t = makePlayer();
+    t.player.playTracks(tracks("a", "b"), 0, { contextKind: "list" });
+    const context = t.player.context;
+
+    expect(t.player.extendContext(context, tracks("b", "c", "d"))).toBe(true);
+    expect(t.queueIds()).toEqual(["a", "b", "c", "d"]);
+
+    t.player.playTracks(tracks("z"), 0);
+    expect(t.player.extendContext(context, tracks("e"))).toBe(false);
+    expect(t.queueIds()).toEqual(["z"]);
+  });
+
+  it("are mixed into what is still to come when shuffling", () => {
+    const t = makePlayer();
+    t.player.playTracks(tracks("a", "b", "c"), 0, { shuffle: true });
+    const first = t.currentId();
+
+    t.player.extendContext(t.player.context, tracks("d", "e", "f"));
+
+    expect(t.currentId()).toBe(first);
+    expect([...t.queueIds()].sort()).toEqual(["a", "b", "c", "d", "e", "f"]);
+    expect(t.queueIds()[0]).toBe(first);
+  });
+});

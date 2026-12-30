@@ -66,6 +66,11 @@ export interface CrossfadeControllerCallbacks {
 
 type SinkAudio = HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> };
 
+/** Seconds of unbroken playback before the next song is fetched into the idle deck. */
+export const PRELOAD_AFTER_SEC = 3;
+/** A queue that is being edited settles before the next song is fetched again. */
+export const PRELOAD_DEBOUNCE_MS = 800;
+
 function isAbortError(err: unknown): boolean {
   return (
     (err instanceof DOMException && err.name === "AbortError") ||
@@ -84,6 +89,10 @@ export class CrossfadeAudioEngine {
   private preparingTrackId: string | null = null;
   private standbyKey: "a" | "b" | null = null;
   private standbyFailedId: string | null = null;
+  /** Unbroken playback of the active deck, so preloading never competes with a slow start. */
+  private steadySeconds = 0;
+  private lastPosition = 0;
+  private preloadNotBefore = 0;
   private isCrossfading = false;
   private fadeTimer: number | null = null;
   private activeTrack: Track | null = null;
@@ -189,6 +198,7 @@ export class CrossfadeAudioEngine {
 
     audio.addEventListener("waiting", () => {
       if (key === this.activeKey) {
+        this.steadySeconds = 0;
         this.emitStatus(true);
       }
     });
@@ -303,6 +313,29 @@ export class CrossfadeAudioEngine {
     this.setDeckGain(slot, 0);
   }
 
+  private clearStandby(): void {
+    this.preparingTrackId = null;
+    if (this.standbyKey) this.clearDeck(this.deckFor(this.standbyKey));
+    this.standbyKey = null;
+  }
+
+  /**
+   * The queue, shuffle, repeat or radio mode changed. A prepared song that no longer comes next
+   * makes way, and the right one is fetched once the changes stop.
+   */
+  recheckStandby(): void {
+    if (this.isCrossfading) return;
+    const next = this.callbacks.peekNextTrack()?.id;
+    if (this.standbyKey && this.deckFor(this.standbyKey).trackId === next) return;
+    this.clearStandby();
+    this.preloadNotBefore = Date.now() + PRELOAD_DEBOUNCE_MS;
+  }
+
+  /** Ends a running crossfade on the new song. A prepared next song stays ready. */
+  private stopFade(): void {
+    if (this.isCrossfading) this.cancelCrossfadeAndStandby();
+  }
+
   cancelCrossfadeAndStandby(): void {
     if (this.fadeTimer !== null) {
       window.clearInterval(this.fadeTimer);
@@ -317,16 +350,40 @@ export class CrossfadeAudioEngine {
     this.standbyKey = null;
   }
 
+  /** Makes the prepared deck the active one when it already holds `track`. */
+  private takeStandby(track: Track): boolean {
+    if (!this.standbyKey || !this.deckA || !this.deckB) return false;
+    const standby = this.deckFor(this.standbyKey);
+    // The same song again is a reload after a failure: that one starts over.
+    if (standby.trackId !== track.id || this.activeDeck().trackId === track.id) return false;
+    if (standby.audio.error || !standby.audio.getAttribute("src")) return false;
+    this.activeKey = this.standbyKey;
+    this.standbyKey = null;
+    return true;
+  }
+
+  private seekDeck(slot: DeckSlot, seconds: number): void {
+    if (slot.audio.readyState >= 1) {
+      slot.pendingSeekSeconds = null;
+      slot.audio.currentTime = seconds;
+    } else {
+      slot.pendingSeekSeconds = seconds;
+    }
+  }
+
   async playTrack(track: Track, startSeconds = 0): Promise<void> {
     this.ensureDecks();
+    const prepared = this.takeStandby(track);
+    // Clears the other deck: the song that was playing, or one that was prepared for nothing.
     this.cancelCrossfadeAndStandby();
     const token = ++this.playToken;
     this.activeTrack = track;
     this.restoredStartSeconds = 0;
     this.standbyFailedId = null;
+    this.steadySeconds = 0;
 
-    const url = this.callbacks.resolveUrl(track);
-    if (!url || !this.deckA || !this.deckB) {
+    const url = prepared ? null : this.callbacks.resolveUrl(track);
+    if (!this.deckA || !this.deckB || (!prepared && !url)) {
       if (this.deckA && this.deckB) this.clearDeck(this.activeDeck());
       this.emitStatus(false);
       this.callbacks.onStreamError?.(track, startSeconds, {
@@ -338,12 +395,16 @@ export class CrossfadeAudioEngine {
     }
 
     const active = this.activeDeck();
-    this.assignDeck(active, track, url);
-    active.pendingSeekSeconds = startSeconds > 0.25 ? startSeconds : null;
-    active.audio.src = url;
-    active.audio.load();
+    if (url) {
+      this.assignDeck(active, track, url);
+      active.pendingSeekSeconds = startSeconds > 0.25 ? startSeconds : null;
+      active.audio.src = url;
+      active.audio.load();
+    } else if (startSeconds > 0.25) {
+      this.seekDeck(active, startSeconds);
+    }
     this.setDeckGain(active, 1);
-    this.emitStatus(true);
+    this.emitStatus(active.audio.readyState < 3);
 
     try {
       await active.audio.play();
@@ -406,7 +467,7 @@ export class CrossfadeAudioEngine {
 
   pause(): void {
     this.playToken += 1;
-    this.cancelCrossfadeAndStandby();
+    this.stopFade();
     if (!this.deckA) return;
     this.activeDeck().audio.pause();
     if (this.activeTrack) this.syncMediaSession(this.activeTrack, true);
@@ -463,7 +524,8 @@ export class CrossfadeAudioEngine {
   }
 
   seek(seconds: number): void {
-    this.cancelCrossfadeAndStandby();
+    this.stopFade();
+    this.steadySeconds = 0;
     const clamped = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
     if (!this.deckA || !this.activeDeck().audio.getAttribute("src")) {
       this.restoredStartSeconds = clamped;
@@ -478,13 +540,7 @@ export class CrossfadeAudioEngine {
       }
       return;
     }
-    const active = this.activeDeck();
-    if (active.audio.readyState >= 1) {
-      active.pendingSeekSeconds = null;
-      active.audio.currentTime = clamped;
-    } else {
-      active.pendingSeekSeconds = clamped;
-    }
+    this.seekDeck(this.activeDeck(), clamped);
     this.emitStatus();
   }
 
@@ -535,10 +591,15 @@ export class CrossfadeAudioEngine {
 
     if (this.activeTrack) this.callbacks.onProgress?.(this.activeTrack, current, dur);
 
+    const step = current - this.lastPosition;
+    this.lastPosition = current;
+    if (!active.audio.paused && step > 0 && step < 2) this.steadySeconds += step;
+
     if (dur > 0 && !active.failed) {
       const remaining = dur - current;
       const lead = Math.max(18, this.crossfadeDuration + 10);
-      if (remaining > 0.5 && remaining <= lead) {
+      const settled = this.steadySeconds >= PRELOAD_AFTER_SEC && Date.now() >= this.preloadNotBefore;
+      if (remaining > 0.5 && (settled || remaining <= lead)) {
         this.prepareStandbyNext();
       }
 
@@ -601,6 +662,7 @@ export class CrossfadeAudioEngine {
     const token = ++this.playToken;
     this.standbyKey = null;
     this.preparingTrackId = null;
+    this.steadySeconds = 0;
     this.activeKey = incomingKey;
     this.activeTrack = advanced;
     this.restoredStartSeconds = 0;
