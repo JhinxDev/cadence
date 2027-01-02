@@ -4,6 +4,10 @@ All notable changes to Cadence will be documented in this file.
 
 ## Unreleased
 
+### New
+
+- **Cadence is on the App Store.** [Cadence for Navidrome](https://apps.apple.com/app/id6840114108) 0.7.0 is free for iPhones with iOS 17 or later.
+
 ### Fixed
 
 - **A song that can't be played is skipped at once.** The server looked for it again each time it was asked, which was heard as up to ten seconds of silence. Now it remembers for half an hour.
