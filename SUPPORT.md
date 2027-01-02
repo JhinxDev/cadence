@@ -2,8 +2,9 @@
 
 ## Try it without a server
 
-Open the app and choose **Try the demo**. It has made-up music, so you can look around, play songs, start
-a radio and download without signing in anywhere.
+Get [Cadence for Navidrome](https://apps.apple.com/app/id6840114108) from the App Store, open it and choose
+**Try the demo**. It has made-up music, so you can look around, play songs, start a radio and download
+without signing in anywhere.
 
 ## Connect your own music
 
