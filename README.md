@@ -5,14 +5,13 @@
 <h1 align="center">Cadence</h1>
 
 <p align="center">
-  <strong>Your own music library with mixes, radio and new music, on iPhone, CarPlay and Windows.</strong>
+  <strong>Your own music library with mixes, radio and new music, on iPhone and Windows.</strong>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-E11D48?style=flat-square" alt="License: MIT" /></a>
   <a href="https://github.com/JhinxDev/cadence/releases/latest"><img src="https://img.shields.io/github/v/release/JhinxDev/cadence?style=flat-square&color=A855F7" alt="Latest release" /></a>
-  <img src="https://img.shields.io/badge/status-Early%20Public%20%2F%20Beta-7C5CFF?style=flat-square" alt="Status: Early Public / Beta" />
-  <a href="ios/project.yml"><img src="https://img.shields.io/badge/iOS-17%2B%20SwiftUI-7C5CFF?style=flat-square" alt="iOS 17+" /></a>
+  <a href="https://apps.apple.com/app/id6840114108"><img src="https://img.shields.io/badge/App%20Store-iPhone%2C%20iOS%2017%2B-7C5CFF?style=flat-square" alt="On the App Store, for iPhone with iOS 17 or later" /></a>
   <a href="desktop/package.json"><img src="https://img.shields.io/badge/Windows-Tauri%202%20Desktop-FF3B5C?style=flat-square" alt="Windows" /></a>
   <a href="server/pyproject.toml"><img src="https://img.shields.io/badge/backend-Python%203.12%20%2F%20FastAPI-2BD984?style=flat-square" alt="Python 3.12+" /></a>
   <a href="https://github.com/JhinxDev/cadence/actions/workflows/ci.yml"><img src="https://github.com/JhinxDev/cadence/actions/workflows/ci.yml/badge.svg" alt="Backend CI" /></a>
@@ -21,6 +20,7 @@
 </p>
 
 <p align="center">
+  <a href="#get-cadence">Get Cadence</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#highlights">Highlights</a> ·
   <a href="docs/SETUP.md">Full Setup Guide</a> ·
@@ -30,7 +30,19 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-**Cadence** is an open-source music client for your own Navidrome or OpenSubsonic library on iPhone, Apple CarPlay and Windows, currently an early public Beta. Point it straight at your server, or run the optional Cadence server next to it to add mixes, endless radio, new music and listening statistics. Built by a solo developer; report edge cases or bugs on [GitHub Issues](https://github.com/JhinxDev/cadence/issues).
+**Cadence** is an open-source music client for your own Navidrome or OpenSubsonic library on iPhone and Windows. Point it straight at your server, or run the optional Cadence server next to it to add mixes, endless radio, new music and listening statistics. Built by a solo developer; report edge cases or bugs on [GitHub Issues](https://github.com/JhinxDev/cadence/issues).
+
+## Get Cadence
+
+<p>
+  <a href="https://apps.apple.com/app/id6840114108"><img src="docs/images/app-store-badge.svg" height="48" alt="Download Cadence for Navidrome on the App Store" /></a>
+</p>
+
+| | Where | Good to know |
+| --- | --- | --- |
+| **iPhone** | [Cadence for Navidrome on the App Store](https://apps.apple.com/app/id6840114108) | Free, iOS 17 or later. Choose the demo on the first screen to try it without a server. |
+| **Windows** | [Installer from the latest release](https://github.com/JhinxDev/cadence/releases/latest) | Windows 10 or 11. Not code signed, so Windows may ask you to confirm. |
+| **CarPlay** | In your car, once Apple allows it | The screens are built, but Apple has to approve CarPlay for each app. Until then your car shows its own Now Playing screen. |
 
 ## Screenshots
 
@@ -51,7 +63,7 @@ The pictures show the apps with well-known albums as an example. The built-in de
 ## What Is Navidrome vs. What Is Cadence?
 
 - **Navidrome** is the server that holds your music. It scans your MP3, FLAC and M4A files and hands them to players through the OpenSubsonic API.
-- **Cadence** is the player for iPhone, CarPlay and Windows. It connects in one of two ways:
+- **Cadence** is the player for iPhone and Windows. It connects in one of two ways:
   1. **Straight to Navidrome:** enter the address of your Navidrome or OpenSubsonic server. Nothing else to install.
   2. **Through the Cadence server:** run the small container in `server/` in front of Navidrome. It adds the mixes, radio, new music and statistics below.
 
@@ -65,7 +77,7 @@ The pictures show the apps with well-known albums as an example. The built-in de
 - **Worth saving:** new songs you finished twice or liked wait on one shelf until you save them. Nothing is added to your library on its own.
 - **Your listening:** minutes, streaks, top songs, artists and albums for a week, a month, a year or all time.
 - **Carry on from another device:** stop on the phone and continue on the PC at the same second.
-- **Good playback:** crossfade, the same volume for every song, offline downloads, synced lyrics, a sleep timer, media keys, AirPlay and CarPlay.
+- **Good playback:** crossfade, the same volume for every song, offline downloads, synced lyrics, a sleep timer, media keys and AirPlay.
 - **Try it without a server:** choose the demo on the sign-in screen.
 
 ## Which Setup Do You Need?
@@ -73,7 +85,7 @@ The pictures show the apps with well-known albums as an example. The built-in de
 | | Straight to Navidrome | With the Cadence server |
 | --- | --- | --- |
 | Playlists, albums, artists, songs, likes | Yes | Yes |
-| Crossfade, downloads, CarPlay, media keys | Yes | Yes |
+| Crossfade, downloads, media keys | Yes | Yes |
 | Lyrics | From your files | Also from LRCLIB |
 | Radio | From your own songs | Your songs and new ones |
 | Home | Shelves from your library | Mood filter, shortcuts, mixes |
@@ -107,7 +119,7 @@ flowchart LR
 
 ### Straight to Navidrome
 
-1. Install **Cadence** on Windows (`.exe` installer from GitHub Releases) or build/install the iOS app from `ios/project.yml`.
+1. [Get Cadence](#get-cadence) for iPhone or Windows.
 2. Enter your existing Navidrome or OpenSubsonic URL (for example `https://music.example.com`), username, and password.
 3. Cadence sees what kind of server it is talking to and opens your library.
 
@@ -144,7 +156,7 @@ Example health response:
 
 Then sign in to Cadence with the address of that server (`https://cadence.example.com`) and your Navidrome username and password.
 
-For HTTPS, building the apps, TestFlight and CarPlay, see **[docs/SETUP.md](docs/SETUP.md)** and **[docs/CARPLAY.md](docs/CARPLAY.md)**.
+For HTTPS, building the apps yourself and CarPlay, see **[docs/SETUP.md](docs/SETUP.md)** and **[docs/CARPLAY.md](docs/CARPLAY.md)**.
 
 ## Agent Access (CLI & MCP)
 

@@ -213,7 +213,9 @@ It works like the provider script: one JSON question on stdin, one JSON answer o
 
 ---
 
-## 7. Build & Install the iOS App
+## 7. The iPhone app
+
+Get [Cadence for Navidrome](https://apps.apple.com/app/id6840114108) from the App Store. It is free and needs iOS 17 or later. The rest of this part is only for building the app yourself.
 
 ### Local Xcode Build
 
