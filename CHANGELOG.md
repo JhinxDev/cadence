@@ -2,6 +2,14 @@
 
 All notable changes to Cadence will be documented in this file.
 
+## Unreleased
+
+### Fixed
+
+- **A song that can't be played is skipped at once.** The server looked for it again each time it was asked, which was heard as up to ten seconds of silence. Now it remembers for half an hour.
+- **Suggestions leave out re-uploads.** A song like "Title - Artist you know" under a stranger's name is somebody else's copy, and is no longer offered as new music.
+- **No artist twice in a row at the end of a short mix,** unless there is nobody else left.
+
 ## [0.7.0] - 2026-12-30
 
 Better recommendations, every song by an artist, likes for albums, and smoother playback on the iPhone.

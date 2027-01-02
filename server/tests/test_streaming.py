@@ -219,6 +219,34 @@ async def test_one_broken_song_asked_for_repeatedly_is_not_an_outage(
     assert await service.db.get_unplayable_ids() == {track.id}
 
 
+async def test_a_song_the_provider_could_not_get_is_refused_at_once_for_half_an_hour(
+    client, auth, service, provider: FakeProvider
+) -> None:
+    track = await _discovery(service)
+    provider.unavailable.add(track.id)
+    _unavailable(await _stream(client, auth, track.id))
+    searches = len(provider.resolved)
+
+    _unavailable(await _stream(client, auth, track.id))
+    assert len(provider.resolved) == searches, "a second search is silence between two songs"
+
+    provider.unavailable.clear()
+    service._refused[track.id] -= 30 * 60
+    assert (await _stream(client, auth, track.id)).status_code == 200
+
+
+async def test_after_an_outage_every_song_is_looked_for_again(
+    client, auth, service, provider: FakeProvider
+) -> None:
+    tracks = [await _discovery(service, f"Song {n}") for n in range(4)]
+    provider.unavailable.update(t.id for t in tracks)
+    for track in tracks:
+        _unavailable(await _stream(client, auth, track.id))
+    provider.unavailable.clear()
+    for track in tracks:
+        assert (await _stream(client, auth, track.id)).status_code == 200
+
+
 async def test_a_song_that_plays_resets_the_count_and_is_allowed_again(
     client, auth, service, provider: FakeProvider
 ) -> None:
@@ -233,6 +261,7 @@ async def test_a_song_that_plays_resets_the_count_and_is_allowed_again(
     assert await service.db.get_unplayable_ids() == set(broken)
 
     provider.unavailable.discard(tracks[0].id)
+    service._refused.clear()  # Half an hour later
     assert (await _stream(client, auth, tracks[0].id)).status_code == 200
     assert tracks[0].id not in await service.db.get_unplayable_ids()
 

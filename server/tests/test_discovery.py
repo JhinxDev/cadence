@@ -185,6 +185,26 @@ def test_these_versions_are_not_ordinary_songs(title: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("artist", "title", "fresh"),
+    [
+        ("misc99", "Harbour -Amber Vessel", False),
+        ("misc99", "Amber Vessel - Harbour", False),
+        ("misc99", "Harbour - Someone Unknown", True),
+        ("misc99", "Self-Made", True),
+        ("misc99", "Harbour - Live", True),
+        ("Amber Vessel", "Harbour - Amber Vessel", True),
+        ("Someone feat. Amber Vessel", "Harbour - Amber Vessel", True),
+    ],
+)
+def test_somebody_elses_upload_of_a_known_artist_is_left_out(
+    artist: str, title: str, fresh: bool
+) -> None:
+    owned = {"id": "1", "title": "Lanterns", "artist": "Amber Vessel", "duration": 200}
+    profile = build_taste_profile("tester", build_snapshot([owned]), [])
+    assert is_fresh(catalog_track(artist, title), profile) is fresh
+
+
+@pytest.mark.parametrize(
     ("title", "duration", "fresh"),
     [
         ("Slow Motion", 200, True),
@@ -511,6 +531,16 @@ def test_blending_avoids_the_artist_that_just_played_and_excluded_songs() -> Non
     mixed = blend(a, b, first_share=0.5, limit=4, after=["A"], exclude=skip)
     assert mixed[0].artist == "B"
     assert [t.title for t in mixed if t.artist == "B"] == ["B song 1"]
+
+
+def test_blending_gives_a_leftover_artist_a_spot_further_up() -> None:
+    first = [*_songs("B", 1), *_songs("C", 1), *_songs("A", 3)]
+    mixed = [t.artist for t in blend(first, [], first_share=1.0, limit=8)]
+    assert sorted(mixed) == ["A", "A", "A", "B", "C"]
+    assert all(a != b for a, b in zip(mixed, mixed[1:], strict=False)), mixed
+
+    after = [t.artist for t in blend(first[1:], [], first_share=1.0, limit=8, after=["A"])]
+    assert after[0] == "C", "the radio must not go on with the voice that just sang"
 
 
 def test_blending_one_artist_still_gives_a_queue() -> None:

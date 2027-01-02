@@ -108,6 +108,7 @@ FEATURES = (
     "artist_songs",
 )
 _FAILURES_THAT_MEAN_AN_OUTAGE = 4
+_REFUSED_SEC = 30 * 60  # Long enough for the song before it, short enough to try again later
 _LONGEST_OFFLINE_SEC = 60 * 86400
 _TEXT_TYPES = ("json", "xml", "text/")
 _ARTIST_PAGE_KEEP_SEC = 600
@@ -287,6 +288,7 @@ class CadenceService:
         self._prepare_slots = asyncio.Semaphore(3)
         self._preparing: dict[str, asyncio.Task[None]] = {}
         self._failed_in_a_row: list[str] = []
+        self._refused: dict[str, float] = {}  # Songs the provider could not get, and since when
         self._saves = SingleFlight()
         self.discography = ArtistSongs(db, catalog, self.similar)
 
@@ -657,6 +659,9 @@ class CadenceService:
 
     async def _resolve(self, track: TrackDTO) -> ResolvedAudio:
         """Get the audio ready and remember tracks that turn out not to exist."""
+        if time.monotonic() - self._refused.get(track.id, -_REFUSED_SEC) < _REFUSED_SEC:
+            # Looking again takes seconds, and the listener hears them as a gap
+            raise track_unavailable()
         if not self.provider.supports_full_save and track.deezer_id:
             fresh = await self.catalog.refresh_preview_url(track.deezer_id)
             track = track.model_copy(update={"preview_url": fresh or track.preview_url})
@@ -664,6 +669,7 @@ class CadenceService:
             found = await self.provider.resolve_stream(track)
         except TrackUnavailable as exc:
             logger.info("Not available: %s (%s)", track.id, exc)
+            self._refused[track.id] = time.monotonic()
             await self._note_failure(track.id)
             raise track_unavailable() from exc
         except ProviderBroken as exc:
@@ -694,6 +700,7 @@ class CadenceService:
             await self.db.mark_unplayable(track_id)
             self.engine.availability_changed()
             return
+        self._refused.clear()
         if len(self._failed_in_a_row) == _FAILURES_THAT_MEAN_AN_OUTAGE:
             logger.warning("Several tracks failed in a row, so the source itself seems down")
             for failed in self._failed_in_a_row:
