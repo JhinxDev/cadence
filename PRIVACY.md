@@ -1,7 +1,7 @@
 # Privacy
 
 This covers the Cadence apps for iPhone and Windows, and the Cadence server you host yourself.
-Last changed on December 30, 2026.
+Last changed on January 2, 2027.
 
 **In short: Cadence has no accounts of its own, no ads, no analytics and no tracking. The people who
 make Cadence receive no data from the apps or from your server.**
@@ -13,6 +13,10 @@ make Cadence receive no data from the apps or from your server.**
   only there.
 - **Your sign-in is kept in the iPhone's keychain.** Signing out removes it. iOS can keep it after you
   delete the app, so sign out first if you want it gone.
+- **When you connect straight to Navidrome, saved cover addresses contain a sign-in code** made from your
+  password, as the Subsonic API asks for. They are kept in the app's own files on the iPhone, can be part
+  of an iPhone backup, and stay with your downloads until you remove those. The code stops working when
+  you change your password.
 - **Downloads, covers, your queue and your settings are kept on the iPhone.** Deleting the app deletes them.
 - **With a Cadence server, your queue and your place in it are also kept on that server,** with the name of
   the device, so that you can continue on another one.

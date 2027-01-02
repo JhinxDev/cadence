@@ -15,13 +15,25 @@ Cadence plays the music on a server you run yourself:
 
 On the sign-in screen, enter the server's address with the user name and password you use in Navidrome.
 
+For a server on your home network:
+
+- Type the whole address with `http://` and the port, for example `http://192.168.1.50:4533`.
+- Use the number (IP address) or a name that ends in `.local`. iPhones don't allow plain `http` to names
+  like `navidrome.lan`.
+- If you copy the address from a browser, leave out `/app` and everything after it.
+- The iPhone asks whether Cadence may use your local network. Choose **Allow**, then tap **Sign in** again.
+
 ## When something doesn't work
 
 | What you see | What to try |
 | --- | --- |
+| "No connection" although Wi-Fi works | On the iPhone, open Settings, Privacy & Security, Local Network, and turn Cadence on. Then sign in again. |
+| "The server's certificate could not be verified" | For a server at home without a certificate, start the address with `http://`. |
 | Can't connect | Open the address in your phone's browser. Outside your home it needs `https`. |
 | Wrong username or password | Use your Navidrome sign-in, not an email address. |
 | No mixes or Discover | You're connected to Navidrome alone. Use the address of the Cadence server. |
+| "Nothing by this artist" | With Navidrome alone, this happens when the song names a guest too. Look the artist up in Library, Artists. |
+| Even volume changes nothing | It needs the Cadence server. |
 | A song won't start | Check that it plays in Navidrome. Songs marked New come from the server's music source. |
 
 More answers are in the [troubleshooting part of the setup guide](docs/SETUP.md#8-troubleshooting).

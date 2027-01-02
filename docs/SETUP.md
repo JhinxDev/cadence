@@ -15,7 +15,7 @@ Cadence connects to your music in one of two ways: straight to Navidrome with no
 
 ## 2. Setup A: straight to Navidrome
 
-1. Make sure your Navidrome (or another OpenSubsonic 1.16.1 server) can be reached. Away from home and on iPhone it needs HTTPS.
+1. Make sure your Navidrome (or another OpenSubsonic 1.16.1 server) can be reached. Away from home it needs HTTPS. At home, plain `http://` works on the iPhone with an IP address or a name that ends in `.local`. Airsonic is too old and not supported.
 2. Open Cadence and enter its address, for example `https://music.example.com`, with your username and password.
 3. Cadence sees what kind of server it is and opens your library.
 

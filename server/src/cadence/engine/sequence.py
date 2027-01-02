@@ -36,6 +36,15 @@ def _take(
     return None
 
 
+def _spot_for(artist: str, recent: list[str], start: int) -> int:
+    """The latest place where the artist doesn't meet themselves, else the end."""
+    for index in range(len(recent) - 1, start - 1, -1):
+        before = recent[index - 1] if index else None
+        if artist not in (before, recent[index]):
+            return index
+    return len(recent)
+
+
 def blend(
     first: Iterable[TrackDTO],
     second: Iterable[TrackDTO],
@@ -68,6 +77,7 @@ def blend(
     if not fill:
         pools = [pool if share > 0 else [] for pool, share in zip(pools, shares, strict=True)]
     recent = [artist_key(lead_artist(name)) for name in after]
+    start = len(recent)
     counts: Counter[str] = Counter()
     used = [0, 0]
     out: list[TrackDTO] = []
@@ -92,6 +102,9 @@ def blend(
             picked = rest.pop(0)
         artist = artist_key(lead_artist(picked.artist))
         counts[artist] += 1
-        recent.append(artist)
-        out.append(picked)
+        spot = len(recent)
+        if recent and recent[-1] == artist:
+            spot = _spot_for(artist, recent, start)
+        recent.insert(spot, artist)
+        out.insert(spot - start, picked)
     return out

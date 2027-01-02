@@ -18,6 +18,7 @@ from typing import Any
 from cadence.clients.catalog import (
     ExternalCatalogClient,
     artist_key,
+    artist_keys,
     lead_artist,
     normalize_key,
 )
@@ -39,6 +40,7 @@ _ALTERED_RE = re.compile(
     r"instrumental|christmas|xmas|no[eë]l)\b",
     re.IGNORECASE,
 )
+_DASH_RE = re.compile(r"\s+[-–—]\s*|\s*[-–—]\s+")
 
 
 @dataclass
@@ -97,6 +99,15 @@ async def gather_ok(calls: Iterable[Awaitable[Any]]) -> list[Any]:
     return out
 
 
+def is_reupload(track: TrackDTO, profile: TasteProfile) -> bool:
+    """Somebody else's upload of a song by an artist the listener knows, as in "Song - Artist"."""
+    credited = artist_keys(track.artist)
+    parts = _DASH_RE.split(track.title)
+    return len(parts) > 1 and any(
+        artist_key(part) not in credited and profile.knows_artist(part) for part in parts if part
+    )
+
+
 def is_fresh(track: TrackDTO, profile: TasteProfile, *, rest_days: float = 90.0) -> bool:
     """Not owned, liked or blocked, an ordinary full song, and not heard for a while."""
     key = normalize_key(track.artist, track.title)
@@ -104,7 +115,7 @@ def is_fresh(track: TrackDTO, profile: TasteProfile, *, rest_days: float = 90.0)
         return False
     if key in profile.analytics.liked_keys:
         return False
-    if _ALTERED_RE.search(track.title):
+    if _ALTERED_RE.search(track.title) or is_reupload(track, profile):
         return False
     if track.duration_sec and not _MIN_SEC <= track.duration_sec <= _MAX_SEC:
         return False
