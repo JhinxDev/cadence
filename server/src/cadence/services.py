@@ -635,6 +635,7 @@ class CadenceService:
         params: dict[str, Any] = {"id": song_id}
         if max_bitrate:
             params["maxBitRate"] = max_bitrate
+            params["format"] = "mp3"  # Navidrome's own choice is Ogg, which iPhones play badly
         return self.navidrome.build_url("stream.view", who.username, who.password, params)
 
     async def open_stream(

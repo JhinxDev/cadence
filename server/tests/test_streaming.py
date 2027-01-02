@@ -111,7 +111,8 @@ async def test_a_library_stream_asks_navidrome_for_the_same_part(
 async def test_a_bitrate_limit_is_passed_to_navidrome(client, auth, upstream: FakeUpstream) -> None:
     answer = await _stream(client, auth, SONG, max_bitrate=128)
     assert answer.status_code == 200
-    assert upstream.seen("stream.view")[0].url.params["maxBitRate"] == "128"
+    asked = upstream.seen("stream.view")[0].url.params
+    assert asked["maxBitRate"] == "128" and asked["format"] == "mp3"
 
 
 @pytest.mark.parametrize("value", [31, 321, "high"])
